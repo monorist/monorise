@@ -108,7 +108,9 @@ Each entity config file should define a single entity. Avoid putting multiple en
 monorise/configs/
   user.ts           ✓ one entity per file
   organisation.ts   ✓
-  order.ts          ✓
+  payment/          ✓ group related entities in a directory
+    order.ts
+    refund.ts
 ```
 
 ## Prefer direct mutuals over tree processors
