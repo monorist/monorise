@@ -137,7 +137,8 @@ export class UpsertEntityController {
 
       if (
         err instanceof StandardError &&
-        err.code === StandardErrorCode.EMAIL_EXISTS
+        (err.code === StandardErrorCode.EMAIL_EXISTS ||
+          err.code === StandardErrorCode.UNIQUE_VALUE_EXISTS)
       ) {
         c.status(httpStatus.BAD_REQUEST);
         return c.json({
