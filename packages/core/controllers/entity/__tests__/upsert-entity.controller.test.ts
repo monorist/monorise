@@ -156,3 +156,38 @@ describe('UpsertEntityController — createMutualSchema on the insert case', () 
     expect(entityRepository.upsertEntity).not.toHaveBeenCalled();
   });
 });
+
+describe('UpsertEntityController — errors', () => {
+  const buildController = (entityRepository: any) =>
+    new UpsertEntityController(
+      EntityConfig,
+      entityRepository,
+      vi.fn().mockResolvedValue(undefined),
+    );
+
+  it('answers 400 when the upsert clashes on a unique value', async () => {
+    const entityRepository = {
+      getEntity: vi.fn().mockResolvedValue({ entityId: 'comp-1' }),
+      upsertEntity: vi
+        .fn()
+        .mockRejectedValue(
+          new StandardError(
+            StandardErrorCode.UNIQUE_VALUE_EXISTS,
+            "name 'Winter League' already exists",
+          ),
+        ),
+    };
+    const controller = buildController(entityRepository);
+
+    const result = await controller.controller(
+      fakeContext('comp-1', { name: 'Winter League' }),
+      async () => {},
+    );
+
+    expect((result as any).status).toBe(400);
+    expect((result as any).data).toEqual({
+      code: StandardErrorCode.UNIQUE_VALUE_EXISTS,
+      message: "name 'Winter League' already exists",
+    });
+  });
+});
