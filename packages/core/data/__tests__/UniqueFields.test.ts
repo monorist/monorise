@@ -1,5 +1,9 @@
+import {
+  BatchStatementErrorCodeEnum,
+  TransactionCanceledException,
+} from '@aws-sdk/client-dynamodb';
 import { ulid } from 'ulid';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import type { Entity as EntityType } from '../../../base';
 import { createEntityConfig } from '../../../base';
@@ -9,7 +13,7 @@ import {
   deleteTestTable,
   getTableName,
 } from '../../helpers/test/test-utils';
-import { EntityRepository } from '../Entity';
+import { Entity, EntityRepository } from '../Entity';
 
 const TABLE_NAME = getTableName();
 const dynamodbClient = createDynamoDbClient();
@@ -173,6 +177,23 @@ describe('unique fields', () => {
       expect(fetched.data.handle).toBe(own);
     });
 
+    it('updates an entity created just before, sending its unique value unchanged', async () => {
+      const handle = value('handle');
+      const member = await repo.createEntity(MEMBER, {
+        name: 'Before',
+        handle,
+      });
+
+      const upserted = await repo.upsertEntity(
+        MEMBER,
+        member.entityId as string,
+        { name: 'After', handle },
+      );
+
+      expect(upserted.data).toEqual({ name: 'After', handle });
+      expect(await holderOf('handle', handle)).toBe(member.entityId);
+    });
+
     it('creates the entity, claiming its unique values, when it does not exist', async () => {
       const entityId = ulid();
       const handle = value('handle');
@@ -182,5 +203,87 @@ describe('unique fields', () => {
       expect(upserted.entityId).toBe(entityId);
       expect(await holderOf('handle', handle)).toBe(entityId);
     });
+  });
+});
+
+// LocalStack's DynamoDB reads are always strongly consistent, so these use a
+// stubbed client to check what updateEntity asks DynamoDB for.
+describe('unique fields: requests sent to DynamoDB', () => {
+  const uniqueConfig = {
+    member: createEntityConfig({
+      name: 'member',
+      displayName: 'Member',
+      baseSchema,
+      uniqueFields: ['handle', 'code'],
+    }),
+  } as never;
+
+  function stubClient(data: Record<string, string>) {
+    const item = new Entity(
+      MEMBER,
+      'm-1',
+      data,
+      new Date('2026-01-01T00:00:00.000Z'),
+      new Date('2026-01-01T00:00:00.000Z'),
+    ).toItem();
+    return {
+      getItem: vi.fn().mockResolvedValue({ Item: item }),
+      updateItem: vi.fn().mockResolvedValue({ Attributes: item }),
+      transactWriteItems: vi.fn().mockResolvedValue({}),
+    };
+  }
+
+  const canceled = (...codes: string[]) =>
+    new TransactionCanceledException({
+      message: 'Transaction cancelled',
+      $metadata: {},
+      CancellationReasons: codes.map((Code) => ({ Code })),
+    });
+  const OK = 'None';
+  const FAILED = BatchStatementErrorCodeEnum.ConditionalCheckFailed;
+
+  it('reads the entity strongly consistently when a unique field is sent', async () => {
+    const client = stubClient({ handle: 'h1' });
+    const stubbed = new EntityRepository(
+      uniqueConfig,
+      TABLE_NAME,
+      client as never,
+      [],
+    );
+
+    await stubbed.upsertEntity(MEMBER, 'm-1', { handle: 'h1' });
+
+    expect(client.getItem).toHaveBeenCalledWith(
+      expect.objectContaining({ ConsistentRead: true }),
+    );
+  });
+
+  it('keeps dropping releases another entity owns until the update commits', async () => {
+    const client = stubClient({ handle: 'h1', code: 'c1' });
+    // Items: Update, Put handle, Put code, then a Delete per release.
+    client.transactWriteItems
+      // `handle`'s old value is owned by another entity.
+      .mockRejectedValueOnce(canceled(OK, OK, OK, FAILED, OK))
+      // `code`'s old value was claimed in between.
+      .mockRejectedValueOnce(canceled(OK, OK, OK, FAILED))
+      .mockResolvedValueOnce({});
+    const stubbed = new EntityRepository(
+      uniqueConfig,
+      TABLE_NAME,
+      client as never,
+      [],
+    );
+
+    const updated = await stubbed.updateEntity(MEMBER, 'm-1', {
+      data: { handle: 'h2', code: 'c2' },
+    });
+
+    expect(updated.data).toEqual({ handle: 'h2', code: 'c2' });
+    const deletes = client.transactWriteItems.mock.calls.map(
+      ([{ TransactItems }]) =>
+        TransactItems.filter((item: { Delete?: unknown }) => item.Delete)
+          .length,
+    );
+    expect(deletes).toEqual([2, 1, 0]);
   });
 });

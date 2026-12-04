@@ -286,11 +286,13 @@ export class EntityRepository extends Repository {
   async getEntity<T extends EntityType>(
     entityType: T,
     entityId: string,
+    opts?: { consistentRead?: boolean },
   ): Promise<Entity<T>> {
     const entity = new Entity(entityType, entityId);
     const resp = await this.dynamodbClient.getItem({
       TableName: this.TABLE_NAME,
       Key: entity.keys(),
+      ...(opts?.consistentRead && { ConsistentRead: true }),
     });
 
     return Entity.fromItem(resp.Item);
@@ -756,7 +758,13 @@ export class EntityRepository extends Repository {
       let previousEntity: Entity<T> | undefined;
       if (hasUniqueFields || hasTtlProcessor) {
         try {
-          previousEntity = await this.getEntity(entityType, entityId);
+          // Strongly consistent when a unique field is sent: which claims to
+          // move comes from this read. A stale copy would release the wrong
+          // value and leak the real one; a missing one would turn an upsert
+          // of a just-created entity into a duplicate create.
+          previousEntity = await this.getEntity(entityType, entityId, {
+            consistentRead: hasUniqueFields,
+          });
         } catch (err) {
           if (
             err instanceof StandardError &&
@@ -854,7 +862,8 @@ export class EntityRepository extends Repository {
               : undefined);
 
           let releaseFields = updatedUniqueFields;
-          for (let attempt = 1; ; attempt++) {
+          // Each retry releases at least one value fewer, so this ends.
+          for (;;) {
             const TransactItems = this.updateEntityTransactItems(
               entity,
               params,
@@ -911,14 +920,15 @@ export class EntityRepository extends Repository {
               }
 
               // An old value whose row another entity owns stays theirs:
-              // retry without releasing it.
+              // retry without releasing it. A later attempt can find another
+              // one, claimed in between, and drops that too.
               const releaseErr = uniqueFieldErr.slice(
                 updatedUniqueFields.length,
               );
               const ownedByOthers = releaseFields.filter((_, i) =>
                 failed(releaseErr[i]),
               );
-              if (attempt === 1 && ownedByOthers.length > 0) {
+              if (ownedByOthers.length > 0) {
                 releaseFields = releaseFields.filter(
                   (field) => !ownedByOthers.includes(field),
                 );

@@ -12,5 +12,9 @@ Fix three unique field bugs:
 - Changing an entity's unique value no longer releases a claim that another
   entity owns. An entity that had the value before the field was made unique
   used to delete the other entity's claim when it changed its value.
+- An update or upsert that sends a unique field now reads the entity
+  strongly consistently. A stale read right after another change could
+  release the wrong value and leave the real one claimed for good, and an
+  upsert right after a create could fail on the entity's own value.
 - A create that clashes on a unique value now names the right field when
   another unique field is missing from the payload.
