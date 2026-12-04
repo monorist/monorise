@@ -286,11 +286,13 @@ export class EntityRepository extends Repository {
   async getEntity<T extends EntityType>(
     entityType: T,
     entityId: string,
+    opts?: { consistentRead?: boolean },
   ): Promise<Entity<T>> {
     const entity = new Entity(entityType, entityId);
     const resp = await this.dynamodbClient.getItem({
       TableName: this.TABLE_NAME,
       Key: entity.keys(),
+      ...(opts?.consistentRead && { ConsistentRead: true }),
     });
 
     return Entity.fromItem(resp.Item);
@@ -531,6 +533,9 @@ export class EntityRepository extends Repository {
           idxUniqueFieldErr += 1;
         }
 
+        // One Put per field in uniqueFieldValues, in its key order. Not
+        // uniqueFields: a field missing from the payload has no Put.
+        const fieldsWritten = Object.keys(uniqueFieldValues);
         const uniqueFieldErr =
           err.CancellationReasons?.slice(idxUniqueFieldErr) || [];
         for (let i = 0; i < uniqueFieldErr.length; i++) {
@@ -538,7 +543,7 @@ export class EntityRepository extends Repository {
             uniqueFieldErr[i].Code ===
             BatchStatementErrorCodeEnum.ConditionalCheckFailed
           ) {
-            const field = uniqueFields[i];
+            const field = fieldsWritten[i];
             throw new StandardError(
               StandardErrorCode.UNIQUE_VALUE_EXISTS,
               `${field} '${uniqueFieldValues[field]}' already exists`,
@@ -559,48 +564,71 @@ export class EntityRepository extends Repository {
     payload: Partial<EntitySchemaMap[T]>,
   ): Promise<Entity<T>> {
     const currentDatetime = new Date().toISOString();
+    const uniqueFields = (this.EntityConfig[entityType].uniqueFields ||
+      []) as string[];
 
-    // Try the update path first (the common case): a nested `data.<field>` SET
-    // document path only works if `data` already exists as a Map, so we guard
-    // it with `attribute_exists(PK)` and fall back to a fresh create below when
-    // it doesn't — rather than merging data ourselves (which would need a read
-    // and risks clobbering concurrent partial updates to other fields).
-    const expiresAtForUpdate = await this.computeExpiresAt(
-      entityType,
-      entityId,
-      payload,
-      currentDatetime,
-      { mergeWithExisting: true },
-    );
-    const toUpdateExpressions = this.toUpdate({
-      entityType,
-      entityId,
-      data: payload,
-      updatedAt: currentDatetime,
-      ...(expiresAtForUpdate && {
-        expiresAt: Math.floor(expiresAtForUpdate.getTime() / 1000),
-      }),
-    });
-    const params: UpdateItemCommandInput = {
-      TableName: this.TABLE_NAME,
-      ReturnValues: 'ALL_NEW',
-      ConditionExpression: 'attribute_exists(PK)',
-      Key: new Entity(entityType, entityId).keys(),
-      UpdateExpression: toUpdateExpressions.UpdateExpression,
-      ExpressionAttributeNames: {
-        ...toUpdateExpressions.ExpressionAttributeNames,
-      },
-      ExpressionAttributeValues: {
-        ...toUpdateExpressions.ExpressionAttributeValues,
-      },
-    };
+    if (Object.keys(payload).some((field) => uniqueFields.includes(field))) {
+      // A changed unique value has to be checked for conflicts and its
+      // UNIQUE# row moved to the new value. updateEntity does both; a plain
+      // update would leave the old value claimed and the new one unchecked.
+      try {
+        return await this.updateEntity(entityType, entityId, {
+          data: payload,
+        });
+      } catch (err) {
+        if (
+          !(
+            err instanceof StandardError &&
+            err.code === StandardErrorCode.ENTITY_NOT_FOUND
+          )
+        ) {
+          throw err;
+        }
+      }
+    } else {
+      // Try the update path first (the common case): a nested `data.<field>`
+      // SET document path only works if `data` already exists as a Map, so we
+      // guard it with `attribute_exists(PK)` and fall back to a fresh create
+      // below when it doesn't — rather than merging data ourselves (which
+      // would need a read and risks clobbering concurrent partial updates to
+      // other fields).
+      const expiresAtForUpdate = await this.computeExpiresAt(
+        entityType,
+        entityId,
+        payload,
+        currentDatetime,
+        { mergeWithExisting: true },
+      );
+      const toUpdateExpressions = this.toUpdate({
+        entityType,
+        entityId,
+        data: payload,
+        updatedAt: currentDatetime,
+        ...(expiresAtForUpdate && {
+          expiresAt: Math.floor(expiresAtForUpdate.getTime() / 1000),
+        }),
+      });
+      const params: UpdateItemCommandInput = {
+        TableName: this.TABLE_NAME,
+        ReturnValues: 'ALL_NEW',
+        ConditionExpression: 'attribute_exists(PK)',
+        Key: new Entity(entityType, entityId).keys(),
+        UpdateExpression: toUpdateExpressions.UpdateExpression,
+        ExpressionAttributeNames: {
+          ...toUpdateExpressions.ExpressionAttributeNames,
+        },
+        ExpressionAttributeValues: {
+          ...toUpdateExpressions.ExpressionAttributeValues,
+        },
+      };
 
-    try {
-      const resp = await this.dynamodbClient.updateItem(params);
-      return Entity.fromItem<T>(resp.Attributes);
-    } catch (err) {
-      if (!(err instanceof ConditionalCheckFailedException)) {
-        throw err;
+      try {
+        const resp = await this.dynamodbClient.updateItem(params);
+        return Entity.fromItem<T>(resp.Attributes);
+      } catch (err) {
+        if (!(err instanceof ConditionalCheckFailedException)) {
+          throw err;
+        }
       }
     }
 
@@ -620,12 +648,23 @@ export class EntityRepository extends Repository {
     );
   }
 
+  /**
+   * The main row's Update, then a Put claiming each new unique value, in
+   * `previousUniqueFieldValues` key order, then a Delete releasing the old
+   * value of each field in `releaseFields`.
+   *
+   * A Delete only goes through when the old value's row is this entity's or
+   * already gone. An entity can hold a value without owning its row: one that
+   * had the value before the field was made unique, after another entity
+   * claimed it.
+   */
   updateEntityTransactItems<T extends EntityType>(
     entity: Entity<T>,
     updateParams: UpdateItemCommandInput,
     previousUniqueFieldValues: Record<string, string>,
     previousEntity: Entity<T>,
     expiresAt?: Date,
+    releaseFields: string[] = Object.keys(previousUniqueFieldValues),
   ) {
     const transactItems: TransactWriteItem[] = [
       {
@@ -637,50 +676,54 @@ export class EntityRepository extends Repository {
     ];
 
     for (const field in previousUniqueFieldValues) {
-      transactItems.push(
-        {
-          Delete: {
-            TableName: this.TABLE_NAME,
-            Key: {
-              PK: { S: `UNIQUE#${field}#${previousUniqueFieldValues[field]}` },
-              SK: { S: entity.entityType as unknown as string },
+      transactItems.push({
+        Put: {
+          TableName: this.TABLE_NAME,
+          ConditionExpression: 'attribute_not_exists(PK)',
+          Item: {
+            ...entity.toItem(),
+            data: {
+              M: {
+                ...previousEntity.toItem().data.M,
+                ...entity.toItem().data.M,
+              },
             },
+            PK: {
+              S: `UNIQUE#${field}#${(entity.data as Record<string, string>)[field]}`,
+            },
+            SK: { S: entity.entityType as unknown as string },
+            R1PK: entity.keys().PK,
+            R1SK: entity.keys().SK,
+            createdAt: {
+              S:
+                previousEntity.createdAt ||
+                entity.createdAt ||
+                new Date().toISOString(),
+            },
+            updatedAt: { S: entity.updatedAt || new Date().toISOString() },
+            ...(expiresAt && {
+              expiresAt: {
+                N: String(Math.floor(expiresAt.getTime() / 1000)),
+              },
+            }),
           },
         },
-        {
-          Put: {
-            TableName: this.TABLE_NAME,
-            ConditionExpression: 'attribute_not_exists(PK)',
-            Item: {
-              ...entity.toItem(),
-              data: {
-                M: {
-                  ...previousEntity.toItem().data.M,
-                  ...entity.toItem().data.M,
-                },
-              },
-              PK: {
-                S: `UNIQUE#${field}#${(entity.data as Record<string, string>)[field]}`,
-              },
-              SK: { S: entity.entityType as unknown as string },
-              R1PK: entity.keys().PK,
-              R1SK: entity.keys().SK,
-              createdAt: {
-                S:
-                  previousEntity.createdAt ||
-                  entity.createdAt ||
-                  new Date().toISOString(),
-              },
-              updatedAt: { S: entity.updatedAt || new Date().toISOString() },
-              ...(expiresAt && {
-                expiresAt: {
-                  N: String(Math.floor(expiresAt.getTime() / 1000)),
-                },
-              }),
-            },
+      });
+    }
+
+    for (const field of releaseFields) {
+      transactItems.push({
+        Delete: {
+          TableName: this.TABLE_NAME,
+          Key: {
+            PK: { S: `UNIQUE#${field}#${previousUniqueFieldValues[field]}` },
+            SK: { S: entity.entityType as unknown as string },
           },
+          ConditionExpression: 'attribute_not_exists(PK) OR #R1PK = :owner',
+          ExpressionAttributeNames: { '#R1PK': 'R1PK' },
+          ExpressionAttributeValues: { ':owner': entity.keys().PK },
         },
-      );
+      });
     }
 
     return transactItems;
@@ -715,7 +758,13 @@ export class EntityRepository extends Repository {
       let previousEntity: Entity<T> | undefined;
       if (hasUniqueFields || hasTtlProcessor) {
         try {
-          previousEntity = await this.getEntity(entityType, entityId);
+          // Strongly consistent when a unique field is sent: which claims to
+          // move comes from this read. A stale copy would release the wrong
+          // value and leak the real one; a missing one would turn an upsert
+          // of a just-created entity into a duplicate create.
+          previousEntity = await this.getEntity(entityType, entityId, {
+            consistentRead: hasUniqueFields,
+          });
         } catch (err) {
           if (
             err instanceof StandardError &&
@@ -812,25 +861,33 @@ export class EntityRepository extends Repository {
               ? new Date(previousEntity.expiresAt * 1000)
               : undefined);
 
-          const TransactItems = this.updateEntityTransactItems(
-            entity,
-            params,
-            previousUniqueFieldValues,
-            previousEntity,
-            effectiveExpiresAtDate,
-          );
+          let releaseFields = updatedUniqueFields;
+          // Each retry releases at least one value fewer, so this ends.
+          for (;;) {
+            const TransactItems = this.updateEntityTransactItems(
+              entity,
+              params,
+              previousUniqueFieldValues,
+              previousEntity,
+              effectiveExpiresAtDate,
+              releaseFields,
+            );
 
-          try {
-            await this.dynamodbClient.transactWriteItems({ TransactItems });
-          } catch (err) {
-            if (err instanceof TransactionCanceledException) {
+            try {
+              await this.dynamodbClient.transactWriteItems({ TransactItems });
+              break;
+            } catch (err) {
+              if (!(err instanceof TransactionCanceledException)) {
+                throw err;
+              }
+
               const [updateErr, ...uniqueFieldErr] =
                 err.CancellationReasons || [];
+              const failed = (reason?: { Code?: string }) =>
+                reason?.Code ===
+                BatchStatementErrorCodeEnum.ConditionalCheckFailed;
 
-              if (
-                updateErr?.Code ===
-                BatchStatementErrorCodeEnum.ConditionalCheckFailed
-              ) {
+              if (failed(updateErr)) {
                 if (opts?.ConditionExpression) {
                   throw new StandardError(
                     StandardErrorCode.CONDITIONAL_CHECK_FAILED,
@@ -847,22 +904,39 @@ export class EntityRepository extends Repository {
                 );
               }
 
-              for (let i = 0; i < uniqueFieldErr.length; i++) {
-                if (
-                  i % 2 === 1 &&
-                  uniqueFieldErr[i].Code ===
-                    BatchStatementErrorCodeEnum.ConditionalCheckFailed
-                ) {
-                  const field = updatedUniqueFields[Math.floor(i / 2)];
-                  throw new StandardError(
-                    StandardErrorCode.UNIQUE_VALUE_EXISTS,
-                    `${field} '${entity.data[field]}' already exists`,
-                  );
-                }
+              // One claim (Put) per updated field, then one release (Delete)
+              // per field in releaseFields.
+              const claimErr = uniqueFieldErr.slice(
+                0,
+                updatedUniqueFields.length,
+              );
+              const claimFailed = claimErr.findIndex(failed);
+              if (claimFailed >= 0) {
+                const field = updatedUniqueFields[claimFailed];
+                throw new StandardError(
+                  StandardErrorCode.UNIQUE_VALUE_EXISTS,
+                  `${field} '${entity.data[field]}' already exists`,
+                );
               }
-            }
 
-            throw err;
+              // An old value whose row another entity owns stays theirs:
+              // retry without releasing it. A later attempt can find another
+              // one, claimed in between, and drops that too.
+              const releaseErr = uniqueFieldErr.slice(
+                updatedUniqueFields.length,
+              );
+              const ownedByOthers = releaseFields.filter((_, i) =>
+                failed(releaseErr[i]),
+              );
+              if (ownedByOthers.length > 0) {
+                releaseFields = releaseFields.filter(
+                  (field) => !ownedByOthers.includes(field),
+                );
+                continue;
+              }
+
+              throw err;
+            }
           }
 
           // transactWriteItems doesn't return item attributes, so construct
