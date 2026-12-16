@@ -327,3 +327,51 @@ describe('useTaggedEntities', () => {
     expect(hook.result.current.entities).toEqual([]);
   });
 });
+
+describe('useEntityByUniqueField', () => {
+  it.each([false, true])(
+    'preserves the newer entity (unique value changed: %s)',
+    async (changed) => {
+      const replica = user('u1', 'org-1');
+      const newer = {
+        ...replica,
+        data: {
+          ...replica.data,
+          name: 'After',
+          email: changed ? 'b@example.com' : replica.data.email,
+        },
+        updatedAt: '2026-10-02T00:00:00.000Z',
+      };
+      let releaseReplica!: () => void;
+      const waiting = new Promise<void>((resolve) => {
+        releaseReplica = resolve;
+      });
+      const h = makeHarness(async (config) => {
+        if (config.url?.includes('/unique/')) {
+          await waiting;
+          return ok(config, replica);
+        }
+        return ok(config, newer);
+      });
+      const opts = { isInterruptive: false };
+      const hook = renderHook(() =>
+        h.actions.useEntityByUniqueField(
+          USER,
+          'email',
+          replica.data.email,
+          opts,
+        ),
+      );
+      await act(async () => {
+        await h.actions.getEntity(USER, replica.entityId);
+        releaseReplica();
+      });
+
+      expect(hook.result.current.entity).toEqual(changed ? undefined : newer);
+      expect(await h.actions.getEntity(USER, replica.entityId)).toEqual({
+        data: newer,
+      });
+      expect(h.adapter).toHaveBeenCalledTimes(2);
+    },
+  );
+});

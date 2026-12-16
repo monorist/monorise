@@ -299,11 +299,13 @@ export class EntityRepository extends Repository {
   async getEntity<T extends EntityType>(
     entityType: T,
     entityId: string,
+    opts?: { consistentRead?: boolean },
   ): Promise<Entity<T>> {
     const entity = new Entity(entityType, entityId);
     const resp = await this.dynamodbClient.getItem({
       TableName: this.TABLE_NAME,
       Key: entity.keys(),
+      ...(opts?.consistentRead && { ConsistentRead: true }),
     });
 
     return Entity.fromItem(resp.Item);

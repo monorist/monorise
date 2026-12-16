@@ -518,22 +518,32 @@ const initCoreActions = (
     }
 
     try {
-      ({ data: entity } = await entityService.getEntityByUniqueField(
+      const { data: fetched } = await entityService.getEntityByUniqueField(
         fieldName,
         value,
         opts,
-      ));
+      );
+      const cached = monoriseStore
+        .getState()
+        .entity[entityType].dataMap.get(fetched.entityId);
+      entity = cached && isNewerEntity(cached, fetched) ? cached : fetched;
+      const matchedValue = (entity.data as Record<string, unknown>)[fieldName];
+      // A stale unique row may still point to an entity that changed the
+      // unique value. Don't cache that entity under its old value.
+      const matches = typeof matchedValue !== 'string' || matchedValue === value;
 
       monoriseStore.setState(
         produce((state) => {
-          state.entity[entityType].dataMap.set(entity?.entityId, entity);
-          state.entity[entityType].dataMap.set(`${stateKey}`, entity);
+          const entities = state.entity[entityType].dataMap;
+          entities.set(fetched.entityId, entity);
+          if (matches) entities.set(stateKey, entity);
+          else entities.delete(stateKey);
         }),
         undefined,
         `mr/entity/unique/${entityType}/${stateKey}`,
       );
 
-      return { data: entity };
+      return { data: matches ? entity : undefined };
     } catch (err) {
       const error = toRequestError(err);
 
