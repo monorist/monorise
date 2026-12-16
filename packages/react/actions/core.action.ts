@@ -18,6 +18,7 @@ import {
   constructLocal,
   constructMutual,
   flipMutual,
+  isNewerEntity,
 } from '../lib/entity';
 import {
   applySearchResults,
@@ -61,6 +62,37 @@ import type { AppActions } from './app.action';
 // mutated: anything set on it would show in every hook without a slice.
 const EMPTY_MAP = new Map<never, never>();
 
+type TagListOptions = CommonOptions & { params?: ListEntitiesByTagParams };
+type TagListResult = {
+  data?: { entities: CreatedEntity<Entity>[]; lastKey?: string | null };
+  error?: ApplicationRequestError | RequestError;
+};
+type PendingTagCreate = { expiresAt: number; indexedLists: Set<string> };
+
+// Keep recent local creates visible while the asynchronous tag index catches
+// up. A later refresh must still be able to drop an entity that never appears.
+const TAG_CREATE_GRACE_MS = 30_000;
+
+const tagSortKey = (
+  entityType: Entity | string,
+  entityId: string,
+  sortValue?: string,
+) => `${sortValue ? `${sortValue}#` : ''}${entityType}#${entityId}`;
+
+const matchesTagQuery = (
+  entity: CreatedEntity<Entity>,
+  tag: { group?: string; sortValue?: string },
+  { group, query, start, end }: ListEntitiesByTagParams = {},
+) => {
+  if ((tag.group || '') !== (group || '')) return false;
+
+  // Match the Core tag key: query is a sort-key prefix and ranges compare
+  // against the encoded boundaries, including the trailing separator.
+  const key = tagSortKey(entity.entityType, entity.entityId, tag.sortValue);
+  if (query && !start && !end) return key.startsWith(`${query}#`);
+  return (!start || key >= `${start}#`) && (!end || key <= `${end}#`);
+};
+
 // The original error, with the server's status, error code and body copied
 // onto it when the server answered.
 const toRequestError = (err: unknown): RequestError => {
@@ -95,6 +127,11 @@ const initCoreActions = (
   // The query each type was last searched for. A response for an older one
   // arrives too late to show.
   const latestSearchQueries = new Map<Entity, string>();
+  const tagListRequests = new Map<
+    string,
+    { cursor?: string; promise: Promise<TagListResult> }
+  >();
+  const pendingTagCreates = new Map<Entity, Map<string, PendingTagCreate>>();
   const {
     checkIsLoading,
     getError,
@@ -264,85 +301,131 @@ const initCoreActions = (
     }
   };
 
-  const listEntitiesByTag = async <T extends Entity>(
-    entityType: T,
+  const getPendingTagCreates = (entityType: Entity) => {
+    const pending = pendingTagCreates.get(entityType);
+    if (!pending) return;
+
+    const now = Date.now();
+    for (const [id, entry] of pending) {
+      if (entry.expiresAt <= now) pending.delete(id);
+    }
+    return pending;
+  };
+
+  const rememberTagCreate = (entityType: Entity, entityId: string) => {
+    if (!monoriseStore.getState().config[entityType]?.tags?.length) return;
+
+    const pending =
+      getPendingTagCreates(entityType) ?? new Map<string, PendingTagCreate>();
+    pending.set(entityId, {
+      expiresAt: Date.now() + TAG_CREATE_GRACE_MS,
+      indexedLists: new Set(),
+    });
+    pendingTagCreates.set(entityType, pending);
+  };
+
+  const listEntitiesByTag = async (
+    entityType: Entity,
     tagName: string,
-    opts: CommonOptions & { params?: ListEntitiesByTagParams } = {},
-  ) => {
+    opts: TagListOptions = {},
+  ): Promise<TagListResult> => {
     const tagKey = getTagStateKey(entityType, tagName, opts.params);
+    const cursor = opts.params?.lastKey;
+    const active = tagListRequests.get(tagKey);
+    if (active) {
+      // A refresh needs its own first page, even while a cursor is in flight.
+      if (!cursor && active.cursor && opts.forceFetch) {
+        await active.promise;
+        return listEntitiesByTag(entityType, tagName, opts);
+      }
+      return active.promise;
+    }
 
-    const state = monoriseStore.getState();
-    const tagState = state.tag[tagKey] || {};
-    const { isFirstFetched, dataMap } = tagState;
-    const entityService = makeEntityService(entityType);
-    const { forceFetch } = opts;
-    const requestKey = getTagRequestKey(
-      'list',
-      entityType,
-      tagName,
-      opts.params,
-    );
-    const isLoading = checkIsLoading(requestKey);
-    const error = getError(requestKey);
-    const onError = opts.onError ?? defaultOnError;
-
-    if (!forceFetch) {
+    const requestKey = getTagRequestKey('list', entityType, tagName, opts.params);
+    const stateBeforeRequest = monoriseStore.getState();
+    if (!opts.forceFetch) {
+      const error = getError(requestKey);
       if (error) {
-        onError(error);
+        (opts.onError ?? defaultOnError)(error);
         return { error };
       }
 
-      if (isFirstFetched || isLoading) {
+      const cached = stateBeforeRequest.tag[tagKey];
+      if (cached?.isFirstFetched) {
         return {
           data: {
-            entities: Array.from(dataMap?.values() || []),
-            lastKey: null,
+            entities: Array.from(cached.dataMap.values()),
+            lastKey: cached.lastKey,
           },
         };
       }
     }
 
-    try {
-      const { data } = await entityService.listEntitiesByTag(tagName, {
-        ...opts,
-        requestKey,
-      });
-      const { entities, lastKey } = data;
+    const fetchPage = async () => {
+      try {
+        const { data } = await makeEntityService(entityType).listEntitiesByTag(
+          tagName,
+          { ...opts, requestKey },
+        );
+        const { entities, lastKey } = data;
+        const pending = getPendingTagCreates(entityType);
+        const tags = monoriseStore.getState().config[entityType]?.tags;
+        const processor = tags?.find((tag) => tag.name === tagName)?.processor;
+        const entitiesBeforeRequest =
+          stateBeforeRequest.entity[entityType]?.dataMap;
 
-      monoriseStore.setState(
-        produce((state) => {
-          for (const entity of entities) {
-            state.entity[entityType].dataMap.set(entity.entityId, entity);
-          }
-        }),
-      );
+        monoriseStore.setState(
+          produce((state: ReturnType<MonoriseStore['getState']>) => {
+            const entityMap = state.entity[entityType].dataMap;
+            const dataMap = cursor
+              ? new Map(state.tag[tagKey]?.dataMap)
+              : new Map<string, CreatedEntity<Entity>>();
+            for (const entity of entities) {
+              const cached = entityMap.get(entity.entityId);
+              // The index might still have a row for a local deletion.
+              if (
+                !cached &&
+                (pending?.has(entity.entityId) ||
+                  entitiesBeforeRequest?.has(entity.entityId))
+              ) {
+                continue;
+              }
+              if (!cached || !isNewerEntity(cached, entity)) {
+                entityMap.set(entity.entityId, entity);
+              }
+              dataMap.set(entity.entityId, entity);
+            }
+            if (!cursor && processor) {
+              for (const [id, entry] of pending ?? []) {
+                if (entry.indexedLists.has(tagKey) || dataMap.has(id)) continue;
 
-      monoriseStore.setState(
-        produce((state) => {
-          // Initialize tag state if it doesn't exist
-          if (!state.tag[tagKey]) {
-            state.tag[tagKey] = {
-              dataMap: new Map(),
-              isFirstFetched: false,
-            };
-          }
+                const created = entityMap.get(id);
+                if (
+                  created &&
+                  processor(created).some((tag) =>
+                    matchesTagQuery(created, tag, opts.params),
+                  )
+                ) {
+                  dataMap.set(id, created);
+                }
+              }
+            }
+            state.tag[tagKey] = { dataMap, isFirstFetched: true, lastKey };
+          }),
+        );
+        for (const entity of entities) {
+          pending?.get(entity.entityId)?.indexedLists.add(tagKey);
+        }
 
-          // Merge new entities into existing dataMap instead of replacing
-          for (const entity of entities) {
-            state.tag[tagKey].dataMap.set(entity.entityId, entity);
-          }
+        return { data };
+      } catch (err) {
+        return { error: toRequestError(err) };
+      }
+    };
 
-          state.tag[tagKey].isFirstFetched = true;
-          state.tag[tagKey].lastKey = lastKey;
-        }),
-      );
-
-      return { data };
-    } catch (err) {
-      const error = toRequestError(err);
-
-      return { error };
-    }
+    const promise = fetchPage().finally(() => tagListRequests.delete(tagKey));
+    tagListRequests.set(tagKey, { cursor, promise });
+    return promise;
   };
 
   const getEntity = async <T extends Entity>(
@@ -515,73 +598,7 @@ const initCoreActions = (
         produce((state) => {
           state.entity[entityType].dataMap.set(data.entityId, data);
 
-          // auto-populate tag store based on entity config
-          const tagConfigs = state.config[entityType]?.tags;
-          if (tagConfigs) {
-            for (const tagConfig of tagConfigs) {
-              const { name, processor } = tagConfig;
-              const processorResults = processor(
-                data as CreatedEntity<Entity>,
-              );
-
-              for (const tagKey of Object.keys(state.tag)) {
-                const [tagEntityType, tagName, ...paramParts] =
-                  tagKey.split('/');
-
-                if (
-                  (tagEntityType as unknown as Entity) !== entityType ||
-                  tagName !== name
-                ) {
-                  continue;
-                }
-
-                if (!state.tag[tagKey]?.isFirstFetched) {
-                  continue;
-                }
-
-                // parse params from key
-                const keyParams: Record<string, string> = {};
-                for (const part of paramParts) {
-                  const colonIdx = part.indexOf(':');
-                  if (colonIdx > 0) {
-                    keyParams[part.substring(0, colonIdx)] =
-                      part.substring(colonIdx + 1);
-                  }
-                }
-
-                // skip query-filtered stores (can't match client-side)
-                if (keyParams.query) {
-                  continue;
-                }
-
-                // check if any processor result matches this tag store's params
-                const matches = processorResults.some(
-                  (result: { group?: string; sortValue?: string }) => {
-                    if (keyParams.group && result.group !== keyParams.group) {
-                      return false;
-                    }
-                    if (
-                      keyParams.start &&
-                      (!result.sortValue || result.sortValue < keyParams.start)
-                    ) {
-                      return false;
-                    }
-                    if (
-                      keyParams.end &&
-                      (!result.sortValue || result.sortValue > keyParams.end)
-                    ) {
-                      return false;
-                    }
-                    return true;
-                  },
-                );
-
-                if (matches) {
-                  state.tag[tagKey].dataMap.set(data.entityId, data);
-                }
-              }
-            }
-          }
+          reconcileTaggedEntityStore(state, entityType, data.entityId, data);
 
           // auto-populate mutual store based on entity config
           populateMutualsForCreatedEntity(
@@ -595,6 +612,7 @@ const initCoreActions = (
         `mr/entity/create/${entityType}`,
       );
 
+      rememberTagCreate(entityType, data.entityId);
       return { data };
     } catch (err) {
       const error = toRequestError(err);
@@ -637,16 +655,10 @@ const initCoreActions = (
     }
   };
 
-  // Reconcile an entity's membership across already-loaded tag slices after a
-  // data change (edit/adjust). Runs each tag's processor against the new data
-  // and, per slice, keeps/adds the entity where it now matches and removes it
-  // where it no longer does — so the UI re-buckets optimistically instead of
-  // leaving stale members (e.g. a resolved item still sitting in the "open"
-  // list) until the backend tag processor catches up. Mirrors the add-only
-  // matcher in createEntity, extended with delete-on-mismatch.
+  // Reconcile membership in loaded tag lists after a local write, while the
+  // backend tag processor catches up.
   const reconcileTaggedEntityStore = (
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    state: any,
+    state: ReturnType<MonoriseStore['getState']>,
     entityType: Entity,
     id: string,
     data: CreatedEntity<Entity>,
@@ -677,40 +689,14 @@ const initCoreActions = (
         for (const part of paramParts) {
           const colonIdx = part.indexOf(':');
           if (colonIdx > 0) {
-            keyParams[part.substring(0, colonIdx)] = part.substring(
-              colonIdx + 1,
+            keyParams[part.substring(0, colonIdx)] = decodeURIComponent(
+              part.substring(colonIdx + 1),
             );
           }
         }
 
-        // query-filtered slices can't be evaluated client-side — only patch an
-        // existing member's data in place; never add or remove.
-        if (keyParams.query) {
-          if (slice.dataMap.has(id)) {
-            slice.dataMap.set(id, data);
-          }
-          continue;
-        }
-
-        const matches = processorResults.some(
-          (result: { group?: string; sortValue?: string }) => {
-            if (keyParams.group && result.group !== keyParams.group) {
-              return false;
-            }
-            if (
-              keyParams.start &&
-              (!result.sortValue || result.sortValue < keyParams.start)
-            ) {
-              return false;
-            }
-            if (
-              keyParams.end &&
-              (!result.sortValue || result.sortValue > keyParams.end)
-            ) {
-              return false;
-            }
-            return true;
-          },
+        const matches = processorResults.some((tag) =>
+          matchesTagQuery(data, tag, keyParams),
         );
 
         if (matches) {
@@ -1109,6 +1095,12 @@ const initCoreActions = (
         undefined,
         'mr/entity/execute-transaction',
       );
+
+      for (const entry of data.results) {
+        if (entry.operation === 'createEntity') {
+          rememberTagCreate(entry.entityType, entry.entityId);
+        }
+      }
 
       // Reverse-side mutual cleanup for deletes (lists keyed BY the deleted
       // entity itself) — mirrors deleteEntity's own use of this helper, which
@@ -2433,18 +2425,18 @@ const initCoreActions = (
       ?.tags?.find((t: { name: string }) => t.name === tagName);
 
     const keyOf = (entity: CreatedEntity<T>): string => {
-      let sortValue: unknown;
+      let sortValue: string | undefined;
       if (tagConfig?.processor) {
         const results = tagConfig.processor(entity) as {
           group?: string;
-          sortValue?: unknown;
+          sortValue?: string;
         }[];
         const match = group
           ? results.find((r) => r.group === group)
           : results[0];
         sortValue = match?.sortValue;
       }
-      return `${sortValue ? `${sortValue}#` : ''}${entityType}#${entity.entityId}`;
+      return tagSortKey(entityType, entity.entityId, sortValue);
     };
 
     return arr
@@ -2456,7 +2448,7 @@ const initCoreActions = (
   const useTaggedEntities = <T extends Entity>(
     entityType: T,
     tagName: string,
-    opts: CommonOptions & { params?: ListEntitiesByTagParams } = {},
+    opts: TagListOptions = {},
   ) => {
     const { params } = opts || {};
     const stateKey = getTagStateKey(entityType, tagName, params);
@@ -2480,6 +2472,7 @@ const initCoreActions = (
     const requestKey = getTagRequestKey('list', entityType, tagName, params);
     const isLoading = useLoadStore(requestKey);
     const error = useErrorStore(requestKey);
+    const latestOptions = useLatestRef(opts);
 
     // Wait while a param is still undefined, such as a group that comes from
     // data not loaded yet, as useEntity waits for its ID.
@@ -2490,9 +2483,18 @@ const initCoreActions = (
 
     useEffect(() => {
       if (entityType && tagName && paramsReady) {
-        listEntitiesByTag(entityType, tagName, opts);
+        void listEntitiesByTag(entityType, tagName, latestOptions.current);
       }
-    }, [entityType, opts, tagName, paramsReady, opts?.forceFetch]);
+    }, [
+      entityType,
+      tagName,
+      stateKey,
+      paramsReady,
+      latestOptions,
+      opts?.customUrl,
+      opts?.forceFetch,
+      params?.lastKey,
+    ]);
 
     return {
       entities,
@@ -2503,19 +2505,21 @@ const initCoreActions = (
       isFirstFetched,
       lastKey,
       refetch: async () => {
-        if (entityType && tagName && params?.group) {
+        if (entityType && tagName && paramsReady) {
           return await listEntitiesByTag(entityType, tagName, {
             ...opts,
             forceFetch: true,
+            params: { ...params, lastKey: undefined },
           });
         }
       },
       listMore: async () => {
-        if (entityType && tagName && params?.group) {
+        const cursor = monoriseStore.getState().tag[stateKey]?.lastKey;
+        if (entityType && tagName && paramsReady && cursor) {
           return await listEntitiesByTag(entityType, tagName, {
             ...opts,
             forceFetch: true,
-            params: { ...params, lastKey },
+            params: { ...params, lastKey: cursor },
           });
         }
       },

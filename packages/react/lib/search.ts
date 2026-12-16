@@ -3,6 +3,7 @@ import type {
   Entity,
   MonoriseEntityConfig,
 } from '@monorise/base';
+import { isNewerEntity } from './entity';
 
 // The parts of the store (or an immer draft of it) search results live in.
 type SearchState = {
@@ -38,9 +39,6 @@ export const canSearch = (
   return LOOKUP_WORD.test(query.normalize('NFKD').replace(MARKS, ''));
 };
 
-const isNewer = (a: CreatedEntity<Entity>, b: CreatedEntity<Entity>) =>
-  new Date(a.updatedAt).getTime() > new Date(b.updatedAt).getTime();
-
 /**
  * Stores a search response as the type's results. The search index is
  * updated from the table's stream, so a result can be older than the copy
@@ -58,7 +56,7 @@ export const applySearchResults = (
 
   slice.searchResults = results.map((result) => {
     const cached = slice.dataMap.get(result.entityId);
-    if (cached && isNewer(cached, result)) return cached;
+    if (cached && isNewerEntity(cached, result)) return cached;
 
     slice.dataMap.set(result.entityId, result);
     return result;

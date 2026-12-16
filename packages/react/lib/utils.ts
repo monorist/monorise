@@ -45,12 +45,16 @@ export const parseMutualStateKey = (stateKey: string) => {
 export const getTagStateKey = (
   entityType: Entity,
   tagName: string,
-  params: Record<string, string> = {},
+  params: Record<string, string | number | undefined> = {},
 ) => {
   const { lastKey, ...stateParams } = params;
 
-  const paramsKey = Object.keys(stateParams)
-    .map((key) => `${key}:${stateParams[key]}`)
+  // Escape the path separator without changing ordinary filter values.
+  const paramsKey = Object.entries(stateParams)
+    .map(
+      ([key, value]) =>
+        `${key}:${String(value).replace(/[%/]/g, encodeURIComponent)}`,
+    )
     .join('/');
 
   return `${entityType}/${tagName}/${paramsKey}`;
@@ -94,7 +98,7 @@ export const getTagRequestKey = (
   mode: 'list',
   entityType: Entity,
   tagName: string,
-  params: Record<string, string> = {},
+  params: Record<string, string | number | undefined> = {},
 ) => {
   return `tag/${getTagStateKey(entityType, tagName, params)}/${mode}`;
 };
