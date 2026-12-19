@@ -407,17 +407,20 @@ export class MutualService {
     byEntityId,
     entityType,
     entityId,
+    consistentRead,
   }: {
     byEntityType: EntityType;
     byEntityId: string;
     entityType: EntityType;
     entityId: string;
+    consistentRead?: boolean;
   }) =>
     this.mutualRepository.getMutual(
       byEntityType,
       byEntityId,
       entityType,
       entityId,
+      { consistentRead },
     );
 
   /**
