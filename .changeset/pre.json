@@ -4,8 +4,8 @@
   "initialVersions": {
     "@monorise/base": "4.8.0",
     "@monorise/cli": "4.5.0",
-    "@monorise/core": "4.11.0",
-    "monorise": "1.15.0",
+    "@monorise/core": "4.11.1",
+    "monorise": "1.15.1",
     "@monorise/proxy": "3.1.0",
     "@monorise/react": "8.5.0",
     "@monorise/sst": "4.6.0",
