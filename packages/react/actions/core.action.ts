@@ -467,30 +467,23 @@ const initCoreActions = (
 
     try {
       const { data: fetched } = await entityService.getEntity(id, opts);
-      // The read is eventually consistent, so it can return an older copy
-      // than one this client already holds, e.g. right after an edit.
-      // Keep the newer one.
-      const cached = monoriseStore
-        .getState()
-        .entity[entityType].dataMap.get(fetched.entityId);
-      const latest =
-        cached && isNewerEntity(cached, fetched) ? cached : fetched;
 
       monoriseStore.setState(
         produce((state) => {
-          state.entity[entityType].dataMap.set(latest.entityId, latest);
+          state.entity[entityType].dataMap.set(fetched.entityId, fetched);
           propagateEntityDataToMutuals(
             state,
             entityType,
-            latest.entityId,
-            latest.data,
+            fetched.entityId,
+            fetched.data,
+            { updatedAt: fetched.updatedAt, keepNewerCopies: true },
           );
         }),
         undefined,
         `mr/entity/get/${entityType}/${id}`,
       );
 
-      return { data: latest };
+      return { data: fetched };
     } catch (err) {
       const error = toRequestError(err);
 
@@ -558,7 +551,8 @@ const initCoreActions = (
             state,
             entityType,
             fetched.entityId,
-            latest.data,
+            fetched.data,
+            { updatedAt: fetched.updatedAt, keepNewerCopies: true },
           );
         }),
         undefined,
@@ -670,7 +664,9 @@ const initCoreActions = (
       monoriseStore.setState(
         produce((state) => {
           state.entity[entityType].dataMap.set(data.entityId, data);
-          propagateEntityDataToMutuals(state, entityType, id, data.data);
+          propagateEntityDataToMutuals(state, entityType, id, data.data, {
+            updatedAt: data.updatedAt,
+          });
           updateSearchResult(
             state,
             entityType,
@@ -746,29 +742,38 @@ const initCoreActions = (
     }
   };
 
-  // Patches an entity's latest `.data` into every loaded mutual list it
-  // appears in (the entity's OWN dataMap entry is set by the caller). Shared
-  // by the fetches (getEntity/getEntityByUniqueField) and the writes
+  // Patches an entity's `.data` into every loaded mutual list it appears in
+  // (the entity's OWN dataMap entry is set by the caller), and stamps each
+  // copy with the entity's `updatedAt`, as the server's replicator does.
+  // Shared by the fetches (getEntity/getEntityByUniqueField) and the writes
   // (editEntity/adjustEntity/upsertEntity/executeTransaction's update/adjust
   // branch), kept as one place so these paths can't drift apart.
+  //
+  // A write's result is always the latest. A read is eventually consistent,
+  // so it can be older than a list's copy: reads pass `keepNewerCopies`, and
+  // a copy with a later `updatedAt` is then left as it is.
   const propagateEntityDataToMutuals = (
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     state: any,
     entityType: Entity,
     entityId: string,
     data: Record<string, any>,
+    {
+      updatedAt,
+      keepNewerCopies,
+    }: { updatedAt?: string; keepNewerCopies?: boolean } = {},
   ) => {
+    const time = (value?: string) => (value ? new Date(value).getTime() : NaN);
     for (const key of Object.keys(state.mutual)) {
       const { entity: mutualEntityType } = parseMutualStateKey(key);
-      if (mutualEntityType === entityType) {
-        const mutual = state.mutual[key].dataMap.get(entityId);
-        if (mutual) {
-          state.mutual[key].dataMap = new Map(state.mutual[key].dataMap).set(
-            entityId,
-            { ...mutual, data },
-          );
-        }
-      }
+      if (mutualEntityType !== entityType) continue;
+      const mutual = state.mutual[key].dataMap.get(entityId);
+      if (!mutual) continue;
+      if (keepNewerCopies && time(mutual.updatedAt) > time(updatedAt)) continue;
+      state.mutual[key].dataMap = new Map(state.mutual[key].dataMap).set(
+        entityId,
+        { ...mutual, data, ...(updatedAt && { updatedAt }) },
+      );
     }
   };
 
@@ -817,7 +822,9 @@ const initCoreActions = (
         produce((state) => {
           state.entity[entityType].dataMap.set(data.entityId, data);
 
-          propagateEntityDataToMutuals(state, entityType, id, data.data);
+          propagateEntityDataToMutuals(state, entityType, id, data.data, {
+            updatedAt: data.updatedAt,
+          });
 
           // re-bucket across loaded tag slices (add where now matches, drop
           // where it no longer does) instead of only patching in place
@@ -861,7 +868,9 @@ const initCoreActions = (
         produce((state) => {
           state.entity[entityType].dataMap.set(data.entityId, data);
 
-          propagateEntityDataToMutuals(state, entityType, id, data.data);
+          propagateEntityDataToMutuals(state, entityType, id, data.data, {
+            updatedAt: data.updatedAt,
+          });
 
           // Propagate to tag stores — re-bucket across loaded slices (an
           // adjustment can move an entity between groups when group/sortValue
@@ -993,6 +1002,16 @@ const initCoreActions = (
 
       monoriseStore.setState(
         produce((state) => {
+          // Updated entities reach mutual lists after the loop, once every
+          // mutual this transaction links is in place, so the lists end the
+          // same whatever the order of the operations.
+          const updatedEntities: {
+            entityType: Entity;
+            entityId: string;
+            data: Record<string, any>;
+            updatedAt?: string;
+          }[] = [];
+
           data.results.forEach((entry, index) => {
             const { entityType, entityId } = entry;
 
@@ -1121,10 +1140,25 @@ const initCoreActions = (
             } as unknown as CreatedEntity<Entity>;
 
             state.entity[entityType].dataMap.set(entityId, updated);
-            propagateEntityDataToMutuals(state, entityType, entityId, updated.data);
+            updatedEntities.push({
+              entityType,
+              entityId,
+              data: entry.data,
+              updatedAt: entry.updatedAt,
+            });
             reconcileTaggedEntityStore(state, entityType, entityId, updated);
             updateSearchResult(state, entityType, updated);
           });
+
+          for (const updated of updatedEntities) {
+            propagateEntityDataToMutuals(
+              state,
+              updated.entityType,
+              updated.entityId,
+              updated.data,
+              { updatedAt: updated.updatedAt },
+            );
+          }
         }),
         undefined,
         'mr/entity/execute-transaction',

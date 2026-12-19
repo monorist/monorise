@@ -20,6 +20,7 @@ const USER = 'user' as unknown as Entity;
 const TEAM = 'team' as unknown as Entity;
 const T0 = '2026-12-19T00:00:00.000Z';
 const T1 = '2026-12-19T01:00:00.000Z';
+const T2 = '2026-12-19T02:00:00.000Z';
 
 const entityConfig = {
   user: {
@@ -54,6 +55,7 @@ const makeHarness = () => {
     getEntity: vi.fn(),
     getEntityByUniqueField: vi.fn(),
     upsertEntity: vi.fn(),
+    editEntity: vi.fn(),
   };
   const coreService = {
     makeEntityService: vi.fn(() => entityService),
@@ -109,27 +111,98 @@ describe('entity fetches and mutual list copies', () => {
     expect(h.listCopy()).toEqual(renamed);
   });
 
-  it('getEntity keeps a newer cached copy over an older fetched one', async () => {
+  it('getEntity replaces a local copy, whatever its timestamp', async () => {
     const h = makeHarness();
-    const edited = teamRecord({ name: 'Falcons', slug: 'kestrels' }, T1);
-    h.store.setState((state) => ({
-      entity: {
-        ...state.entity,
-        [TEAM]: { ...state.entity[TEAM], dataMap: new Map([['t1', edited]]) },
-      },
-    }));
-    // An eventually consistent read that still returns the copy from
-    // before the edit.
-    h.entityService.getEntity.mockResolvedValue({
-      data: teamRecord({ name: 'Kestrels', slug: 'kestrels' }, T0),
-    });
+    // updateLocalEntity stamps the client's clock on partial data.
+    await h.actions.updateLocalEntity(TEAM, 't1', { name: 'Draft' } as never);
+    const server = teamRecord({ name: 'Kestrels', slug: 'kestrels' }, T0);
+    h.entityService.getEntity.mockResolvedValue({ data: server });
 
     const { data } = await h.actions.getEntity(TEAM, 't1', {
       forceFetch: true,
     });
 
-    expect(data).toEqual(edited);
-    expect(h.cached()).toEqual(edited);
+    expect(data).toEqual(server);
+    expect(h.cached()).toEqual(server);
+    expect(h.listCopy()).toEqual(server.data);
+  });
+
+  it('getEntity replaces a cached mutual record with the entity', async () => {
+    const h = makeHarness();
+    // A mutual-list fetch caches mutual records in the entity map. Their
+    // timestamps are the mutual's, usually later than the entity's.
+    h.store.setState((state) => ({
+      entity: {
+        ...state.entity,
+        [TEAM]: {
+          ...state.entity[TEAM],
+          dataMap: new Map([
+            [
+              't1',
+              {
+                ...teamRecord({ name: 'Kestrels', slug: 'kestrels' }, T2),
+                mutualId: 'm1',
+              },
+            ],
+          ]),
+        },
+      },
+    }));
+    const server = teamRecord({ name: 'Falcons', slug: 'kestrels' }, T1);
+    h.entityService.getEntity.mockResolvedValue({ data: server });
+
+    const { data } = await h.actions.getEntity(TEAM, 't1', {
+      forceFetch: true,
+    });
+
+    expect(data).toEqual(server);
+    expect(h.cached()).toEqual(server);
+  });
+
+  it('a fetch keeps a newer copy in a mutual list', async () => {
+    const h = makeHarness();
+    // An edit lands and stamps the list copy with its updatedAt.
+    const edited = teamRecord({ name: 'Falcons', slug: 'kestrels' }, T1);
+    h.entityService.editEntity.mockResolvedValue({ data: edited });
+    await h.actions.editEntity(TEAM, 't1', { name: 'Falcons' } as never);
+    expect(h.listCopy()).toEqual(edited.data);
+
+    // Another list then caches a lagging copy, and an eventually consistent
+    // read also returns the copy from before the edit.
+    const lagging = teamRecord({ name: 'Kestrels', slug: 'kestrels' }, T0);
+    h.store.setState((state) => ({
+      entity: {
+        ...state.entity,
+        [TEAM]: { ...state.entity[TEAM], dataMap: new Map([['t1', lagging]]) },
+      },
+    }));
+    h.entityService.getEntity.mockResolvedValue({ data: lagging });
+    await h.actions.getEntity(TEAM, 't1', { forceFetch: true });
+
+    expect(h.listCopy()).toEqual(edited.data);
+  });
+
+  it('a write updates a mutual list copy, whatever its timestamp', async () => {
+    const h = makeHarness();
+    // A local copy stamped by a client clock that runs ahead of the server.
+    h.store.setState((state) => {
+      const list = state.mutual[listKey];
+      const copy = list.dataMap.get('t1');
+      return {
+        mutual: {
+          ...state.mutual,
+          [listKey]: {
+            ...list,
+            dataMap: new Map([['t1', { ...copy, updatedAt: T2 } as Mutual]]),
+          },
+        },
+      };
+    });
+    const edited = teamRecord({ name: 'Falcons', slug: 'kestrels' }, T1);
+    h.entityService.editEntity.mockResolvedValue({ data: edited });
+
+    await h.actions.editEntity(TEAM, 't1', { name: 'Falcons' } as never);
+
     expect(h.listCopy()).toEqual(edited.data);
   });
 
