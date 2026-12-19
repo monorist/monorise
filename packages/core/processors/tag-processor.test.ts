@@ -96,3 +96,29 @@ it('does not release the lock when acquiring it failed', async () => {
   expect(getItem).not.toHaveBeenCalled();
   expect(tagRepository.deleteLock).not.toHaveBeenCalled();
 });
+
+it('holds the lock until a few seconds after the worker must stop', async () => {
+  const { getItem, tagRepository, run } = makeHarness();
+  getItem.mockResolvedValueOnce({});
+
+  // 29.2 seconds left: rounded up to 30, plus the 5-second margin.
+  await run(event, { getRemainingTimeInMillis: () => 29_200 });
+
+  expect(tagRepository.createLock).toHaveBeenCalledWith({
+    entityType,
+    entityId,
+    expiresInSeconds: 35,
+  });
+});
+
+it('keeps the default lock lifetime without a Lambda context', async () => {
+  const { getItem, tagRepository, run } = makeHarness();
+  getItem.mockResolvedValueOnce({});
+
+  await run(event);
+
+  expect(tagRepository.createLock).toHaveBeenCalledWith({
+    entityType,
+    entityId,
+  });
+});

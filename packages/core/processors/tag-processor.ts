@@ -1,5 +1,5 @@
 import type { CreatedEntity, Entity as EntityType } from '@monorise/base';
-import type { SQSBatchItemFailure, SQSEvent } from 'aws-lambda';
+import type { Context, SQSBatchItemFailure, SQSEvent } from 'aws-lambda';
 import type { Entity } from '../data/Entity';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
 import { parseSQSBusEvent } from '../helpers/event';
@@ -100,8 +100,14 @@ async function batchUpdateTags({
   await Promise.all(addPromises);
 }
 
+// How long an entity's lock outlives the worker that holds it. Lambda stops
+// a worker at its deadline, so no worker still runs once its lock expires,
+// and the retry of an event whose worker timed out finds the lock free.
+const LOCK_MARGIN_SECONDS = 5;
+
 export const handler =
-  (container: DependencyContainer) => async (ev: SQSEvent) => {
+  (container: DependencyContainer) =>
+  async (ev: SQSEvent, context?: Pick<Context, 'getRemainingTimeInMillis'>) => {
     const batchItemFailures: SQSBatchItemFailure[] = [];
 
     for (const record of ev.Records) {
@@ -123,6 +129,11 @@ export const handler =
         await container.tagRepository.createLock({
           entityType,
           entityId,
+          ...(context && {
+            expiresInSeconds:
+              Math.ceil(context.getRemainingTimeInMillis() / 1000) +
+              LOCK_MARGIN_SECONDS,
+          }),
         });
 
         try {

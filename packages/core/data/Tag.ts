@@ -430,28 +430,25 @@ export class TagRepository extends Repository {
   async createLock({
     entityType,
     entityId,
+    expiresInSeconds = 60,
   }: {
     entityType: EntityType;
     entityId: string;
+    // Must outlast the holder: once it expires, another worker can take it.
+    expiresInSeconds?: number;
   }): Promise<void> {
     const now = Math.floor(Date.now() / 1000);
-    const oneMinuteLater = now + 60;
 
     await this.dynamodbClient.putItem({
       TableName: this.TABLE_NAME,
       Item: {
         PK: { S: `TAG#${entityType}#${entityId}` },
         SK: { S: '#LOCK#' },
-        expiresAt: {
-          // auto delete lock after 1 minute
-          N: `${oneMinuteLater}`,
-        },
+        expiresAt: { N: `${now + expiresInSeconds}` },
       },
       // An expired lock counts as free. DynamoDB's TTL can take days to
       // delete it, and a lock left behind by a crashed or timed-out worker
       // would otherwise fail every later event for this entity until then.
-      // The tag worker times out after 30 seconds, so a live holder never
-      // outlasts the minute.
       ConditionExpression: 'attribute_not_exists(PK) OR #expiresAt < :now',
       ExpressionAttributeNames: { '#expiresAt': 'expiresAt' },
       ExpressionAttributeValues: { ':now': { N: `${now}` } },

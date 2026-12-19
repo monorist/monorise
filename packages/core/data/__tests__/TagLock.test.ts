@@ -60,6 +60,24 @@ describe('TagRepository lock', () => {
     expect(Number(Item?.expiresAt?.N)).toBeGreaterThan(nowInSeconds());
   });
 
+  it('expires after the given number of seconds', async () => {
+    const before = nowInSeconds();
+    await tagRepository.createLock({
+      entityType,
+      entityId: 'u4',
+      expiresInSeconds: 35,
+    });
+
+    const { Item } = await dynamodbClient.getItem({
+      TableName: TABLE_NAME,
+      Key: { PK: { S: `TAG#${entityType}#u4` }, SK: { S: '#LOCK#' } },
+      ConsistentRead: true,
+    });
+    const expiresAt = Number(Item?.expiresAt?.N);
+    expect(expiresAt).toBeGreaterThanOrEqual(before + 35);
+    expect(expiresAt).toBeLessThanOrEqual(nowInSeconds() + 35);
+  });
+
   it('can be taken again once released', async () => {
     await tagRepository.createLock({ entityType, entityId: 'u3' });
     await tagRepository.deleteLock({ entityType, entityId: 'u3' });
