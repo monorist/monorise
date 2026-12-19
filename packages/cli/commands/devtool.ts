@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { type DevtoolEntity, entityMetadata } from './devtool/metadata';
+import { listConfigFiles } from './utils/config-files';
 import {
   DEFAULT_DEVTOOL_PORT,
   type DevtoolConnections,
@@ -63,15 +64,13 @@ async function loadProject(rootPath?: string): Promise<{
     throw new Error(`Entity config directory was not found: ${configDir}`);
   }
 
-  const configFiles = fs
-    .readdirSync(configDir)
-    .filter(
-      (file) =>
-        /\.(?:[cm]?[jt]s)$/.test(file) &&
-        !file.endsWith('.d.ts') &&
-        !/^index\./.test(file),
-    )
-    .sort();
+  const configFiles = listConfigFiles(
+    configDir,
+    (file) =>
+      /\.(?:[cm]?[jt]s)$/.test(file) &&
+      !file.endsWith('.d.ts') &&
+      !/^index\./.test(file),
+  );
   const entities: DevtoolEntity[] = [];
 
   for (const file of configFiles) {

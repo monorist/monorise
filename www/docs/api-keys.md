@@ -86,7 +86,7 @@ npx sst secret set API_KEYS '{"full":["admin-key"],"client":["client-key"],"agen
 `monorise dev` and `monorise build` check the policies against your entity configs, and `monorise dev` checks them again each time you save the policy file. They fail the build on an unknown entity, field, tag or relationship target, or on a create grant that leaves out a required field. The API checks them again at cold start. If that check fails, it logs the problems and rejects every key under your policies; `full` keys keep working.
 
 ::: warning
-Keep the policy file outside `configDir`. The CLI loads every file there as an entity config, so it rejects a policy file in that directory.
+Keep the policy file outside `configDir`. The CLI loads every file there, including in subdirectories, as an entity config, so it rejects a policy file anywhere in that directory.
 :::
 
 ## What a policy grants

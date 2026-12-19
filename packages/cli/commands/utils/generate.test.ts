@@ -172,3 +172,96 @@ test('generateConfigFile does not throw for a mutual config built through create
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+function writeEntity(configDir: string, file: string, name: string) {
+  const fullPath = path.join(configDir, file);
+  fs.mkdirSync(path.dirname(fullPath), { recursive: true });
+  fs.writeFileSync(
+    fullPath,
+    `
+    import { z } from 'zod';
+    export default {
+      name: '${name}',
+      displayName: '${name}',
+      baseSchema: z.object({ title: z.string() }).partial(),
+      finalSchema: z.object({ title: z.string() }).partial(),
+    };
+    `,
+  );
+}
+
+test('generateConfigFile loads entity configs from subdirectories of configDir', async () => {
+  const { root, configDir, outDir } = makeFixtureDirs();
+
+  try {
+    writeEntity(configDir, 'user.ts', 'user');
+    writeEntity(configDir, 'payment/order.ts', 'order');
+    // Same file name as cart/item.ts: the generated import names come from
+    // the entity names, so the two don't collide.
+    writeEntity(configDir, 'payment/item.ts', 'order-item');
+    writeEntity(configDir, 'cart/item.ts', 'cart-item');
+    writeEntity(configDir, 'payment/instalment/plan.ts', 'instalment-plan');
+    // A barrel file in a subdirectory is not an entity config.
+    fs.writeFileSync(
+      path.join(configDir, 'payment', 'index.ts'),
+      `export { default as order } from './order';\n`,
+    );
+
+    const outputPath = await generateConfigFile(configDir, outDir);
+    const output = fs.readFileSync(outputPath, 'utf8');
+    assert.match(output, /import orderItem from '\.\.\/config\/payment\/item';/);
+    assert.match(output, /import cartItem from '\.\.\/config\/cart\/item';/);
+    assert.match(
+      output,
+      /import instalmentPlan from '\.\.\/config\/payment\/instalment\/plan';/,
+    );
+
+    const generated = await import(outputPath);
+    assert.deepEqual(Object.keys(generated.EntityConfig).sort(), [
+      'cart-item',
+      'instalment-plan',
+      'order',
+      'order-item',
+      'user',
+    ]);
+    assert.equal(generated.EntityConfig['cart-item'].name, 'cart-item');
+    assert.equal(generated.EntityConfig['order-item'].name, 'order-item');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('generateConfigFile names both files when two configs in different directories share an entity name', async () => {
+  const { root, configDir, outDir } = makeFixtureDirs();
+
+  try {
+    writeEntity(configDir, 'payment/item.ts', 'item');
+    writeEntity(configDir, 'cart/item.ts', 'item');
+
+    await assert.rejects(
+      () => generateConfigFile(configDir, outDir),
+      /Duplicate name found: item in payment\/item\.ts and cart\/item\.ts/,
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('generateConfigFile explains that a shared module in a subdirectory is loaded as an entity config', async () => {
+  const { root, configDir, outDir } = makeFixtureDirs();
+
+  try {
+    writeEntity(configDir, 'payment/order.ts', 'order');
+    fs.writeFileSync(
+      path.join(configDir, 'payment', 'schemas.ts'),
+      `export const money = { currency: 'MYR' };\n`,
+    );
+
+    await assert.rejects(
+      () => generateConfigFile(configDir, outDir),
+      /payment\/schemas\.ts must default export an entity config\. .*keep shared modules outside configDir/,
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

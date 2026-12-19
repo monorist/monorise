@@ -12,6 +12,7 @@ import {
   validateApiKeyPoliciesFile,
 } from './api-key-policies';
 import { apiKeyTypeDeclarations } from './api-key-types';
+import { listConfigFiles } from './config-files';
 import { detectCombinedPackage } from './detect-package';
 import {
   searchDefaultsDeclaration,
@@ -86,11 +87,13 @@ export enum Entity {}
 `;
   fs.writeFileSync(configOutputPath, initialConfigContent);
 
-  const files = fs
-    .readdirSync(configDir)
-    .filter((file) => file.endsWith('.ts') && file !== 'index.ts');
+  const files = listConfigFiles(
+    configDir,
+    (file) => file.endsWith('.ts') && file !== 'index.ts',
+  );
 
-  const names = new Set<string>();
+  // entity name → the file that defines it
+  const names = new Map<string, string>();
   const nameRegex = /^[a-z]+(-[a-z]+)*$/;
   const imports: string[] = [];
 
@@ -129,23 +132,33 @@ export enum Entity {}
     const module = await import(fullPath);
     const config = module.default;
 
+    if (typeof config?.name !== 'string') {
+      throw new Error(
+        `${file} must default export an entity config. Every .ts file in configDir and its subdirectories, except index.ts, is loaded as one, so keep shared modules outside configDir.`,
+      );
+    }
+
     if (!nameRegex.test(config.name)) {
       throw new Error(
         `Invalid name format: ${config.name} in ${file}. Must be kebab-case.`,
       );
     }
 
-    if (names.has(config.name)) {
-      throw new Error(`Duplicate name found: ${config.name} in ${file}`);
+    const firstFile = names.get(config.name);
+    if (firstFile) {
+      throw new Error(
+        `Duplicate name found: ${config.name} in ${file} and ${firstFile}`,
+      );
     }
-    names.add(config.name);
+    names.set(config.name, file);
     analyticsConfigs.push(config as AnalyticsConfig);
     searchConfigs.push(config);
 
-    const fileName = file.replace(/\.ts$/, '');
-    const variableName = kebabToCamel(fileName);
+    // Named after the entity rather than the file: entity names are unique,
+    // but files in different subdirectories can share a name.
+    const variableName = kebabToCamel(config.name);
     imports.push(
-      `import ${variableName} from '${importPathPrefix}${fileName}';`,
+      `import ${variableName} from '${importPathPrefix}${file.replace(/\.ts$/, '')}';`,
     );
 
     const enumKey = config.name.toUpperCase().replace(/-/g, '_');
@@ -157,10 +170,8 @@ export enum Entity {}
       `[Entity.${enumKey}]: ${kebabToPascal(config.name)}Type;`,
     );
 
-    configEntries.push(`[Entity.${enumKey}]: ${kebabToCamel(config.name)},`);
-    schemaEntries.push(
-      `[Entity.${enumKey}]: ${kebabToCamel(config.name)}.finalSchema,`,
-    );
+    configEntries.push(`[Entity.${enumKey}]: ${variableName},`);
+    schemaEntries.push(`[Entity.${enumKey}]: ${variableName}.finalSchema,`);
 
     allowedEntityEntries.push(`Entity.${enumKey}`);
     apiKeyTypeEntities.push({ name: config.name, enumKey, config });
