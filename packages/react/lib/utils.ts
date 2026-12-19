@@ -110,3 +110,24 @@ export const getUniqueFieldRequestKey = (
 ) => {
   return `entity/${entityType}/unique/${getUniqueFieldStateKey(fieldName, value)}`;
 };
+
+/**
+ * Whether two JSON values, such as entity data from the API, hold the same
+ * content.
+ */
+export const isSameJson = (a: unknown, b: unknown): boolean => {
+  if (a === b) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || !a || !b) {
+    return false;
+  }
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const aRecord = a as Record<string, unknown>;
+  const bRecord = b as Record<string, unknown>;
+  const keys = Object.keys(aRecord);
+  return (
+    keys.length === Object.keys(bRecord).length &&
+    keys.every(
+      (key) => key in bRecord && isSameJson(aRecord[key], bRecord[key]),
+    )
+  );
+};

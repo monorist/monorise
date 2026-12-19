@@ -159,32 +159,10 @@ describe('entity fetches and mutual list copies', () => {
     expect(h.cached()).toEqual(server);
   });
 
-  it('a fetch keeps a newer copy in a mutual list', async () => {
+  it('a fetch fills a list copy whatever its timestamp', async () => {
     const h = makeHarness();
-    // An edit lands and stamps the list copy with its updatedAt.
-    const edited = teamRecord({ name: 'Falcons', slug: 'kestrels' }, T1);
-    h.entityService.editEntity.mockResolvedValue({ data: edited });
-    await h.actions.editEntity(TEAM, 't1', { name: 'Falcons' } as never);
-    expect(h.listCopy()).toEqual(edited.data);
-
-    // Another list then caches a lagging copy, and an eventually consistent
-    // read also returns the copy from before the edit.
-    const lagging = teamRecord({ name: 'Kestrels', slug: 'kestrels' }, T0);
-    h.store.setState((state) => ({
-      entity: {
-        ...state.entity,
-        [TEAM]: { ...state.entity[TEAM], dataMap: new Map([['t1', lagging]]) },
-      },
-    }));
-    h.entityService.getEntity.mockResolvedValue({ data: lagging });
-    await h.actions.getEntity(TEAM, 't1', { forceFetch: true });
-
-    expect(h.listCopy()).toEqual(edited.data);
-  });
-
-  it('a write updates a mutual list copy, whatever its timestamp', async () => {
-    const h = makeHarness();
-    // A local copy stamped by a client clock that runs ahead of the server.
+    // A copy built on the client, or flipped from the other side of a link,
+    // can hold no data under the mutual's later time.
     h.store.setState((state) => {
       const list = state.mutual[listKey];
       const copy = list.dataMap.get('t1');
@@ -193,17 +171,34 @@ describe('entity fetches and mutual list copies', () => {
           ...state.mutual,
           [listKey]: {
             ...list,
-            dataMap: new Map([['t1', { ...copy, updatedAt: T2 } as Mutual]]),
+            dataMap: new Map([
+              ['t1', { ...copy, data: {}, updatedAt: T2 } as Mutual],
+            ]),
           },
         },
       };
     });
-    const edited = teamRecord({ name: 'Falcons', slug: 'kestrels' }, T1);
-    h.entityService.editEntity.mockResolvedValue({ data: edited });
+    const server = teamRecord({ name: 'Kestrels', slug: 'kestrels' }, T1);
+    h.entityService.getEntity.mockResolvedValue({ data: server });
 
-    await h.actions.editEntity(TEAM, 't1', { name: 'Falcons' } as never);
+    await h.actions.getEntity(TEAM, 't1', { forceFetch: true });
 
-    expect(h.listCopy()).toEqual(edited.data);
+    expect(h.listCopy()).toEqual(server.data);
+  });
+
+  it('a repeat fetch leaves an up-to-date list as it is', async () => {
+    const h = makeHarness();
+    h.entityService.getEntity.mockImplementation(async () => ({
+      data: teamRecord({ name: 'Falcons', slug: 'kestrels' }, T1),
+    }));
+    await h.actions.getEntity(TEAM, 't1', { forceFetch: true });
+    const list = h.store.getState().mutual[listKey];
+
+    await h.actions.getEntity(TEAM, 't1', { forceFetch: true });
+
+    // Same objects, so useMutuals consumers don't re-render.
+    expect(h.store.getState().mutual[listKey]).toBe(list);
+    expect(h.store.getState().mutual[listKey].dataMap).toBe(list.dataMap);
   });
 
   it('a unique-field lookup updates the copy in a loaded mutual list', async () => {
@@ -221,6 +216,28 @@ describe('entity fetches and mutual list copies', () => {
     });
 
     expect(h.listCopy()).toEqual(renamed);
+  });
+
+  it('a unique-field lookup leaves lists alone when it keeps a newer cached copy', async () => {
+    const h = makeHarness();
+    // An edit caches t1 and updates the list.
+    const edited = teamRecord({ name: 'Falcons', slug: 'kestrels' }, T2);
+    h.entityService.editEntity.mockResolvedValue({ data: edited });
+    await h.actions.editEntity(TEAM, 't1', { name: 'Falcons' } as never);
+    // The unique row still holds an older copy.
+    h.entityService.getEntityByUniqueField.mockResolvedValue({
+      data: teamRecord({ name: 'Kestrels', slug: 'kestrels' }, T1),
+    });
+
+    const hook = renderHook(() =>
+      h.actions.useEntityByUniqueField(TEAM, 'slug', 'kestrels'),
+    );
+    await act(async () => {
+      await hook.result.current.refetch();
+    });
+
+    expect(h.cached()).toEqual(edited);
+    expect(h.listCopy()).toEqual(edited.data);
   });
 
   it('upsertEntity updates the copy in a loaded mutual list', async () => {
