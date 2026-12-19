@@ -434,7 +434,8 @@ export class TagRepository extends Repository {
     entityType: EntityType;
     entityId: string;
   }): Promise<void> {
-    const oneMinuteLater = Math.floor(new Date().getTime() / 1000 + 1 * 60);
+    const now = Math.floor(Date.now() / 1000);
+    const oneMinuteLater = now + 60;
 
     await this.dynamodbClient.putItem({
       TableName: this.TABLE_NAME,
@@ -446,7 +447,14 @@ export class TagRepository extends Repository {
           N: `${oneMinuteLater}`,
         },
       },
-      ConditionExpression: 'attribute_not_exists(PK)',
+      // An expired lock counts as free. DynamoDB's TTL can take days to
+      // delete it, and a lock left behind by a crashed or timed-out worker
+      // would otherwise fail every later event for this entity until then.
+      // The tag worker times out after 30 seconds, so a live holder never
+      // outlasts the minute.
+      ConditionExpression: 'attribute_not_exists(PK) OR #expiresAt < :now',
+      ExpressionAttributeNames: { '#expiresAt': 'expiresAt' },
+      ExpressionAttributeValues: { ':now': { N: `${now}` } },
     });
 
     return;
