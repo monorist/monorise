@@ -466,17 +466,31 @@ const initCoreActions = (
     }
 
     try {
-      ({ data: entity } = await entityService.getEntity(id, opts));
+      const { data: fetched } = await entityService.getEntity(id, opts);
+      // The read is eventually consistent, so it can return an older copy
+      // than one this client already holds, e.g. right after an edit.
+      // Keep the newer one.
+      const cached = monoriseStore
+        .getState()
+        .entity[entityType].dataMap.get(fetched.entityId);
+      const latest =
+        cached && isNewerEntity(cached, fetched) ? cached : fetched;
 
       monoriseStore.setState(
         produce((state) => {
-          state.entity[entityType].dataMap.set(entity?.entityId, entity);
+          state.entity[entityType].dataMap.set(latest.entityId, latest);
+          propagateEntityDataToMutuals(
+            state,
+            entityType,
+            latest.entityId,
+            latest.data,
+          );
         }),
         undefined,
         `mr/entity/get/${entityType}/${id}`,
       );
 
-      return { data: entity };
+      return { data: latest };
     } catch (err) {
       const error = toRequestError(err);
 
@@ -526,8 +540,10 @@ const initCoreActions = (
       const cached = monoriseStore
         .getState()
         .entity[entityType].dataMap.get(fetched.entityId);
-      entity = cached && isNewerEntity(cached, fetched) ? cached : fetched;
-      const matchedValue = (entity.data as Record<string, unknown>)[fieldName];
+      const latest =
+        cached && isNewerEntity(cached, fetched) ? cached : fetched;
+      entity = latest;
+      const matchedValue = (latest.data as Record<string, unknown>)[fieldName];
       // A stale unique row may still point to an entity that changed the
       // unique value. Don't cache that entity under its old value.
       const matches = typeof matchedValue !== 'string' || matchedValue === value;
@@ -538,6 +554,12 @@ const initCoreActions = (
           entities.set(fetched.entityId, entity);
           if (matches) entities.set(stateKey, entity);
           else entities.delete(stateKey);
+          propagateEntityDataToMutuals(
+            state,
+            entityType,
+            fetched.entityId,
+            latest.data,
+          );
         }),
         undefined,
         `mr/entity/unique/${entityType}/${stateKey}`,
@@ -648,6 +670,7 @@ const initCoreActions = (
       monoriseStore.setState(
         produce((state) => {
           state.entity[entityType].dataMap.set(data.entityId, data);
+          propagateEntityDataToMutuals(state, entityType, id, data.data);
           updateSearchResult(
             state,
             entityType,
@@ -723,10 +746,11 @@ const initCoreActions = (
     }
   };
 
-  // Patches an already-edited entity's new `.data` into every loaded mutual
-  // list it appears in (the entity's OWN dataMap entry is set by the caller).
-  // Shared by editEntity/adjustEntity/executeTransaction's update/adjust
-  // branch — kept as one place so the three paths can't drift apart.
+  // Patches an entity's latest `.data` into every loaded mutual list it
+  // appears in (the entity's OWN dataMap entry is set by the caller). Shared
+  // by the fetches (getEntity/getEntityByUniqueField) and the writes
+  // (editEntity/adjustEntity/upsertEntity/executeTransaction's update/adjust
+  // branch), kept as one place so these paths can't drift apart.
   const propagateEntityDataToMutuals = (
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     state: any,

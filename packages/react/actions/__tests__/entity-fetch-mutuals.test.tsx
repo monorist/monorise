@@ -1,0 +1,164 @@
+// @vitest-environment happy-dom
+
+import type { Entity } from '@monorise/base';
+import { act, renderHook } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import { getMutualStateKey } from '../../lib/utils';
+import type { CoreService } from '../../services/core.service';
+import { initMonoriseStore } from '../../store/monorise.store';
+import type { Mutual } from '../../types/mutual.type';
+import { initAppActions } from '../app.action';
+import { initConfigActions } from '../config.action';
+import { initCoreActions } from '../core.action';
+
+// A loaded mutual list holds its own copy of each member entity's data.
+// Fetching or upserting an entity must update those copies, as editEntity
+// and adjustEntity already do, or the list keeps showing old values until
+// its next refetch.
+
+const USER = 'user' as unknown as Entity;
+const TEAM = 'team' as unknown as Entity;
+const T0 = '2026-12-19T00:00:00.000Z';
+const T1 = '2026-12-19T01:00:00.000Z';
+
+const entityConfig = {
+  user: {
+    name: 'user',
+    displayName: 'User',
+    uniqueFields: ['handle'],
+    mutual: { mutualFields: { teamIds: { entityType: TEAM } } },
+  },
+  team: {
+    name: 'team',
+    displayName: 'Team',
+    uniqueFields: ['slug'],
+    mutual: { mutualFields: { userIds: { entityType: USER } } },
+  },
+} as never;
+
+const teamRecord = (data: Record<string, unknown>, updatedAt: string) => ({
+  entityType: TEAM,
+  entityId: 't1',
+  data,
+  createdAt: T0,
+  updatedAt,
+});
+
+const listKey = getMutualStateKey(USER, 'u1', TEAM);
+
+const makeHarness = () => {
+  const { monoriseStore: store } = initMonoriseStore();
+  const appActions = initAppActions(store);
+  initConfigActions(store).setConfig(entityConfig);
+  const entityService = {
+    getEntity: vi.fn(),
+    getEntityByUniqueField: vi.fn(),
+    upsertEntity: vi.fn(),
+  };
+  const coreService = {
+    makeEntityService: vi.fn(() => entityService),
+    makeMutualService: vi.fn(),
+  };
+  const actions = initCoreActions(
+    store,
+    appActions,
+    coreService as unknown as CoreService,
+  );
+
+  // u1's loaded team list holds a copy of t1 with its old name.
+  const member = {
+    byEntityType: USER,
+    byEntityId: 'u1',
+    entityType: TEAM,
+    entityId: 't1',
+    mutualId: 'm1',
+    data: { name: 'Kestrels', slug: 'kestrels' },
+    mutualData: {},
+    createdAt: T0,
+    updatedAt: T0,
+    mutualUpdatedAt: T0,
+  } as unknown as Mutual;
+  store.setState((state) => ({
+    mutual: {
+      ...state.mutual,
+      [listKey]: {
+        dataMap: new Map([['t1', member]]),
+        isFirstFetched: true,
+      },
+    },
+  }));
+
+  const listCopy = () =>
+    store.getState().mutual[listKey].dataMap.get('t1')?.data;
+  const cached = () => store.getState().entity[TEAM].dataMap.get('t1');
+
+  return { store, actions, entityService, listCopy, cached };
+};
+
+describe('entity fetches and mutual list copies', () => {
+  it('getEntity updates the copy in a loaded mutual list', async () => {
+    const h = makeHarness();
+    const renamed = { name: 'Falcons', slug: 'kestrels' };
+    h.entityService.getEntity.mockResolvedValue({
+      data: teamRecord(renamed, T1),
+    });
+
+    await h.actions.getEntity(TEAM, 't1', { forceFetch: true });
+
+    expect(h.cached()?.data).toEqual(renamed);
+    expect(h.listCopy()).toEqual(renamed);
+  });
+
+  it('getEntity keeps a newer cached copy over an older fetched one', async () => {
+    const h = makeHarness();
+    const edited = teamRecord({ name: 'Falcons', slug: 'kestrels' }, T1);
+    h.store.setState((state) => ({
+      entity: {
+        ...state.entity,
+        [TEAM]: { ...state.entity[TEAM], dataMap: new Map([['t1', edited]]) },
+      },
+    }));
+    // An eventually consistent read that still returns the copy from
+    // before the edit.
+    h.entityService.getEntity.mockResolvedValue({
+      data: teamRecord({ name: 'Kestrels', slug: 'kestrels' }, T0),
+    });
+
+    const { data } = await h.actions.getEntity(TEAM, 't1', {
+      forceFetch: true,
+    });
+
+    expect(data).toEqual(edited);
+    expect(h.cached()).toEqual(edited);
+    expect(h.listCopy()).toEqual(edited.data);
+  });
+
+  it('a unique-field lookup updates the copy in a loaded mutual list', async () => {
+    const h = makeHarness();
+    const renamed = { name: 'Falcons', slug: 'kestrels' };
+    h.entityService.getEntityByUniqueField.mockResolvedValue({
+      data: teamRecord(renamed, T1),
+    });
+
+    const hook = renderHook(() =>
+      h.actions.useEntityByUniqueField(TEAM, 'slug', 'kestrels'),
+    );
+    await act(async () => {
+      await hook.result.current.refetch();
+    });
+
+    expect(h.listCopy()).toEqual(renamed);
+  });
+
+  it('upsertEntity updates the copy in a loaded mutual list', async () => {
+    const h = makeHarness();
+    const renamed = { name: 'Falcons', slug: 'kestrels' };
+    h.entityService.upsertEntity.mockResolvedValue({
+      data: teamRecord(renamed, T1),
+    });
+
+    await h.actions.upsertEntity(TEAM, 't1', renamed as never);
+
+    expect(h.listCopy()).toEqual(renamed);
+  });
+});
