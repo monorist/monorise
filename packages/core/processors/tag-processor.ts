@@ -101,8 +101,10 @@ async function batchUpdateTags({
 }
 
 // How long an entity's lock outlives the worker that holds it. Lambda stops
-// a worker at its deadline, so no worker still runs once its lock expires,
-// and the retry of an event whose worker timed out finds the lock free.
+// a worker at its deadline, so no worker still runs once its lock expires.
+// A timed-out worker's event becomes visible again about when the worker
+// stops (the tag queue's visibility timeout equals the function's timeout),
+// so its first retry still finds the lock held and a later one finds it free.
 const LOCK_MARGIN_SECONDS = 5;
 
 export const handler =
@@ -126,7 +128,7 @@ export const handler =
           continue;
         }
 
-        await container.tagRepository.createLock({
+        const owner = await container.tagRepository.createLock({
           entityType,
           entityId,
           ...(context && {
@@ -173,7 +175,11 @@ export const handler =
             await batchUpdateTags({ container, tagName: name, entity, diff });
           }
         } finally {
-          await container.tagRepository.deleteLock({ entityType, entityId });
+          await container.tagRepository.deleteLock({
+            entityType,
+            entityId,
+            owner,
+          });
         }
       } catch (err) {
         console.log(

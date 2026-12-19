@@ -14,15 +14,29 @@ const dynamodbClient = createDynamoDbClient();
 const tagRepository = new TagRepository(TABLE_NAME, dynamodbClient);
 const entityType = 'user' as unknown as EntityType;
 
-const putLock = (entityId: string, expiresAt: number) =>
+const lockKey = (entityId: string) => ({
+  PK: { S: `TAG#${entityType}#${entityId}` },
+  SK: { S: '#LOCK#' },
+});
+
+const putLock = (entityId: string, expiresAt: number, owner = 'stale') =>
   dynamodbClient.putItem({
     TableName: TABLE_NAME,
     Item: {
-      PK: { S: `TAG#${entityType}#${entityId}` },
-      SK: { S: '#LOCK#' },
+      ...lockKey(entityId),
       expiresAt: { N: `${expiresAt}` },
+      owner: { S: owner },
     },
   });
+
+const readLock = async (entityId: string) =>
+  (
+    await dynamodbClient.getItem({
+      TableName: TABLE_NAME,
+      Key: lockKey(entityId),
+      ConsistentRead: true,
+    })
+  ).Item;
 
 const nowInSeconds = () => Math.floor(Date.now() / 1000);
 
@@ -36,7 +50,12 @@ describe('TagRepository lock', () => {
   });
 
   it('takes a free lock and refuses it while it is held', async () => {
+    const before = nowInSeconds();
     await tagRepository.createLock({ entityType, entityId: 'u1' });
+
+    // By default it outlasts Lambda's longest timeout, 15 minutes.
+    const lock = await readLock('u1');
+    expect(Number(lock?.expiresAt?.N)).toBeGreaterThanOrEqual(before + 900);
 
     await expect(
       tagRepository.createLock({ entityType, entityId: 'u1' }),
@@ -50,14 +69,10 @@ describe('TagRepository lock', () => {
 
     await expect(
       tagRepository.createLock({ entityType, entityId: 'u2' }),
-    ).resolves.toBeUndefined();
+    ).resolves.toEqual(expect.any(String));
 
-    const { Item } = await dynamodbClient.getItem({
-      TableName: TABLE_NAME,
-      Key: { PK: { S: `TAG#${entityType}#u2` }, SK: { S: '#LOCK#' } },
-      ConsistentRead: true,
-    });
-    expect(Number(Item?.expiresAt?.N)).toBeGreaterThan(nowInSeconds());
+    const lock = await readLock('u2');
+    expect(Number(lock?.expiresAt?.N)).toBeGreaterThan(nowInSeconds());
   });
 
   it('expires after the given number of seconds', async () => {
@@ -68,14 +83,32 @@ describe('TagRepository lock', () => {
       expiresInSeconds: 35,
     });
 
-    const { Item } = await dynamodbClient.getItem({
-      TableName: TABLE_NAME,
-      Key: { PK: { S: `TAG#${entityType}#u4` }, SK: { S: '#LOCK#' } },
-      ConsistentRead: true,
-    });
-    const expiresAt = Number(Item?.expiresAt?.N);
+    const expiresAt = Number((await readLock('u4'))?.expiresAt?.N);
     expect(expiresAt).toBeGreaterThanOrEqual(before + 35);
     expect(expiresAt).toBeLessThanOrEqual(nowInSeconds() + 35);
+  });
+
+  it("doesn't let a holder release a lock another worker took over", async () => {
+    // Worker A's lock expired while it was still running.
+    await putLock('u5', nowInSeconds() - 5, 'worker-a');
+    const workerB = await tagRepository.createLock({
+      entityType,
+      entityId: 'u5',
+    });
+
+    await tagRepository.deleteLock({
+      entityType,
+      entityId: 'u5',
+      owner: 'worker-a',
+    });
+    expect((await readLock('u5'))?.owner?.S).toBe(workerB);
+
+    await tagRepository.deleteLock({
+      entityType,
+      entityId: 'u5',
+      owner: workerB,
+    });
+    expect(await readLock('u5')).toBeUndefined();
   });
 
   it('can be taken again once released', async () => {
@@ -84,6 +117,6 @@ describe('TagRepository lock', () => {
 
     await expect(
       tagRepository.createLock({ entityType, entityId: 'u3' }),
-    ).resolves.toBeUndefined();
+    ).resolves.toEqual(expect.any(String));
   });
 });
