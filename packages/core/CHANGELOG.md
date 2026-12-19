@@ -1,5 +1,12 @@
 # @monorise/core
 
+## 5.0.0-dev.8
+
+### Patch Changes
+
+- 7193fff: - A unique-field lookup preserves a newer cached entity when its replicated row is stale.
+  - The tag worker acknowledges events for entities that no longer exist and releases its lock after processing failures.
+
 ## 5.0.0-dev.7
 
 ### Minor Changes
