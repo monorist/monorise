@@ -27,9 +27,11 @@
     "qfunction-default-names",
     "react-request-errors-tag-params",
     "redefinable-default-policy",
+    "refresh-tag-entity-cache",
     "retire-account-id",
     "scoped-api-keys",
     "sst-alarms-option-and-names",
+    "stale-unique-lookups-and-tag-events",
     "transaction-mutual-created-entities"
   ]
 }
