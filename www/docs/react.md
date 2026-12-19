@@ -238,7 +238,9 @@ const {
 
 ### `useTaggedEntities`
 
-Fetch entities by tag using a group, exact sort-value query, or sort range filter. Supply at least one filter in `params`; `refetch` and `listMore` currently require `params.group`. While any value in `params` is `undefined`, such as a group from data that hasn't loaded yet, the hook waits instead of fetching.
+Fetch entities by tag using a group, exact sort-value query, or sort range filter. Supply at least one filter in `params`. While any value in `params` is `undefined`, such as a group from data that hasn't loaded yet, the hook waits instead of fetching.
+
+`refetch()` and `forceFetch: true` reload the first page and reset pagination. `listMore()` appends the next page if there is a cursor. Matching entities created by the same client can also appear immediately while the tag index catches up.
 
 ```ts
 const {

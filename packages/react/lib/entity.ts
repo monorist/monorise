@@ -70,6 +70,11 @@ export const byEntityId = (a: CreatedEntity<any>, b: CreatedEntity<any>) => {
   return 1;
 };
 
+export const isNewerEntity = (
+  a: CreatedEntity<Entity>,
+  b: CreatedEntity<Entity>,
+) => new Date(a.updatedAt).getTime() > new Date(b.updatedAt).getTime();
+
 export const constructOrderByIndex = (mutuals: Mutual<any, any>[]) => {
   return mutuals.sort(byMutualIndex).map((mutual) => mutual.entityId);
 };

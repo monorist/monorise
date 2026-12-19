@@ -1,6 +1,7 @@
 import type { CreatedEntity, Entity as EntityType } from '@monorise/base';
 import type { SQSBatchItemFailure, SQSEvent } from 'aws-lambda';
 import type { Entity } from '../data/Entity';
+import { StandardError, StandardErrorCode } from '../errors/standard-error';
 import { parseSQSBusEvent } from '../helpers/event';
 import type { DependencyContainer } from '../services/DependencyContainer';
 import type { Tag } from '../types/entity.type';
@@ -124,42 +125,45 @@ export const handler =
           entityId,
         });
 
-        for (const tagConfig of tagConfigs) {
-          const { name, processor } = tagConfig;
-
-          const existingTags = await container.tagRepository.getExistingTags({
-            entityType,
-            entityId,
-            tagName: name,
-          });
-          errorContext.existingTags = existingTags;
-
-          const entity = await container.entityRepository.getEntity(
-            entityType,
-            entityId,
-          );
+        try {
+          // An eventually consistent read can also miss a just-created entity.
+          // Only acknowledge a missing entity after reading its canonical row.
+          const entity = await container.entityRepository
+            .getEntity(entityType, entityId, { consistentRead: true })
+            .catch((err: unknown) => {
+              if (
+                err instanceof StandardError &&
+                err.code === StandardErrorCode.ENTITY_IS_UNDEFINED
+              ) {
+                return undefined;
+              }
+              throw err;
+            });
+          if (!entity) continue;
           errorContext.entity = entity;
 
-          const newTags = await processor(
-            entity as unknown as CreatedEntity<EntityType>,
-          );
-          errorContext.newTags = newTags;
+          for (const { name, processor } of tagConfigs) {
+            errorContext.tagName = name;
+            const existingTags = await container.tagRepository.getExistingTags({
+              entityType,
+              entityId,
+              tagName: name,
+            });
+            errorContext.existingTags = existingTags;
 
-          const diff = compareTags(existingTags, newTags);
-          errorContext.diff = diff;
+            const newTags = await processor(
+              entity as unknown as CreatedEntity<EntityType>,
+            );
+            errorContext.newTags = newTags;
 
-          await batchUpdateTags({
-            container,
-            tagName: name,
-            entity,
-            diff,
-          });
+            const diff = compareTags(existingTags, newTags);
+            errorContext.diff = diff;
+
+            await batchUpdateTags({ container, tagName: name, entity, diff });
+          }
+        } finally {
+          await container.tagRepository.deleteLock({ entityType, entityId });
         }
-
-        await container.tagRepository.deleteLock({
-          entityType,
-          entityId,
-        });
       } catch (err) {
         console.log(
           '===TAG-PROCESSOR ERROR===',
