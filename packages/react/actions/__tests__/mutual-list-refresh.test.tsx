@@ -165,6 +165,39 @@ describe('mutual list refresh', () => {
     expect(h.ids()).toEqual(['t1']);
   });
 
+  it('keeps out an entity this client just deleted when its own list is loaded too', async () => {
+    const h = makeHarness({ ids: ['t1', 't2'] });
+    await h.loaded();
+    h.mutualService.listEntitiesByEntity.mockResolvedValueOnce({
+      data: {
+        entities: [
+          {
+            ...link('u1'),
+            byEntityType: TEAM,
+            byEntityId: 't2',
+            entityType: USER,
+          },
+        ],
+      },
+    });
+    const team = renderHook(() => h.actions.useMutuals(TEAM, USER, 't2'));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(team.result.current.mutuals).toHaveLength(1);
+    h.mutualService.listEntitiesByEntity.mockResolvedValueOnce({
+      data: { entities: ['t1', 't2'].map(link) },
+    });
+    h.entityService.deleteEntity.mockResolvedValue({ data: {} });
+    await act(async () => {
+      await h.actions.deleteEntity(TEAM, 't2');
+    });
+
+    await h.refetch();
+
+    expect(h.ids()).toEqual(['t1']);
+  });
+
   it('keeps a created entity linked by its relationship field while the processor catches up', async () => {
     const h = makeHarness({ ids: ['t1'] }, { ids: ['t1'] });
     await h.loaded();

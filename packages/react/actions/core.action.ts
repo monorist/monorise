@@ -1901,7 +1901,8 @@ const initCoreActions = (
           mutual.byEntityType,
         );
         const dataMap = new Map(store.mutual[side]?.dataMap); // Use optional chaining
-        dataMap.delete(id);
+        // A read straight after can lag the delete.
+        if (dataMap.delete(id)) rememberListChange(side, id, false);
         acc[side] = {
           ...store.mutual[side],
           dataMap,
