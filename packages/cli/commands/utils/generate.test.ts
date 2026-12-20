@@ -268,8 +268,8 @@ test('generateConfigFile explains that a shared module in a subdirectory is load
 });
 
 // `generateFiles` is what `monorise dev` and `monorise build` run (cli.ts
-// imports it), so the mutual checks and the MutualDataMapping types reach the
-// shipped CLI, not only `generateConfigFile` called directly.
+// imports it), so the mutual checks reach the shipped CLI, not only
+// `generateConfigFile` called directly.
 function makeProject(files: Record<string, string>) {
   const { root, configDir } = makeFixtureDirs();
   fs.writeFileSync(
@@ -319,15 +319,50 @@ test('generateFiles, as the CLI runs it, refuses conflicting mutual configs for 
   }
 });
 
-test('generateFiles, as the CLI runs it, writes MutualDataMapping for the installed React package only', async () => {
+test('generateFiles, as the CLI runs it, refuses a mutual whose declared entities differ from its wiring', async () => {
   const root = makeProject({
     'student.ts': `
-      import { createEntityConfig, createMutualConfig } from '@monorise/base';
       import { z } from 'zod';
-      const enrollment = createMutualConfig({
-        entities: ['student', 'course'],
-        mutualDataSchema: z.object({ role: z.string() }),
-      });
+      const tutoring = { entities: ['student', 'teacher'], mutualDataSchema: z.object({ role: z.string() }) };
+      export default {
+        name: 'student',
+        displayName: 'Student',
+        baseSchema: z.object({ name: z.string() }).partial(),
+        mutual: {
+          mutualSchema: z.object({ courseIds: z.string().array() }).partial(),
+          mutualFields: { courseIds: { entityType: 'course', mutual: tutoring } },
+        },
+      };
+    `,
+    'course.ts': `
+      import { z } from 'zod';
+      export default {
+        name: 'course',
+        displayName: 'Course',
+        baseSchema: z.object({ title: z.string() }).partial(),
+      };
+    `,
+  });
+
+  try {
+    await assert.rejects(
+      generateFiles(root),
+      /Mutual config entities mismatch in student\.ts \(field: courseIds\): declared entities \[student, teacher\] but wired as \[student, course\]/,
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// The generated config.ts augments only the base package the project
+// installs: it declares nothing for a React package, which a backend-only
+// program that type-checks config.ts may not load or have installed.
+test('generateFiles, as the CLI runs it, builds a mutual shared by both sides and augments only the installed base package', async () => {
+  const root = makeProject({
+    'student.ts': `
+      import { createEntityConfig } from '@monorise/base';
+      import { z } from 'zod';
+      import enrollment from '../mutuals/enrollment';
       export default createEntityConfig({
         name: 'student',
         displayName: 'Student',
@@ -341,13 +376,31 @@ test('generateFiles, as the CLI runs it, writes MutualDataMapping for the instal
     'course.ts': `
       import { createEntityConfig } from '@monorise/base';
       import { z } from 'zod';
+      import enrollment from '../mutuals/enrollment';
       export default createEntityConfig({
         name: 'course',
         displayName: 'Course',
         baseSchema: z.object({ title: z.string() }).partial(),
+        mutual: {
+          mutualSchema: z.object({ studentIds: z.string().array() }).partial(),
+          mutualFields: { studentIds: { entityType: 'student', mutual: enrollment } },
+        },
       });
     `,
   });
+  // Outside configDir, which loads every .ts file as an entity config.
+  fs.mkdirSync(path.join(root, 'mutuals'));
+  fs.writeFileSync(
+    path.join(root, 'mutuals', 'enrollment.ts'),
+    `
+      import { createMutualConfig } from '@monorise/base';
+      import { z } from 'zod';
+      export default createMutualConfig({
+        entities: ['student', 'course'],
+        mutualDataSchema: z.object({ role: z.string() }),
+      });
+    `,
+  );
 
   try {
     await generateFiles(root);
@@ -355,12 +408,13 @@ test('generateFiles, as the CLI runs it, writes MutualDataMapping for the instal
       path.join(root, '.monorise', 'config.ts'),
       'utf-8',
     );
-    const react = detectCombinedPackage(root) ? 'monorise/react' : '@monorise/react';
-    const other = react === 'monorise/react' ? '@monorise/react' : 'monorise/react';
-    assert.match(output, new RegExp(`declare module '${react}'`));
-    assert.doesNotMatch(output, new RegExp(`declare module '${other}'`));
-    assert.match(output, /export interface MutualDataMapping/);
-    assert.match(output, /\[Entity\.COURSE\]: z\.infer</);
+    const base = detectCombinedPackage(root) ? 'monorise/base' : '@monorise/base';
+    const declared = [...output.matchAll(/declare module '([^']+)'/g)].map(
+      ([, name]) => name,
+    );
+    assert.deepEqual(declared, [base]);
+    assert.match(output, /STUDENT = 'student'/);
+    assert.match(output, /COURSE = 'course'/);
     assert.ok(fs.existsSync(path.join(root, '.monorise', 'index.ts')));
     assert.ok(fs.existsSync(path.join(root, '.monorise', 'handle.ts')));
   } finally {

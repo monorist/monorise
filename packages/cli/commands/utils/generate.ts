@@ -19,7 +19,6 @@ import {
   writeSearchManifest,
 } from './search-manifest';
 
-
 // The one generator for monorise's .monorise files: the shipped CLI
 // (cli.ts) and the commands use it, so a check or a generated type can't
 // exist in one and not the other.
@@ -34,50 +33,6 @@ function kebabToPascal(kebab: string): string {
     .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
     .join('');
 }
-
-
-function generateMutualDataMappingDeclarations(
-  mutualPairs: {
-    byEnumKey: string;
-    entityEnumKey: string;
-    variableName: string;
-    fieldKey: string;
-  }[],
-  // The React package the project installs, as for the base augmentation.
-  moduleName: string,
-): string {
-  if (mutualPairs.length === 0) return '';
-
-  // Group by byEnumKey → { entityEnumKey: schemaPath }
-  const grouped = new Map<string, string[]>();
-  for (const pair of mutualPairs) {
-    const schemaPath = `z.infer<(typeof ${pair.variableName})['mutual']['mutualFields']['${pair.fieldKey}']['mutual']['mutualDataSchema']>`;
-    const entry = `[Entity.${pair.entityEnumKey}]: ${schemaPath};`;
-    if (!grouped.has(pair.byEnumKey)) {
-      grouped.set(pair.byEnumKey, []);
-    }
-    grouped.get(pair.byEnumKey)!.push(entry);
-  }
-
-  const mappingEntries = Array.from(grouped.entries())
-    .map(
-      ([enumKey, entries]) =>
-        `    [Entity.${enumKey}]: {\n      ${entries.join('\n      ')}\n    };`,
-    )
-    .join('\n');
-
-  const block = `
-  export interface MutualDataMapping {
-${mappingEntries}
-  }`;
-
-  return `
-declare module '${moduleName}' {
-${block}
-}
-`;
-}
-
 
 export async function generateConfigFile(
   configDir: string,
@@ -119,16 +74,6 @@ export default {};
     [];
   const searchConfigs: { name: string; search?: unknown }[] = [];
 
-  // Track mutual pairs for MutualDataMapping codegen and duplicate detection
-  // Each entry: { byEnumKey, entityEnumKey, variableName, fieldKey, mutualRef }
-  const mutualPairs: {
-    byEnumKey: string;
-    entityEnumKey: string;
-    variableName: string;
-    fieldKey: string;
-    mutualRef: any;
-    file: string;
-  }[] = [];
   // Map of normalized pair key → first seen mutualRef for duplicate detection
   const seenMutualPairs = new Map<string, { mutualRef: any; file: string; fieldKey: string }>();
 
@@ -190,7 +135,7 @@ export default {};
       entityWithEmailAuthEntries.push(`Entity.${enumKey}`);
     }
 
-    // Collect mutual pairs for codegen and duplicate detection
+    // Check each mutual config, and the pairs they're wired for
     if (config.mutual?.mutualFields) {
       for (const [fieldKey, fieldConfig] of Object.entries(config.mutual.mutualFields) as [string, any][]) {
         // Entered whenever there's something to validate: either a `mutualDataSchema` (the
@@ -198,20 +143,18 @@ export default {};
         // createMutualConfig — always implies a derived `mutualDataSchema` too, but a hand-rolled
         // config bypassing the factory could set `asEntity` alone). Gating on `mutualDataSchema`
         // alone (as before) let exactly that hand-rolled shape — `asEntity` set,
-        // `mutualDataSchema` entirely omitted — skip this whole block silently: no build-time
-        // error, and no `mutualPairs.push` below either (so no `MutualDataMapping` codegen for
-        // that mutual). The check immediately below closes that gap.
+        // `mutualDataSchema` entirely omitted — skip this whole block silently, with no
+        // build-time error. The check immediately below closes that gap.
         if (fieldConfig.mutual?.mutualDataSchema || fieldConfig.mutual?.asEntity) {
           const targetName = fieldConfig.entityType as string;
-          const entityEnumKey = targetName.toUpperCase().replace(/-/g, '_');
 
           // A hand-rolled `MutualConfig` object (bypassing `createMutualConfig`) can set
           // `asEntity` while leaving `mutualDataSchema` out entirely — not merely mismatched,
           // just absent. `createMutualConfig` itself always derives and populates
           // `mutualDataSchema` from `asEntity.finalSchema` when `asEntity` is set, so a config
           // reaching here with `asEntity` but no `mutualDataSchema` could only have been built by
-          // hand. Every check below (and `mutualPairs.push`) assumes `mutualDataSchema` exists,
-          // so this must fire before any of them run.
+          // hand. Every check below assumes `mutualDataSchema` exists, so this must fire before
+          // any of them run.
           if (fieldConfig.mutual.asEntity && !fieldConfig.mutual.mutualDataSchema) {
             throw new Error(
               `Mutual config has 'asEntity' set but 'mutualDataSchema' is missing in ${file} ` +
@@ -272,15 +215,6 @@ export default {};
             );
           }
           seenMutualPairs.set(pairKey, { mutualRef: fieldConfig.mutual, file, fieldKey });
-
-          mutualPairs.push({
-            byEnumKey: enumKey,
-            entityEnumKey,
-            variableName,
-            fieldKey,
-            mutualRef: fieldConfig.mutual,
-            file,
-          });
         }
       }
     }
@@ -357,10 +291,6 @@ const config = {
 
 export default config;
 ${moduleAugmentations}
-${generateMutualDataMappingDeclarations(
-    mutualPairs,
-    usesCombinedPackage ? 'monorise/react' : '@monorise/react',
-  )}
 `;
 
   fs.writeFileSync(configOutputPath, configOutputContent);
@@ -385,7 +315,6 @@ ${generateMutualDataMappingDeclarations(
 
   return configOutputPath;
 }
-
 
 export async function generateHandleFile(
   monoriseConfig: { customRoutes?: string; configDir: string },
@@ -469,7 +398,6 @@ export const wsBroadcast = coreFactory.wsBroadcast;
   return handleOutputPath;
 }
 
-
 // What `monorise dev` watches: the entity configs, and the policy file,
 // which lives outside them.
 export type GeneratedFrom = { configDir: string; apiKeysFile?: string };
@@ -536,6 +464,5 @@ export async function generateFiles(rootPath?: string): Promise<GeneratedFrom> {
     apiKeysFile: apiKeysPath && apiKeysFile(apiKeysPath),
   };
 }
-
 
 export default generateFiles;
