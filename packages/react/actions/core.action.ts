@@ -119,6 +119,20 @@ const defaultOnError = (error: ApplicationRequestError | Error) => {
   }
 };
 
+// JSON with each object's keys in sorted order, so the same values give the
+// same string whatever order they were written in.
+const stableKey = (value: unknown) =>
+  JSON.stringify(value, (_key, item) =>
+    item && typeof item === 'object' && !Array.isArray(item)
+      ? Object.keys(item)
+          .sort()
+          .reduce<Record<string, unknown>>((sorted, key) => {
+            sorted[key] = item[key];
+            return sorted;
+          }, {})
+      : item,
+  );
+
 const initCoreActions = (
   monoriseStore: MonoriseStore,
   appActions: AppActions,
@@ -1798,13 +1812,17 @@ const initCoreActions = (
   };
 
   // `forceFetch` on a data hook reads again once each time the component
-  // mounts, and again when what it reads (`key`) changes, showing what was
-  // read before until the answer comes. Options are often written inline, a
-  // new object each render, so without this a forced read would repeat on
-  // every render, each answer causing the next. Returns, for an effect run,
-  // whether this run should force the read.
-  const useForceOnce = (key: string, forceFetch?: boolean) => {
+  // mounts, and again when what it reads changes, showing what was read
+  // before until the answer comes. `reads` holds everything that decides the
+  // request, such as its key, `customUrl` and query params; it's compared by
+  // value. Options are often written inline, a new object each render, so
+  // without this a forced read would repeat on every render, each answer
+  // causing the next. Returns, for an effect run, whether this run should
+  // force the read.
+  const useForceOnce = (reads: unknown[], forceFetch?: boolean) => {
     const forcedFor = useRef<string | undefined>(undefined);
+    // Without `forceFetch` the key is never read, so it isn't built.
+    const key = forceFetch ? stableKey(reads) : '';
     const latest = useLatestRef({ key, forceFetch });
     // Stable, so effects can list it without running on every render.
     return useCallback(() => {
@@ -2092,7 +2110,10 @@ const initCoreActions = (
     const requestKey = getEntityRequestKey('get', entityType, id);
     const isLoading = useLoadStore(requestKey);
     const error = useErrorStore(requestKey);
-    const takeForce = useForceOnce(requestKey, opts?.forceFetch);
+    const takeForce = useForceOnce(
+      [requestKey, opts?.customUrl],
+      opts?.forceFetch,
+    );
 
     useEffect(() => {
       if (id) {
@@ -2149,7 +2170,10 @@ const initCoreActions = (
     const isLoading = useLoadStore(requestKey);
     const error = useErrorStore(requestKey);
 
-    const takeForce = useForceOnce(requestKey, opts?.forceFetch);
+    const takeForce = useForceOnce(
+      [requestKey, opts?.customUrl],
+      opts?.forceFetch,
+    );
 
     useEffect(() => {
       if (value) {
@@ -2249,7 +2273,7 @@ const initCoreActions = (
     }, [limit, params.limit]);
 
     const takeForce = useForceOnce(
-      JSON.stringify([entityType, skRange, all, limit]),
+      [entityType, skRange, all, limit, opts?.customUrl],
       opts?.forceFetch,
     );
 
@@ -2447,7 +2471,10 @@ const initCoreActions = (
     const isLoading = useLoadStore(requestKey);
     const error = useErrorStore(requestKey);
 
-    const takeForce = useForceOnce(stateKey, opts?.forceFetch);
+    const takeForce = useForceOnce(
+      [stateKey, opts?.customUrl, opts?.limit, opts?.params, opts?.noData],
+      opts?.forceFetch,
+    );
 
     useEffect(() => {
       if (!(byEntityType && entityType && byId)) return;
