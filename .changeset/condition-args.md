@@ -10,9 +10,9 @@ Named conditions can take args from the client. Declare a condition as `{ args, 
 
 ```ts
 updateConditions: {
-  atMost: {
-    args: z.object({ n: z.number().int().min(0) }),
-    where: (data, { n }) => ({ going: { $lte: n } }),
+  withinCapacity: {
+    args: z.object({ max: z.number().int().min(0) }),
+    where: (data, { max }) => ({ seatsTaken: { $lte: max } }),
   },
 },
 ```

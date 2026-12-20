@@ -566,7 +566,7 @@ export interface MonoriseEntityConfig<
    *     spend: {
    *       args: z.object({ budget: z.number().int().min(0) }),
    *       where: (data, adjustments, { budget }) => ({
-   *         spent: { $lte: budget + (adjustments.spent ?? 0) },
+   *         spent: { $lte: budget - (adjustments.spent ?? 0) },
    *       }),
    *     },
    *   }
@@ -595,10 +595,10 @@ export interface MonoriseEntityConfig<
    *   updateConditions: {
    *     publish: { status: { $eq: 'draft' } },
    *     archive: (data) => ({ status: { $ne: 'archived' } }),
-   *     // $condition: { name: 'atMost', args: { n: 3 } }
-   *     atMost: {
-   *       args: z.object({ n: z.number().int().min(0) }),
-   *       where: (data, { n }) => ({ going: { $lte: n } }),
+   *     // $condition: { name: 'unchangedSince', args: { version: 3 } }
+   *     unchangedSince: {
+   *       args: z.object({ version: z.number().int().min(0) }),
+   *       where: (data, { version }) => ({ version: { $eq: version } }),
    *     },
    *   }
    * }

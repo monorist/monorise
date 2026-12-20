@@ -1,19 +1,19 @@
 import type { Entity, EntitySchemaMap } from '@monorise/base';
-
-/**
- * The condition named on an update or adjustment: the bare name, or the name
- * with values for a condition that declares `args`.
- *
- * @example `'publish'`, `{ name: 'atMost', args: { n: 3 } }`
- */
-// Declared here rather than imported, so it works with any @monorise/base the
-// peer range allows.
-export type NamedCondition = string | { name: string; args?: unknown };
 import {
   createMutationCallRequestKey,
   getEntityRequestKey,
   getMutualRequestKey,
 } from '../lib/utils';
+
+/**
+ * The condition named on an update or adjustment: the bare name, or the name
+ * with values for a condition that declares `args`.
+ *
+ * @example `'publish'`, `{ name: 'unchangedSince', args: { version: 3 } }`
+ */
+// Declared here rather than imported, so it works with any @monorise/base the
+// peer range allows.
+export type NamedCondition = string | { name: string; args?: unknown };
 
 export type TransactionCreateEntity<T extends Entity = Entity> = {
   operation: 'createEntity';

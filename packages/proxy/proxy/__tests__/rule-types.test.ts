@@ -130,13 +130,15 @@ createEntityConfig({
   updateConditions: {
     unpaid: { status: { $ne: 'paid' } },
     open: (data) => ({ status: data.status ?? 'new' }),
-    atMost: {
-      args: z.object({ n: z.number().int() }),
-      where: (data, { n }) => ({ total: { $lte: n + (data.total ?? 0) } }),
+    totalWithin: {
+      args: z.object({ max: z.number().int() }),
+      where: (data, { max }) => ({
+        total: { $lte: Math.max(max, data.total ?? 0) },
+      }),
     },
   },
   adjustmentConditions: {
-    seen: {
+    statusUnchanged: {
       args: z.object({ status: z.string().optional() }),
       where: (data, adjustments, { status }) => ({
         status: status ?? data.status ?? 'new',
@@ -150,10 +152,10 @@ createEntityConfig({
   displayName: 'Order',
   baseSchema: z.object({ total: z.number() }).partial(),
   updateConditions: {
-    atMost: {
-      args: z.object({ n: z.number() }),
-      // @ts-expect-error n is a number, from the args schema
-      where: (_data, { n }) => ({ total: n.toUpperCase() }),
+    totalWithin: {
+      args: z.object({ max: z.number() }),
+      // @ts-expect-error max is a number, from the args schema
+      where: (_data, { max }) => ({ total: max.toUpperCase() }),
     },
   },
 });
@@ -162,10 +164,10 @@ createEntityConfig({
   displayName: 'Order',
   baseSchema: z.object({ total: z.number() }).partial(),
   updateConditions: {
-    atMost: {
-      args: z.object({ n: z.number() }),
+    totalWithin: {
+      args: z.object({ max: z.number() }),
       // @ts-expect-error data is the saved data, which has no status
-      where: (data, { n }) => ({ total: { $lte: n }, status: data.status }),
+      where: (data, { max }) => ({ total: { $lte: max }, status: data.status }),
     },
   },
 });
@@ -176,7 +178,7 @@ const capped: ProxyRules<Session> = {
     update: (op) => {
       const name: string | undefined = op.condition;
       const args: unknown = op.conditionArgs;
-      return name !== 'atMost' || (args as { n?: unknown })?.n === 0;
+      return name !== 'totalWithin' || (args as { max?: unknown })?.max === 0;
     },
   },
 };

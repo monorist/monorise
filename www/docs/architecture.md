@@ -124,7 +124,7 @@ A condition declared with `args` takes values with its name. A transaction entry
 ```json
 {
   "capacity": 20,
-  "$condition": { "name": "atMost", "args": { "n": 20 } }
+  "$condition": { "name": "withinCapacity", "args": { "max": 20 } }
 }
 ```
 

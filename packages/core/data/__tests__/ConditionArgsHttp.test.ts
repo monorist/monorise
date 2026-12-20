@@ -14,7 +14,7 @@ import { DependencyContainer } from '../../services/DependencyContainer';
 
 // Named conditions that take args from the client: `$condition: { name, args }`
 // on PATCH and adjust, and `condition: { name, args }` in a transaction. The
-// mock wallet declares `atMost` (update) and `spend` (adjustment) with args.
+// mock wallet declares `scoreWithin` (update) and `spend` (adjustment) with args.
 
 const TABLE_NAME = getTableName();
 const dynamodbClient = createDynamoDbClient();
@@ -83,7 +83,7 @@ describe('named conditions with args', () => {
       const id = await wallet({ score: 3 });
       const { status } = await patch(id, {
         status: 'changed',
-        $condition: { name: 'atMost', args: { n: 3 } },
+        $condition: { name: 'scoreWithin', args: { max: 3 } },
       });
       expect(status).toBe(200);
       expect((await stored(id)).status).toBe('changed');
@@ -93,7 +93,7 @@ describe('named conditions with args', () => {
       const id = await wallet({ score: 4 });
       const { status, data } = await patch(id, {
         status: 'changed',
-        $condition: { name: 'atMost', args: { n: 3 } },
+        $condition: { name: 'scoreWithin', args: { max: 3 } },
       });
       expect(status).toBe(409);
       expect(data.code).toBe('CONDITIONAL_CHECK_FAILED');
@@ -101,21 +101,28 @@ describe('named conditions with args', () => {
     });
 
     it('still gives the condition the saved data', async () => {
-      // No score saved: atMost asks for it still to be absent.
+      // No score saved: scoreWithin asks for it still to be absent.
       const id = await wallet({ balance: 1 });
       const { status } = await patch(id, {
         status: 'changed',
-        $condition: { name: 'atMost', args: { n: 0 } },
+        $condition: { name: 'scoreWithin', args: { max: 0 } },
       });
       expect(status).toBe(200);
     });
 
     it('refuses args that fail the schema', async () => {
       const id = await wallet({ score: 1 });
-      for (const args of [{ n: -1 }, { n: 1.5 }, { n: 'all' }, {}, 7, null]) {
+      for (const args of [
+        { max: -1 },
+        { max: 1.5 },
+        { max: 'all' },
+        {},
+        7,
+        null,
+      ]) {
         const { status, data } = await patch(id, {
           status: 'changed',
-          $condition: { name: 'atMost', args },
+          $condition: { name: 'scoreWithin', args },
         });
         expect(status, JSON.stringify(args)).toBe(400);
         expect(data.code).toBe('INVALID_CONDITION');
@@ -127,7 +134,7 @@ describe('named conditions with args', () => {
       const id = await wallet({ score: 100 });
       const { status, data } = await patch(id, {
         status: 'changed',
-        $condition: { name: 'atMost', args: { n: { $gt: 0 } } },
+        $condition: { name: 'scoreWithin', args: { max: { $gt: 0 } } },
       });
       expect(status).toBe(400);
       expect(data.code).toBe('INVALID_CONDITION');
@@ -135,7 +142,7 @@ describe('named conditions with args', () => {
 
     it('refuses a bare name when the schema needs a value', async () => {
       const id = await wallet({ score: 1 });
-      for (const $condition of ['atMost', { name: 'atMost' }]) {
+      for (const $condition of ['scoreWithin', { name: 'scoreWithin' }]) {
         const { status, data } = await patch(id, {
           status: 'changed',
           $condition,
@@ -172,7 +179,7 @@ describe('named conditions with args', () => {
       const id = await wallet({ score: 1 });
       const { status, data } = await patch(id, {
         status: 'changed',
-        $condition: { name: 'nope', args: { n: 1 } },
+        $condition: { name: 'nope', args: { max: 1 } },
       });
       expect(status).toBe(400);
       expect(data.code).toBe('INVALID_CONDITION');
@@ -181,9 +188,10 @@ describe('named conditions with args', () => {
     it('answers 400 for a $condition with no name', async () => {
       const id = await wallet({ score: 1 });
       for (const $condition of [
-        { args: { n: 1 } },
+        { args: { max: 1 } },
         { name: '' },
-        ['atMost'],
+        { name: '  ', args: { max: 1 } },
+        ['scoreWithin'],
         3,
       ]) {
         const { status, data } = await patch(id, {
@@ -211,26 +219,26 @@ describe('named conditions with args', () => {
     });
 
     it('passes the args beside the adjustments', async () => {
-      const id = await wallet({ credits: 0, creditLimit: 10, status: 'v1' });
+      const id = await wallet({ credits: 0, creditLimit: 10, version: 1 });
 
       const stale = await adjust(id, {
         credits: 2,
-        $condition: { name: 'spend', args: { seen: 'v0' } },
+        $condition: { name: 'spend', args: { version: 0 } },
       });
       expect(stale.status).toBe(409);
 
       const none = await adjust(id, { credits: 2, $condition: 'spend' });
       expect(none.status).toBe(409);
 
-      const seen = await adjust(id, {
+      const current = await adjust(id, {
         credits: 2,
-        $condition: { name: 'spend', args: { seen: 'v1' } },
+        $condition: { name: 'spend', args: { version: 1 } },
       });
-      expect(seen.status).toBe(200);
+      expect(current.status).toBe(200);
 
       const overLimit = await adjust(id, {
         credits: 9,
-        $condition: { name: 'spend', args: { seen: 'v1' } },
+        $condition: { name: 'spend', args: { version: 1 } },
       });
       expect(overLimit.status).toBe(409);
 
@@ -240,9 +248,10 @@ describe('named conditions with args', () => {
     it('refuses args that fail the schema', async () => {
       const id = await wallet({ credits: 0, creditLimit: 10 });
       for (const args of [
-        { seen: 5 },
-        { seen: '' },
-        { seen: { $exists: true } },
+        { version: 'v1' },
+        { version: -1 },
+        { version: 1.5 },
+        { version: { $exists: true } },
       ]) {
         const { status, data } = await adjust(id, {
           credits: 1,
@@ -271,7 +280,7 @@ describe('named conditions with args', () => {
       const spender = await wallet({
         credits: 0,
         creditLimit: 10,
-        status: 'v1',
+        version: 1,
       });
       const capped = await wallet({ score: 2 });
       const { status } = await transact([
@@ -280,14 +289,14 @@ describe('named conditions with args', () => {
           entityType: MockEntityType.WALLET,
           entityId: spender,
           adjustments: { credits: 3 },
-          condition: { name: 'spend', args: { seen: 'v1' } },
+          condition: { name: 'spend', args: { version: 1 } },
         },
         {
           operation: 'updateEntity',
           entityType: MockEntityType.WALLET,
           entityId: capped,
           payload: { balance: 5 },
-          condition: { name: 'atMost', args: { n: 2 } },
+          condition: { name: 'scoreWithin', args: { max: 2 } },
         },
       ]);
       expect(status).toBe(200);
@@ -299,7 +308,7 @@ describe('named conditions with args', () => {
       const spender = await wallet({
         credits: 0,
         creditLimit: 10,
-        status: 'v1',
+        version: 1,
       });
       const capped = await wallet({ score: 5 });
       const { status, data } = await transact([
@@ -308,14 +317,14 @@ describe('named conditions with args', () => {
           entityType: MockEntityType.WALLET,
           entityId: spender,
           adjustments: { credits: 3 },
-          condition: { name: 'spend', args: { seen: 'v1' } },
+          condition: { name: 'spend', args: { version: 1 } },
         },
         {
           operation: 'updateEntity',
           entityType: MockEntityType.WALLET,
           entityId: capped,
           payload: { balance: 5 },
-          condition: { name: 'atMost', args: { n: 4 } },
+          condition: { name: 'scoreWithin', args: { max: 4 } },
         },
       ]);
       expect(status).toBe(409);
@@ -332,7 +341,7 @@ describe('named conditions with args', () => {
           entityType: MockEntityType.WALLET,
           entityId: id,
           payload: { balance: 5 },
-          condition: { name: 'atMost', args: { n: 'many' } },
+          condition: { name: 'scoreWithin', args: { max: 'many' } },
         },
       ]);
       expect(status).toBe(400);

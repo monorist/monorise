@@ -111,22 +111,26 @@ When a condition needs a value from the client, such as a limit or the version t
 
 ```ts
 updateConditions: {
-  // Holds while no more than n are registered.
-  atMost: {
-    args: z.object({ n: z.number().int().min(0) }),
-    where: (data, { n }) =>
-      data.going === undefined
-        ? { going: { $exists: false } }
-        : { going: { $lte: n } },
+  // Holds while no more than max seats are taken, so lowering the capacity
+  // never strands a booking. With no seatsTaken saved, it must still be absent.
+  withinCapacity: {
+    args: z.object({ max: z.number().int().min(0) }),
+    where: (data, { max }) =>
+      data.seatsTaken === undefined
+        ? { seatsTaken: { $exists: false } }
+        : { seatsTaken: { $lte: max } },
   },
 },
 adjustmentConditions: {
-  // Holds while the revision is the one the user saw (none, when absent).
-  register: {
-    args: z.object({ revision: z.string().optional() }),
-    where: (data, adjustments, { revision }) => ({
-      going: { $lte: (data.capacity ?? 0) - (adjustments.going ?? 0) },
-      revision: revision === undefined ? { $exists: false } : { $eq: revision },
+  // Holds while a seat is free and the event is still at the version the
+  // user saw (has no version, when absent).
+  takeSeat: {
+    args: z.object({ version: z.number().int().min(0).optional() }),
+    where: (data, adjustments, { version }) => ({
+      seatsTaken: {
+        $lte: (data.capacity ?? 0) - (adjustments.seatsTaken ?? 0),
+      },
+      version: version === undefined ? { $exists: false } : { $eq: version },
     }),
   },
 },
@@ -137,11 +141,11 @@ The client sends the name with its args:
 ```ts
 await editEntity(Entity.EVENT, eventId, {
   capacity: 20,
-  $condition: { name: 'atMost', args: { n: 20 } },
+  $condition: { name: 'withinCapacity', args: { max: 20 } },
 });
 
-await adjustEntity(Entity.EVENT, eventId, { going: 1 }, {
-  condition: { name: 'register', args: { revision } },
+await adjustEntity(Entity.EVENT, eventId, { seatsTaken: 1 }, {
+  condition: { name: 'takeSeat', args: { version } },
 });
 ```
 

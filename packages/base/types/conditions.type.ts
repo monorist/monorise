@@ -18,7 +18,7 @@ export type WhereConditions = Record<string, WhereClause>;
  * The condition a client names on an update or adjustment: the bare name, or
  * the name with values for a condition that declares `args`.
  *
- * @example `'publish'`, `{ name: 'atMost', args: { n: 3 } }`
+ * @example `'publish'`, `{ name: 'unchangedSince', args: { version: 3 } }`
  */
 export type NamedCondition = string | { name: string; args?: unknown };
 

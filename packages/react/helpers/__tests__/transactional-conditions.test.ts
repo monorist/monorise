@@ -9,14 +9,14 @@ describe('transactional: named conditions', () => {
     expect(
       tx.updateEntity(WALLET, 'w1', {
         status: 'open',
-        $condition: { name: 'atMost', args: { n: 3 } },
+        $condition: { name: 'unchangedSince', args: { version: 3 } },
       }),
     ).toEqual({
       operation: 'updateEntity',
       entityType: WALLET,
       entityId: 'w1',
       payload: { status: 'open' },
-      condition: { name: 'atMost', args: { n: 3 } },
+      condition: { name: 'unchangedSince', args: { version: 3 } },
     });
   });
 
@@ -26,14 +26,14 @@ describe('transactional: named conditions', () => {
         WALLET,
         'w1',
         { credits: 2 },
-        { condition: { name: 'spend', args: { seen: 'v1' } } },
+        { condition: { name: 'spend', args: { version: 1 } } },
       ),
     ).toEqual({
       operation: 'adjustEntity',
       entityType: WALLET,
       entityId: 'w1',
       adjustments: { credits: 2 },
-      condition: { name: 'spend', args: { seen: 'v1' } },
+      condition: { name: 'spend', args: { version: 1 } },
     });
     expect(
       tx.adjustEntity(WALLET, 'w1', { credits: 2 }, { condition: 'withdraw' })

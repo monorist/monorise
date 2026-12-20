@@ -424,7 +424,7 @@ A condition declared with `args` takes values from the client. Send `{ name, arg
 ```ts
 await editEntity(Entity.EVENT, eventId, {
   capacity: 20,
-  $condition: { name: 'atMost', args: { n: 20 } },
+  $condition: { name: 'withinCapacity', args: { max: 20 } },
 });
 ```
 
@@ -506,8 +506,8 @@ Conditions are resolved **server-side** — the client only sends the condition 
 A condition declared with `args` also takes values, checked against its schema before it runs ([Conditions that take args](/concepts/entities#conditions-that-take-args)):
 
 ```ts
-await adjustEntity(Entity.EVENT, eventId, { going: 1 }, {
-  condition: { name: 'register', args: { revision } },
+await adjustEntity(Entity.EVENT, eventId, { seatsTaken: 1 }, {
+  condition: { name: 'takeSeat', args: { version } },
 });
 ```
 
@@ -558,8 +558,8 @@ await coreService.transaction([
 **Conditions**: `adjustEntity` and `updateEntity` support the `condition` field, referencing `adjustmentConditions` or `updateConditions` defined in the entity config. `tx.updateEntity` takes it as `$condition` in the payload, and `tx.adjustEntity` in its options, since every key among the amounts is a number. Either takes the name, or `{ name, args }` for a condition that declares args:
 
 ```ts
-tx.adjustEntity(Entity.EVENT, eventId, { going: 1 }, {
-  condition: { name: 'register', args: { revision } },
+tx.adjustEntity(Entity.EVENT, eventId, { seatsTaken: 1 }, {
+  condition: { name: 'takeSeat', args: { version } },
 });
 ```
 
