@@ -62,10 +62,7 @@ const response = (
   statusText: 'OK',
 });
 
-const requestError = (
-  config: InternalAxiosRequestConfig,
-  message: string,
-) =>
+const requestError = (config: InternalAxiosRequestConfig, message: string) =>
   new AxiosError(message, 'BAD_REQUEST', config, undefined, {
     config,
     data: message,
@@ -359,6 +356,153 @@ describe('mutation hooks', () => {
     const body =
       typeof config.data === 'string' ? JSON.parse(config.data) : config.data;
     expect(body.operations[0].payload).toEqual({ name: 'Grace' });
+  });
+
+  // A submit handler builds its operations from the answers it was just
+  // given, so mutate takes them. Their loading and errors still show on the
+  // hook that sent them.
+  describe('useExecuteTransaction with operations given to mutate', () => {
+    const sentOperations = (h: ReturnType<typeof makeHarness>, call = 0) => {
+      const [config] = h.adapter.mock.calls[call];
+      const body =
+        typeof config.data === 'string' ? JSON.parse(config.data) : config.data;
+      return body.operations;
+    };
+
+    it('sends the operations mutate is given', async () => {
+      const h = makeHarness(async (config) =>
+        response(config, {
+          results: [{ operation: 'createEntity', ...user('u2', 'Grace') }],
+        }),
+      );
+      const transaction = renderHook(() =>
+        h.actions.useExecuteTransaction([
+          tx.createEntity(USER, { name: 'Ada' } as never),
+        ]),
+      );
+
+      await act(async () => {
+        await transaction.result.current.mutate(
+          [tx.createEntity(USER, { name: 'Grace' } as never)],
+          { isInterruptive: false },
+        );
+      });
+
+      expect(sentOperations(h)[0].payload).toEqual({ name: 'Grace' });
+    });
+
+    it('works without operations at render', async () => {
+      vi.useFakeTimers();
+      let resolveRequest!: (value: AxiosResponse) => void;
+      let requestConfig!: InternalAxiosRequestConfig;
+      const h = makeHarness(
+        (config) =>
+          new Promise((resolve) => {
+            requestConfig = config;
+            resolveRequest = resolve;
+          }),
+      );
+      const transaction = renderHook(() =>
+        h.actions.useExecuteTransaction(undefined, { isInterruptive: false }),
+      );
+
+      let pending!: ReturnType<typeof transaction.result.current.mutate>;
+      act(() => {
+        pending = transaction.result.current.mutate([
+          tx.createEntity(USER, { name: 'Ada' } as never),
+        ]);
+      });
+      expect(transaction.result.current.isLoading).toBe(true);
+
+      resolveRequest(
+        response(requestConfig, {
+          results: [{ operation: 'createEntity', ...user('u1', 'Ada') }],
+        }),
+      );
+      await act(async () => {
+        await pending;
+        await vi.advanceTimersByTimeAsync(LOADING_SETTLE_MS);
+      });
+      expect(transaction.result.current.isLoading).toBe(false);
+    });
+
+    it('shows a failure of the operations it sent on the hook, whatever they are', async () => {
+      const h = makeHarness(async (config) => {
+        throw requestError(config, 'Name taken');
+      });
+      const withOperations = renderHook(() =>
+        h.actions.useExecuteTransaction(
+          [tx.createEntity(USER, { name: 'Ada' } as never)],
+          { isInterruptive: false, onError: () => {} },
+        ),
+      );
+      const withoutOperations = renderHook(() =>
+        h.actions.useExecuteTransaction([], {
+          isInterruptive: false,
+          onError: () => {},
+        }),
+      );
+
+      await act(async () => {
+        await withOperations.result.current.mutate([
+          tx.createEntity(USER, { name: 'Grace' } as never),
+        ]);
+        await withoutOperations.result.current.mutate([
+          tx.createEntity(USER, { name: 'Linus' } as never),
+        ]);
+      });
+
+      expect(withOperations.result.current.error).toBeDefined();
+      expect(withoutOperations.result.current.error).toBeDefined();
+      act(() => withoutOperations.result.current.clearError());
+      expect(withoutOperations.result.current.error).toBeUndefined();
+      expect(withOperations.result.current.error).toBeDefined();
+    });
+
+    it('keeps apart two hooks without operations at render', async () => {
+      vi.useFakeTimers();
+      const h = makeHarness(() => new Promise(() => {}));
+      const first = renderHook(() =>
+        h.actions.useExecuteTransaction(undefined, { isInterruptive: false }),
+      );
+      const second = renderHook(() =>
+        h.actions.useExecuteTransaction(undefined, { isInterruptive: false }),
+      );
+
+      expect(first.result.current.requestKey).not.toBe(
+        second.result.current.requestKey,
+      );
+      act(() => {
+        void first.result.current.mutate([
+          tx.createEntity(USER, { name: 'Ada' } as never),
+        ]);
+      });
+
+      expect(first.result.current.isLoading).toBe(true);
+      expect(second.result.current.isLoading).toBe(false);
+    });
+
+    it('sends the same transaction again for the same operations', async () => {
+      const h = makeHarness(async (config) => {
+        throw requestError(config, 'Try again');
+      });
+      const transaction = renderHook(() =>
+        h.actions.useExecuteTransaction(undefined, {
+          isInterruptive: false,
+          onError: () => {},
+        }),
+      );
+      const build = () => [
+        tx.createEntity(USER, { entityId: 'u9', name: 'Ada' } as never),
+      ];
+
+      await act(async () => {
+        await transaction.result.current.mutate(build());
+        await transaction.result.current.mutate(build());
+      });
+
+      expect(sentOperations(h, 1)).toEqual(sentOperations(h, 0));
+    });
   });
 
   it('uses the target entity in a create-mutual hook key', () => {
