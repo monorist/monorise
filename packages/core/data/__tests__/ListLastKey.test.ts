@@ -19,7 +19,7 @@ import { TagRepository, TaggedEntity } from '../Tag';
 const TABLE_NAME = getTableName();
 const dynamodbClient = createDynamoDbClient();
 const tagRepository = new TagRepository(TABLE_NAME, dynamodbClient);
-const entityType = 'place' as unknown as EntityType;
+const entityType = 'store' as unknown as EntityType;
 
 type Row = [
   tagName: string,
@@ -29,11 +29,11 @@ type Row = [
 ];
 
 const ROWS: Row[] = [
-  ['to-find', 'a', 'a1', 'p1'],
-  ['to-find', 'a', 'a2', 'p2'],
-  ['to-find', 'a', 'a3', 'p3'],
-  ['to-find', 'b', 'b1', 'q1'],
-  ['to-find', 'b', 'b2', 'q2'],
+  ['by-region', 'a', 'a1', 'p1'],
+  ['by-region', 'a', 'a2', 'p2'],
+  ['by-region', 'a', 'a3', 'p3'],
+  ['by-region', 'b', 'b1', 'q1'],
+  ['by-region', 'b', 'b2', 'q2'],
   ['secret', 'a', 'a1', 's1'],
   ['secret', 'a', 'a2', 's2'],
 ];
@@ -70,7 +70,7 @@ describe('TagRepository.listTags: lastKey stays inside the read', () => {
   it('continues a read from its own lastKey', async () => {
     const first = await tagRepository.listTags({
       entityType,
-      tagName: 'to-find',
+      tagName: 'by-region',
       group: 'a',
       limit: 1,
     });
@@ -79,7 +79,7 @@ describe('TagRepository.listTags: lastKey stays inside the read', () => {
       await ids(
         tagRepository.listTags({
           entityType,
-          tagName: 'to-find',
+          tagName: 'by-region',
           group: 'a',
           options: { lastKey: first.lastKey },
         }),
@@ -91,9 +91,9 @@ describe('TagRepository.listTags: lastKey stays inside the read', () => {
     await expect(
       tagRepository.listTags({
         entityType,
-        tagName: 'to-find',
+        tagName: 'by-region',
         group: 'a',
-        options: { lastKey: lastKeyOf(['to-find', 'b', 'b2', 'q2']) },
+        options: { lastKey: lastKeyOf(['by-region', 'b', 'b2', 'q2']) },
       }),
     ).rejects.toMatchObject({ name: 'ValidationException' });
   });
@@ -102,7 +102,7 @@ describe('TagRepository.listTags: lastKey stays inside the read', () => {
     await expect(
       tagRepository.listTags({
         entityType,
-        tagName: 'to-find',
+        tagName: 'by-region',
         group: 'a',
         options: { lastKey: lastKeyOf(['secret', 'a', 'a2', 's2']) },
       }),
@@ -113,11 +113,11 @@ describe('TagRepository.listTags: lastKey stays inside the read', () => {
     await expect(
       tagRepository.listTags({
         entityType,
-        tagName: 'to-find',
+        tagName: 'by-region',
         group: 'a',
         start: 'a2',
         end: 'a3',
-        options: { lastKey: lastKeyOf(['to-find', 'a', 'a1', 'p1']) },
+        options: { lastKey: lastKeyOf(['by-region', 'a', 'a1', 'p1']) },
       }),
     ).rejects.toMatchObject({ name: 'ValidationException' });
   });
@@ -126,27 +126,27 @@ describe('TagRepository.listTags: lastKey stays inside the read', () => {
     await expect(
       tagRepository.listTags({
         entityType,
-        tagName: 'to-find',
+        tagName: 'by-region',
         group: 'a',
         query: 'a3',
-        options: { lastKey: lastKeyOf(['to-find', 'a', 'a1', 'p1']) },
+        options: { lastKey: lastKeyOf(['by-region', 'a', 'a1', 'p1']) },
       }),
     ).rejects.toMatchObject({ name: 'ValidationException' });
   });
 
   it('refuses a lastKey with attributes besides the key', async () => {
-    const tag = tagOf(['to-find', 'a', 'a3', 'p3']);
+    const tag = tagOf(['by-region', 'a', 'a3', 'p3']);
     const lastKey = Buffer.from(
       JSON.stringify({
         PK: { S: tag.pk },
         SK: { S: tag.sk },
-        R1PK: { S: 'place#s1' },
+        R1PK: { S: 'store#s1' },
       }),
     ).toString('base64');
     await expect(
       tagRepository.listTags({
         entityType,
-        tagName: 'to-find',
+        tagName: 'by-region',
         group: 'a',
         options: { lastKey },
       }),

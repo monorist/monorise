@@ -300,12 +300,12 @@ describe('parseOperations: list pages', () => {
 
   it("carries a tag listing's query, limit and lastKey", () => {
     expect(
-      list('/tag/place/to-find?group=g1&query=g1a&limit=20&lastKey=abc%3D'),
+      list('/tag/store/by-region?group=g1&query=g1a&limit=20&lastKey=abc%3D'),
     ).toEqual({
       kind: 'entity',
       action: 'list',
-      entityType: 'place',
-      tag: 'to-find',
+      entityType: 'store',
+      tag: 'by-region',
       group: 'g1',
       query: 'g1a',
       limit: 20,
@@ -316,7 +316,7 @@ describe('parseOperations: list pages', () => {
   it("leaves out a tag listing's query when Core ignores it for a range", () => {
     for (const range of ['start=a&end=m', 'start=a', 'end=m']) {
       expect(
-        list(`/tag/place/to-find?group=g1&query=zzz&${range}`),
+        list(`/tag/store/by-region?group=g1&query=zzz&${range}`),
       ).not.toHaveProperty('query');
     }
   });
@@ -357,13 +357,13 @@ describe('parseOperations: list pages', () => {
   it('reads limit as Core does', () => {
     // The first of a repeated parameter, as Core's router takes it.
     expect(
-      list('/tag/place/to-find?group=g1&limit=10&limit=1000'),
+      list('/tag/store/by-region?group=g1&limit=10&limit=1000'),
     ).toMatchObject({ limit: 10 });
-    expect(list('/tag/place/to-find?group=g1&limit=abc')).toMatchObject({
+    expect(list('/tag/store/by-region?group=g1&limit=abc')).toMatchObject({
       limit: Number.NaN,
     });
     // Empty: Core reads no limit, and returns every match.
-    expect(list('/tag/place/to-find?group=g1&limit=')).not.toHaveProperty(
+    expect(list('/tag/store/by-region?group=g1&limit=')).not.toHaveProperty(
       'limit',
     );
   });

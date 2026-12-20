@@ -407,7 +407,7 @@ describe('createProxyHandler: refusals', () => {
       apiKey: 'key',
       rules: {
         // A tag listing: one group, at most 50 at a time.
-        place: {
+        store: {
           list: (operation) =>
             operation.kind === 'entity' &&
             operation.group === 'g1' &&
@@ -427,10 +427,10 @@ describe('createProxyHandler: refusals', () => {
     });
 
     for (const path of [
-      '/api/core/tag/place/to-find?group=g1&limit=500',
-      '/api/core/tag/place/to-find?group=g1',
-      '/api/core/tag/place/to-find?group=g1&limit=abc',
-      '/api/core/tag/place/to-find?group=g2&limit=10',
+      '/api/core/tag/store/by-region?group=g1&limit=500',
+      '/api/core/tag/store/by-region?group=g1',
+      '/api/core/tag/store/by-region?group=g1&limit=abc',
+      '/api/core/tag/store/by-region?group=g2&limit=10',
       '/api/core/mutual/learner/l1/course?limit=51',
       '/api/core/mutual/learner/l1/course',
     ]) {
@@ -440,7 +440,7 @@ describe('createProxyHandler: refusals', () => {
     expect(coreFetch).not.toHaveBeenCalled();
 
     for (const path of [
-      '/api/core/tag/place/to-find?group=g1&limit=50&lastKey=abc',
+      '/api/core/tag/store/by-region?group=g1&limit=50&lastKey=abc',
       '/api/core/mutual/learner/l1/course?limit=20',
     ]) {
       coreFetch.mockClear();
