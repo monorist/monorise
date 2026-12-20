@@ -21,6 +21,7 @@ import {
   getTableName,
 } from '../../helpers/test/test-utils';
 import { DependencyContainer } from '../../services/DependencyContainer';
+import { EVENT } from '../../types/event';
 
 // A transaction whose create claims a unique value another entity holds is
 // answered as a lone create is, UNIQUE_VALUE_EXISTS naming the field, not as
@@ -142,6 +143,26 @@ describe('a unique value taken inside a transaction', () => {
     });
   });
 
+  it('names a value that contains # in full', async () => {
+    await container.entityRepository.createEntity(USER, {
+      name: 'Existing',
+      username: 'a#b#c',
+    } as never);
+
+    const error = await container.transactionService
+      .executeTransaction([createUser('a#b#c')] as never)
+      .catch((err: unknown) => err);
+
+    expect(error).toMatchObject({
+      code: StandardErrorCode.UNIQUE_VALUE_EXISTS,
+      message: "username 'a#b#c' already exists",
+    });
+    expect(JSON.parse((error as { context: string }).context)).toEqual({
+      field: 'username',
+      operationIndex: 0,
+    });
+  });
+
   it('settles two identical transactions racing for one value: one commits, one is told it exists', async () => {
     const results = await Promise.all([
       post([createUser('race-1')]),
@@ -177,7 +198,7 @@ describe('a unique value taken inside a transaction', () => {
       .spyOn(dynamodbClient, 'transactWriteItems')
       .mockRejectedValueOnce(conflict() as never);
 
-    const { status } = await post([createUser('fresh-1')]);
+    const { status, data } = await post([createUser('fresh-1')]);
 
     expect(transact).toHaveBeenCalledTimes(2);
     expect(status).toBe(200);
@@ -186,7 +207,37 @@ describe('a unique value taken inside a transaction', () => {
       'username',
       'fresh-1',
     );
-    expect(owner.entityId).toBeDefined();
+    const [result] = data.results as { entityId: string }[];
+    expect(owner.entityId).toBe(result.entityId);
+    // The cancelled attempt sent nothing: one create, one event.
+    const created = publishEvent.mock.calls.filter(
+      ([sent]) => sent.event === EVENT.CORE.ENTITY_CREATED,
+    );
+    expect(created).toHaveLength(1);
+    expect(created[0][0].payload.entityId).toBe(result.entityId);
+  });
+
+  it("doesn't run again a cancellation whose condition failed alongside a conflict", async () => {
+    const transact = vi
+      .spyOn(dynamodbClient, 'transactWriteItems')
+      .mockRejectedValue(
+        new TransactionCanceledException({
+          message: 'Transaction cancelled',
+          $metadata: {},
+          CancellationReasons: [
+            { Code: 'ConditionalCheckFailed' },
+            { Code: 'None' },
+            { Code: 'TransactionConflict' },
+          ],
+        }) as never,
+      );
+
+    const { status, data } = await post([createUser('mixed-1')]);
+
+    expect(transact).toHaveBeenCalledTimes(1);
+    expect(status).toBe(409);
+    expect(data.code).toBe('TRANSACTION_FAILED');
+    expect(publishEvent).not.toHaveBeenCalled();
   });
 
   it('answers 409 TRANSACTION_CONFLICT when the conflict outlasts the retries', async () => {

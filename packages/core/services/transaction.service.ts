@@ -157,8 +157,10 @@ export class TransactionService {
     const afterCommits: (() => Promise<unknown>)[] = [];
     // The operation each item came from, to name it in an error.
     const itemOperations: number[] = [];
-    for (const [index, { items, events, afterCommit, resultEntry }] of
-      processed.entries()) {
+    for (const [
+      index,
+      { items, events, afterCommit, resultEntry },
+    ] of processed.entries()) {
       itemOperations.push(...items.map(() => index));
       allTransactItems.push(...items);
       pendingEvents.push(...events);
