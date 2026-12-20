@@ -4,9 +4,9 @@
 "monorise": patch
 ---
 
-Updating an entity's relationship field no longer resets the `mutualData` of the relationships it keeps.
+Updating an entity's relationship field now gives the relationships it keeps to the `mutualDataProcessor` as stored, and no longer validates their `mutualData` when the field has no processor.
 
-- **With a `mutualDataProcessor`:** a kept relationship is passed to it as stored, with its `mutualId`, `data` and current `mutualData`. Before, it got an empty mutual, so a processor couldn't keep anything. A processor that ignores `currentMutual` behaves as before.
-- **Without a `mutualDataProcessor`:** kept relationships are left as they are. Before, their `mutualData` was overwritten with `{}`, which also failed for a mutual whose schema requires a field.
+- **With a `mutualDataProcessor`:** a kept relationship is passed to it as stored, with its `mutualId`, `data` and current `mutualData`. Before, it got an empty mutual, so a processor that sets a default for new relationships, such as a role, couldn't tell a kept relationship from a new one and wrote the default over the kept one's value. A processor that ignores `currentMutual` behaves as before.
+- **Without a `mutualDataProcessor`:** a kept relationship's `mutualData` isn't written; it only gets the update's `mutualUpdatedAt`, as before. Before, an empty `mutualData` was checked against the mutual's `mutualDataSchema`, so for a schema that requires a field, the update failed on every retry and ended in the dead-letter queue.
 
 New relationships still start from an empty `mutualData`.

@@ -389,17 +389,17 @@ const { mutuals: courses } = useMutuals(
 ```
 
 ::: tip
-`mutualDataProcessor` runs for both newly created and existing mutual records during an update. This means you can change relationship data by re-submitting the mutual payload. Its result replaces the stored `mutualData`, so to keep what an existing relationship carries, return it from `currentMutual`:
+`mutualDataProcessor` runs for both newly created and existing mutual records during an update. This means you can change relationship data by re-submitting the mutual payload. For an existing record, each key it returns is written over the stored `mutualData`, and keys it leaves out are kept. To keep a value an existing relationship already has instead of resetting it, read it from `currentMutual`:
 
 ```ts
-// New guardians get GUARDIAN; a kept link keeps its role, e.g. PLAYER or SELF.
+// A new enrollment gets 'student'; an existing one keeps its role, e.g. 'auditor'.
 mutualDataProcessor: (_ids, currentMutual) =>
   currentMutual.mutualData?.role
     ? currentMutual.mutualData
-    : { role: 'GUARDIAN' },
+    : { role: 'student' },
 ```
 
-A field without a `mutualDataProcessor` leaves the relationships an update keeps as they are, `mutualData` included.
+A field without a `mutualDataProcessor` doesn't write the `mutualData` of the relationships an update keeps.
 :::
 
 ## Advanced: materializing a mutual as an entity (`asEntity`)
