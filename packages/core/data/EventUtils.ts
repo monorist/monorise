@@ -1,6 +1,9 @@
 import type { Entity as EntityType, createEntityConfig } from '@monorise/base';
 // import { EntityConfig } from '#/lambda-layer/monorise';
-import type { publishEvent as publishEventType } from '../helpers/event';
+import {
+  type publishEvent as publishEventType,
+  throwFirstFailure,
+} from '../helpers/event';
 import { EVENT } from '../types/event';
 import type { Entity } from './Entity';
 
@@ -48,6 +51,7 @@ export class EventUtils {
         }),
       );
     }
-    await Promise.allSettled(publishEventPromises);
+    // Every send finishes before a failed one is thrown.
+    throwFirstFailure(await Promise.allSettled(publishEventPromises));
   };
 }

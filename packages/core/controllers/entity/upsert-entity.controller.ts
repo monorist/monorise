@@ -4,7 +4,10 @@ import httpStatus from 'http-status';
 import { ZodError } from 'zod';
 import type { EntityRepository } from '../../data/Entity';
 import { StandardError, StandardErrorCode } from '../../errors/standard-error';
-import type { publishEvent as publishEventType } from '../../helpers/event';
+import {
+  type publishEvent as publishEventType,
+  throwFirstFailure,
+} from '../../helpers/event';
 import { EVENT } from '../../types/event';
 
 export class UpsertEntityController {
@@ -88,6 +91,9 @@ export class UpsertEntityController {
         parsedEntityPayload,
       );
 
+      // As EntityService.updateEntity: send every event, then fail on a lost
+      // one. Sending the same upsert again sends them again.
+      let mutualEventResults: PromiseSettledResult<unknown>[] = [];
       if (parsedMutualPayload) {
         const byEntityType = entityType;
         const byEntityId = entity.entityId;
@@ -110,7 +116,7 @@ export class UpsertEntityController {
             }),
           );
         }
-        await Promise.allSettled(publishEventPromises);
+        mutualEventResults = await Promise.allSettled(publishEventPromises);
       }
 
       await this.publishEvent({
@@ -121,6 +127,7 @@ export class UpsertEntityController {
           payload: body,
         },
       });
+      throwFirstFailure(mutualEventResults);
 
       return c.json(entity);
     } catch (err) {

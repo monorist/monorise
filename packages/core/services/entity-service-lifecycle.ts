@@ -27,11 +27,18 @@ export class EntityServiceLifeCycle {
     const mutualSchema = config?.effectiveMutualSchema ?? config?.mutual?.mutualSchema;
     const parsedMutualPayload = mutualSchema?.parse(entityPayload);
 
+    // A lost relationship event doesn't stop ENTITY_CREATED: it's thrown
+    // once that has been sent too.
+    let mutualEventsFailure: unknown;
     if (parsedMutualPayload) {
-      await this.eventUtils.publishCreateMutualsEvent({
-        entity,
-        mutualPayload: parsedMutualPayload,
-      });
+      try {
+        await this.eventUtils.publishCreateMutualsEvent({
+          entity,
+          mutualPayload: parsedMutualPayload,
+        });
+      } catch (error) {
+        mutualEventsFailure = error;
+      }
     }
 
     await this.publishEvent({
@@ -43,5 +50,7 @@ export class EntityServiceLifeCycle {
         publishedAt: entity.updatedAt || new Date().toISOString(),
       },
     });
+
+    if (mutualEventsFailure) throw mutualEventsFailure;
   }
 }

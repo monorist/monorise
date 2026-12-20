@@ -67,6 +67,9 @@ Every error answers JSON with a `code`, so a client can branch on it:
 - `403 FORBIDDEN`: the key's policy doesn't grant the request (see [API keys](/api-keys))
 - `404 NOT_FOUND`: no route matches the path, or the entity or entity type doesn't exist
 - `500 INTERNAL_SERVER_EXCEPTION`: an unexpected error. The response's `id` is logged with the error, so it can be found in the app handler's logs
+- `500 EVENT_NOT_SENT`: the write was saved, but an event that follows it wasn't sent, so the work that event drives (relationships, denormalized copies, tags) may not run. Core already retried it. Sending an update (`PATCH`) or upsert (`PUT`) again sends its events again. For a create, the entity exists: send its relationship fields again with a `PATCH`. A transaction still answers `200`, since it can't be sent again safely, and its lost events are only logged
+
+Every event Core couldn't send is logged as `[monorise] EVENT_NOT_SENT`, with its type and payload, whichever route or processor sent it. A CloudWatch metric filter on that text gives an alarm.
 
 ### Entity endpoints
 

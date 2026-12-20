@@ -12,7 +12,10 @@ import { z } from 'zod';
 import type { EntityRepository } from '../data/Entity';
 import { buildConditionExpression } from '../data/utils/build-condition-expression';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
-import type { publishEvent as publishEventType } from '../helpers/event';
+import {
+  type publishEvent as publishEventType,
+  throwFirstFailure,
+} from '../helpers/event';
 import { toPartialUpdateSchema } from '../helpers/update-schema';
 import type { EventDetailBody as MutualProcessorEventDetailBody } from '../processors/mutual-processor';
 import { EVENT } from '../types/event';
@@ -337,6 +340,9 @@ export class EntityService {
       );
       errorContext.entity = entity;
 
+      // The entity is saved. Every event is sent before a failed send is
+      // thrown, so one lost event doesn't take the others with it.
+      let mutualEventResults: PromiseSettledResult<unknown>[] = [];
       if (parsedMutualPayload) {
         const byEntityType = entityType;
         const byEntityId = entityId;
@@ -368,7 +374,7 @@ export class EntityService {
             }),
           );
         }
-        await Promise.allSettled(publishEventPromises);
+        mutualEventResults = await Promise.allSettled(publishEventPromises);
       }
 
       await this.publishEvent({
@@ -380,6 +386,10 @@ export class EntityService {
           publishedAt: entity.updatedAt || new Date().toISOString(),
         },
       });
+      // A lost ENTITY_MUTUAL_TO_UPDATE leaves the entity's relationships as
+      // they were, so the request fails (EVENT_NOT_SENT) rather than answer
+      // as if they'd change. Sending the same update again sends it again.
+      throwFirstFailure(mutualEventResults);
 
       return entity;
     } catch (error) {
