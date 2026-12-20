@@ -110,3 +110,29 @@ export const getUniqueFieldRequestKey = (
 ) => {
   return `entity/${entityType}/unique/${getUniqueFieldStateKey(fieldName, value)}`;
 };
+
+const isPlainObject = (value: unknown): value is Record<string, unknown> => {
+  if (!value || typeof value !== 'object') return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+};
+
+/**
+ * Whether two JSON values, such as entity data from the API, hold the same
+ * content. Values other than plain objects and arrays, such as dates, are
+ * the same only when they are the same value.
+ */
+export const isSameJson = (a: unknown, b: unknown): boolean => {
+  if (a === b) return true;
+  if (Array.isArray(a) && Array.isArray(b)) {
+    return a.length === b.length && a.every((v, i) => isSameJson(v, b[i]));
+  }
+  if (isPlainObject(a) && isPlainObject(b)) {
+    const keys = Object.keys(a);
+    return (
+      keys.length === Object.keys(b).length &&
+      keys.every((key) => key in b && isSameJson(a[key], b[key]))
+    );
+  }
+  return false;
+};

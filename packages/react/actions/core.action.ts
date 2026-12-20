@@ -35,6 +35,7 @@ import {
   getTagStateKey,
   getUniqueFieldRequestKey,
   getUniqueFieldStateKey,
+  isSameJson,
   parseMutualStateKey,
 } from '../lib/utils';
 import type {
@@ -466,17 +467,35 @@ const initCoreActions = (
     }
 
     try {
-      ({ data: entity } = await entityService.getEntity(id, opts));
+      const { data: fetched } = await entityService.getEntity(id, opts);
+      // A custom endpoint may return any shape, and a fetch older than a
+      // copy this client already got from the server is stale: neither
+      // updates lists.
+      const fromEntityApi = !opts.customUrl && !!fetched;
+      const updatesLists =
+        fromEntityApi &&
+        !isOlderThanServerCopy(entityType, fetched.entityId, fetched.updatedAt);
+      if (fromEntityApi) {
+        noteServerCopy(entityType, fetched.entityId, fetched.updatedAt);
+      }
 
       monoriseStore.setState(
         produce((state) => {
-          state.entity[entityType].dataMap.set(entity?.entityId, entity);
+          state.entity[entityType].dataMap.set(fetched?.entityId, fetched);
+          if (updatesLists) {
+            propagateEntityDataToMutuals(
+              state,
+              entityType,
+              fetched.entityId,
+              fetched.data,
+            );
+          }
         }),
         undefined,
         `mr/entity/get/${entityType}/${id}`,
       );
 
-      return { data: entity };
+      return { data: fetched };
     } catch (err) {
       const error = toRequestError(err);
 
@@ -644,10 +663,15 @@ const initCoreActions = (
 
     try {
       const { data } = await entityService.upsertEntity(id, entity, opts);
+      // A custom endpoint's response may have any shape, as for getEntity.
+      if (!opts.customUrl) noteServerCopy(entityType, id, data.updatedAt);
 
       monoriseStore.setState(
         produce((state) => {
           state.entity[entityType].dataMap.set(data.entityId, data);
+          if (!opts.customUrl) {
+            propagateEntityDataToMutuals(state, entityType, id, data.data);
+          }
           updateSearchResult(
             state,
             entityType,
@@ -723,10 +747,38 @@ const initCoreActions = (
     }
   };
 
-  // Patches an already-edited entity's new `.data` into every loaded mutual
-  // list it appears in (the entity's OWN dataMap entry is set by the caller).
-  // Shared by editEntity/adjustEntity/executeTransaction's update/adjust
-  // branch — kept as one place so the three paths can't drift apart.
+  // The `updatedAt` of the newest copy of each entity that getEntity or a
+  // write on this client got from the server. A fetch older than that read a
+  // lagging replica or raced a write. Kept apart from the entity map, whose
+  // entries can be local copies or mutual records with other timestamps.
+  const serverCopyTimes = new Map<string, number>();
+  const noteServerCopy = (
+    entityType: Entity,
+    entityId: string,
+    updatedAt?: string,
+  ) => {
+    const time = updatedAt ? new Date(updatedAt).getTime() : NaN;
+    const key = `${entityType}#${entityId}`;
+    if (time > (serverCopyTimes.get(key) ?? -Infinity)) {
+      serverCopyTimes.set(key, time);
+    }
+  };
+  const isOlderThanServerCopy = (
+    entityType: Entity,
+    entityId: string,
+    updatedAt?: string,
+  ) => {
+    const time = updatedAt ? new Date(updatedAt).getTime() : NaN;
+    return time < (serverCopyTimes.get(`${entityType}#${entityId}`) ?? NaN);
+  };
+
+  // Copies an entity's `.data` into every loaded mutual list it appears in
+  // (the entity's OWN dataMap entry is set by the caller). Shared by getEntity
+  // and the writes (editEntity/adjustEntity/upsertEntity/executeTransaction's
+  // update/adjust branch), kept as one place so these paths can't drift
+  // apart. A list whose copy already holds that data is left as it is, so a
+  // repeat fetch doesn't re-render its consumers. A response without a data
+  // object, e.g. from a custom endpoint, changes nothing.
   const propagateEntityDataToMutuals = (
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     state: any,
@@ -734,11 +786,12 @@ const initCoreActions = (
     entityId: string,
     data: Record<string, any>,
   ) => {
+    if (!data || typeof data !== 'object') return;
     for (const key of Object.keys(state.mutual)) {
       const { entity: mutualEntityType } = parseMutualStateKey(key);
       if (mutualEntityType === entityType) {
         const mutual = state.mutual[key].dataMap.get(entityId);
-        if (mutual) {
+        if (mutual && !isSameJson(mutual.data, data)) {
           state.mutual[key].dataMap = new Map(state.mutual[key].dataMap).set(
             entityId,
             { ...mutual, data },
@@ -788,6 +841,7 @@ const initCoreActions = (
 
     try {
       const { data } = await entityService.editEntity(id, entity, opts);
+      if (!opts.customUrl) noteServerCopy(entityType, id, data.updatedAt);
 
       monoriseStore.setState(
         produce((state) => {
@@ -831,6 +885,7 @@ const initCoreActions = (
 
     try {
       const { data } = await entityService.adjustEntity(id, adjustments, opts);
+      if (!opts.customUrl) noteServerCopy(entityType, id, data.updatedAt);
 
       // Update local store with server response
       monoriseStore.setState(
@@ -1097,6 +1152,7 @@ const initCoreActions = (
             } as unknown as CreatedEntity<Entity>;
 
             state.entity[entityType].dataMap.set(entityId, updated);
+            noteServerCopy(entityType, entityId, entry.updatedAt);
             propagateEntityDataToMutuals(state, entityType, entityId, updated.data);
             reconcileTaggedEntityStore(state, entityType, entityId, updated);
             updateSearchResult(state, entityType, updated);
