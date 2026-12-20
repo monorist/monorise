@@ -71,6 +71,7 @@ export type GetEntityOptions = CommonOptions & {
    * capacity. A plain read can lag a write by a moment, so use it when the
    * answer must include writes this client hasn't seen, such as after a lost
    * response or a conflict. Combine with `forceFetch` to skip the cache.
+   * With `customUrl`, it's sent to that endpoint as `?latest=true`.
    */
   latest?: boolean;
 };
@@ -180,7 +181,9 @@ const initCoreService = (
       {
         requestKey: variant ? `${stateKey}?${variant}` : stateKey,
         ...(variant && { stateKeys: [stateKey] }),
-        ...(opts.latest && { params: { ...opts.params, latest: true } }),
+        // Only the flag: as for a plain fetch, other `params` aren't sent,
+        // and the request key wouldn't tell fetches that differ in them apart.
+        ...(opts.latest && { params: { latest: true } }),
         isInterruptive: opts.isInterruptive,
         feedback: {
           loading: `Retrieving ${entityType}`,
