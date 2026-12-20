@@ -141,6 +141,21 @@ describe('getEntity', () => {
 
     expect(h.cachedName()).toBe('Falcons');
   });
+
+  it('records a later copy after one without an updatedAt', async () => {
+    const h = makeHarness();
+    // An item written without a timestamp, outside the entity API.
+    h.entityService.getEntity.mockResolvedValue({
+      data: { ...team('Kestrels', T1), updatedAt: undefined },
+    });
+    await h.actions.getEntity(TEAM, 't1');
+    await h.save('Falcons', T2);
+    h.entityService.getEntity.mockResolvedValue({ data: team('Kestrels', T1) });
+
+    await h.actions.getEntity(TEAM, 't1', { forceFetch: true });
+
+    expect(h.cachedName()).toBe('Falcons');
+  });
 });
 
 describe('tag lists', () => {
@@ -149,12 +164,16 @@ describe('tag lists', () => {
     h: ReturnType<typeof makeHarness>,
     name: string,
     at: string,
+    customUrl?: string,
   ) => {
     h.entityService.listEntitiesByTag.mockResolvedValue({
       data: { entities: [team(name, at)] },
     });
     const hook = renderHook(() =>
-      h.actions.useTaggedEntities(TEAM, 'open', { params: { group: 'all' } }),
+      h.actions.useTaggedEntities(TEAM, 'open', {
+        params: { group: 'all' },
+        ...(customUrl && { customUrl }),
+      }),
     );
     let result: Awaited<
       ReturnType<NonNullable<typeof hook.result.current.refetch>>
@@ -196,6 +215,17 @@ describe('tag lists', () => {
     await h.actions.getEntity(TEAM, 't1', { forceFetch: true });
 
     expect(h.cachedName()).toBe('Hawks');
+  });
+
+  it("through a custom URL don't count as the server's copy", async () => {
+    const h = makeHarness();
+    // A custom endpoint's rows may be stamped by its own clock.
+    await list(h, 'Hawks', T3, '/public/team/open');
+    h.entityService.getEntity.mockResolvedValue({ data: team('Kestrels', T1) });
+
+    await h.actions.getEntity(TEAM, 't1', { forceFetch: true });
+
+    expect(h.cachedName()).toBe('Kestrels');
   });
 });
 
@@ -268,6 +298,31 @@ describe('unique lookups', () => {
       expect(fetched?.data.name, customUrl).toBe('Falcons');
       expect(hook.result.current.entity?.data.name, customUrl).toBe('Falcons');
       expect(h.cachedName(), customUrl).toBe('Falcons');
+    }
+  });
+
+  it("count as the server's copy for a later stale fetch, but not through a custom URL", async () => {
+    for (const customUrl of [undefined, '/public/team/by-slug/kestrels']) {
+      const h = makeHarness();
+      // Another client renamed it: this client sees it first in a lookup.
+      h.entityService.getEntityByUniqueField.mockResolvedValue({
+        data: team('Hawks', T3),
+      });
+      const hook = renderHook(() =>
+        h.actions.useEntityByUniqueField(TEAM, 'slug', 'kestrels', {
+          ...(customUrl && { customUrl }),
+        }),
+      );
+      await act(async () => {
+        await hook.result.current.refetch();
+      });
+      h.entityService.getEntity.mockResolvedValue({
+        data: team('Kestrels', T1),
+      });
+
+      await h.actions.getEntity(TEAM, 't1', { forceFetch: true });
+
+      expect(h.cachedName(), customUrl).toBe(customUrl ? 'Kestrels' : 'Hawks');
     }
   });
 });

@@ -9,4 +9,4 @@ An older copy of an entity no longer replaces a newer one this client already go
 - `useTaggedEntities` shows the newer copy. Before, its list took the index's copy even when the cache kept a newer one.
 - `useEntityByUniqueField` keeps the newer copy, through a `customUrl` too.
 - `useMutuals` items take the newer copy's `data` and `updatedAt` when it's newer than the item's `updatedAt`. Their relationship fields are kept.
-- The client counts a copy as the server's when it comes from a write, `getEntity`, a tag list or a unique lookup without a `customUrl`, because their `updatedAt` is the entity's version. A mutual's `updatedAt` can be the relationship's own time, so mutuals don't count. Local changes don't count either, so a fetch still replaces them.
+- The client counts a copy as the server's when it comes from a write, `getEntity`, a tag list or a unique lookup, because their `updatedAt` is the entity's version. A response from a `customUrl` may have any shape, so it doesn't count. A mutual's `updatedAt` can be the time its link was made, so mutuals don't count. Local changes don't count either, so a fetch still replaces them.

@@ -375,9 +375,12 @@ const initCoreActions = (
         const entitiesBeforeRequest =
           stateBeforeRequest.entity[entityType]?.dataMap;
         // A tag row's `updatedAt` is the entity's version, so it counts as a
-        // server copy. The index can lag a copy this client already got from
+        // server copy. A custom endpoint's rows may have any shape, as for
+        // getEntity. The index can lag a copy this client already got from
         // the server: the list shows the newer one.
-        for (const entity of entities) noteServerCopy(entityType, entity);
+        if (!opts.customUrl) {
+          for (const entity of entities) noteServerCopy(entityType, entity);
+        }
         const kept = new Map(
           entities.map((entity) => [
             entity.entityId,
@@ -772,12 +775,12 @@ const initCoreActions = (
 
   // The newest copy of each entity this client got from the server whose
   // `updatedAt` is the entity's own version: from getEntity, a write, a tag
-  // listing or a unique lookup. A copy older than that read a lagging replica
-  // or raced a write, so the newer one is kept. Kept apart from the entity
-  // map, whose entries can be local copies or mutual records. A mutual
-  // record isn't recorded: its `updatedAt` is the link's own time when the
-  // link changed after the entity last did, so it only bounds its data's
-  // version from above.
+  // listing or a unique lookup, none through a custom URL. A copy older than
+  // that read a lagging replica or raced a write, so the newer one is kept.
+  // Kept apart from the entity map, whose entries can be local copies or
+  // mutual records. A mutual record isn't recorded: its `updatedAt` is the
+  // time the link was made when that's later than the entity's last change,
+  // so it isn't always its data's version.
   const serverCopies = new Map<string, CreatedEntity<Entity>>();
   const versionOf = (copy?: { updatedAt?: string }) =>
     copy?.updatedAt ? new Date(copy.updatedAt).getTime() : Number.NaN;
@@ -785,12 +788,19 @@ const initCoreActions = (
     `${entityType}#${entityId}`;
   const noteServerCopy = (entityType: Entity, copy?: CreatedEntity<Entity>) => {
     if (!copy?.entityId || !copy.data || typeof copy.data !== 'object') return;
+    // Without a version it can't be compared, and would stop a later copy
+    // from being recorded.
+    const version = versionOf(copy);
+    if (Number.isNaN(version)) return;
     const key = serverCopyKey(entityType, copy.entityId);
     const known = serverCopies.get(key);
-    if (!known || versionOf(copy) > versionOf(known)) {
+    if (!known || version > versionOf(known)) {
       serverCopies.set(key, copy);
     }
   };
+  // A deleted entity's copy is no longer needed.
+  const forgetServerCopy = (entityType: Entity, entityId: string) =>
+    serverCopies.delete(serverCopyKey(entityType, entityId));
   const isOlderThanServerCopy = (
     entityType: Entity,
     entityId: string,
@@ -975,6 +985,7 @@ const initCoreActions = (
 
     try {
       await entityService.deleteEntity(id, opts);
+      forgetServerCopy(entityType, id);
       deleteLocalMutualsByEntity(entityType, id);
 
       monoriseStore.setState(
@@ -1218,6 +1229,7 @@ const initCoreActions = (
       // entity itself) — mirrors deleteEntity's own use of this helper, which
       // needs full entity config and does its own separate setState.
       for (const { entityType, entityId } of deletedEntities) {
+        forgetServerCopy(entityType, entityId);
         deleteLocalMutualsByEntity(entityType, entityId);
       }
 
@@ -1307,9 +1319,10 @@ const initCoreActions = (
         chainEntityQuery,
       );
       const { entities: fetched, lastKey } = data;
-      // A record's `updatedAt` is no older than its data's version, so a
-      // server copy newer than it holds newer data: the record takes it.
-      // Older than it, the record's data may be the newer, and is kept.
+      // A record's `updatedAt` is its data's version, or the time the link
+      // was made when that's later, so a server copy newer than it holds
+      // newer data: the record takes it. Older than it, the record's data may
+      // be the newer, and is kept.
       const entities = fetched.map((record) => {
         const newest = keepNewer(entityType, record);
         return newest === record
