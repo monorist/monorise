@@ -359,7 +359,7 @@ describe('mutation hooks', () => {
     expect(body.operations[0].payload).toEqual({ name: 'Grace' });
   });
 
-  // A submit handler builds its operations from the answers it was just
+  // A submit handler builds its operations from the values it was just
   // given, so mutate takes them. Their loading and errors still show on the
   // hook that sent them.
   describe('useExecuteTransaction with operations given to mutate', () => {

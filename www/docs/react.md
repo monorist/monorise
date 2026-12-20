@@ -354,15 +354,15 @@ await transaction.mutate();
 Or given to `mutate`, so a handler can build them from what it was just given:
 
 ```tsx
-const save = useExecuteTransaction();
+const transaction = useExecuteTransaction();
 
-const onSubmit = async (answers: Answers) => {
-  await save.mutate(
+const onSubmit = async ({ productId, quantity }: OrderForm) => {
+  await transaction.mutate(
     [
-      tx.createEntity(Entity.GAME_EVENT, toEvent(answers)),
-      tx.updateEntity(Entity.GAME, gameId, toGameUpdate(answers)),
+      tx.createEntity(Entity.ORDER, { productId, quantity }),
+      tx.adjustEntity(Entity.PRODUCT, productId, { stock: -quantity }),
     ],
-    { feedback: { success: 'Saved' } },
+    { feedback: { success: 'Order placed' } },
   );
 };
 ```
