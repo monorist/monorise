@@ -284,12 +284,20 @@ describe('POST /transaction — createMutual / updateMutual / deleteMutual', () 
     const detailTypes = mockPublishEvent.mock.calls.map(
       ([ev]) => ev.event.DetailType,
     );
-    expect(detailTypes).toContain(
-      `mutual-deleted:${TestEntity.GUARDIAN}:${TestEntity.PLAYER}`,
-    );
     expect(detailTypes).not.toContain(
       `mutual-updated:${TestEntity.GUARDIAN}:${TestEntity.PLAYER}`,
     );
+    const deleted = mockPublishEvent.mock.calls.find(
+      ([ev]) =>
+        ev.event.DetailType ===
+        `mutual-deleted:${TestEntity.GUARDIAN}:${TestEntity.PLAYER}`,
+    );
+    expect(deleted?.[0].payload).toEqual({
+      byEntityType: TestEntity.GUARDIAN,
+      byEntityId: secondGuardian,
+      entityType: TestEntity.PLAYER,
+      entityId: playerId,
+    });
   });
 
   it('sends mutual-deleted, not mutual-updated, for a standalone delete', async () => {
