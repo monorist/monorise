@@ -54,6 +54,7 @@ const makeHarness = (...pages: Page[]) => {
   const appActions = initAppActions(store);
   initConfigActions(store).setConfig(entityConfig);
   const entityService = { createEntity: vi.fn(), deleteEntity: vi.fn() };
+  const executeTransaction = vi.fn();
   const mutualService = {
     listEntitiesByEntity: vi.fn(),
     createMutual: vi.fn(),
@@ -62,6 +63,7 @@ const makeHarness = (...pages: Page[]) => {
   const coreService = {
     makeEntityService: vi.fn(() => entityService),
     makeMutualService: vi.fn(() => mutualService),
+    executeTransaction,
   };
   const actions = initCoreActions(
     store,
@@ -93,6 +95,7 @@ const makeHarness = (...pages: Page[]) => {
     actions,
     entityService,
     mutualService,
+    executeTransaction,
     hook,
     ids,
     refetch,
@@ -176,6 +179,51 @@ describe('mutual list refresh', () => {
       name: 't3',
       userIds: ['u1'],
     } as never);
+    expect(h.ids()).toEqual(['t1', 't3']);
+
+    await h.refetch();
+
+    expect(h.ids()).toEqual(['t1', 't3']);
+  });
+
+  // A transaction sent to a custom endpoint that forwards to Core answers
+  // with Core's results, and its links count as this client's changes too.
+  it("keeps a link from a custom URL transaction's createMutual", async () => {
+    const h = makeHarness({ ids: ['t1'] }, { ids: ['t1'] });
+    await h.loaded();
+    h.executeTransaction.mockResolvedValue({
+      data: {
+        results: [
+          {
+            operation: 'createMutual',
+            byEntityType: USER,
+            byEntityId: 'u1',
+            entityType: TEAM,
+            entityId: 't3',
+            mutualId: 'm-t3',
+            data: { name: 't3' },
+            mutualData: {},
+            createdAt: T1,
+            updatedAt: T1,
+            mutualUpdatedAt: T1,
+          },
+        ],
+      },
+    });
+    await act(async () => {
+      await h.actions.executeTransaction(
+        [
+          {
+            operation: 'createMutual',
+            byEntityType: USER,
+            byEntityId: 'u1',
+            entityType: TEAM,
+            entityId: 't3',
+          },
+        ],
+        { customUrl: '/app/register' },
+      );
+    });
     expect(h.ids()).toEqual(['t1', 't3']);
 
     await h.refetch();
