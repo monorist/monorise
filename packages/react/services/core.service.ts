@@ -154,10 +154,17 @@ const initCoreService = (
     opts: CommonOptions = {},
   ) => {
     const { entityApiBaseUrl = ENTITY_API_BASE_URL } = options;
+    const stateKey = getEntityRequestKey('get', entityType, id);
     return axios.get<CreatedEntity<T>>(
       opts.customUrl || `${entityApiBaseUrl}/${entityType}/${id}`,
       {
-        requestKey: getEntityRequestKey('get', entityType, id),
+        // A custom endpoint's response can differ from the entity API's, so
+        // a fetch from one isn't shared with a plain fetch in flight. The get
+        // key still reports loading and errors.
+        requestKey: opts.customUrl
+          ? `${stateKey}?customUrl=${encodeURIComponent(opts.customUrl)}`
+          : stateKey,
+        ...(opts.customUrl && { stateKeys: [stateKey] }),
         isInterruptive: opts.isInterruptive,
         feedback: {
           loading: `Retrieving ${entityType}`,

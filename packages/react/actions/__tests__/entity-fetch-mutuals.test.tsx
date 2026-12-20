@@ -267,15 +267,34 @@ describe('entity fetches and mutual list copies', () => {
   it('a write response without data leaves the lists alone', async () => {
     const h = makeHarness();
     // A custom endpoint can answer without a `data` object.
-    h.entityService.upsertEntity.mockResolvedValue({
+    h.entityService.editEntity.mockResolvedValue({
       data: { entityType: TEAM, entityId: 't1', name: 'Falcons' },
     });
 
-    await h.actions.upsertEntity(TEAM, 't1', { name: 'Falcons' } as never, {
-      customUrl: '/custom/team',
+    await h.actions.editEntity(TEAM, 't1', { name: 'Falcons' } as never, {
+      customUrl: '/custom/team/t1',
     });
 
     expect(h.listCopy()).toEqual({ name: 'Kestrels', slug: 'kestrels' });
+  });
+
+  it("an upsert to a custom URL doesn't touch lists or count as the server's copy", async () => {
+    const h = makeHarness();
+    // A custom endpoint's answer: partial data, stamped by its own clock.
+    h.entityService.upsertEntity.mockResolvedValue({
+      data: teamRecord({ name: 'Falcons' }, T2),
+    });
+    await h.actions.upsertEntity(TEAM, 't1', { name: 'Falcons' } as never, {
+      customUrl: '/custom/team',
+    });
+    expect(h.listCopy()).toEqual({ name: 'Kestrels', slug: 'kestrels' });
+
+    // A later fetch from the entity API isn't taken as stale.
+    const server = teamRecord({ name: 'Falcons', slug: 'kestrels' }, T1);
+    h.entityService.getEntity.mockResolvedValue({ data: server });
+    await h.actions.getEntity(TEAM, 't1', { forceFetch: true });
+
+    expect(h.listCopy()).toEqual(server.data);
   });
 
   it('a unique-field lookup leaves the lists alone', async () => {

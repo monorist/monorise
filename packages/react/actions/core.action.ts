@@ -663,12 +663,15 @@ const initCoreActions = (
 
     try {
       const { data } = await entityService.upsertEntity(id, entity, opts);
-      noteServerCopy(entityType, data.entityId, data.updatedAt);
+      // A custom endpoint's response may have any shape, as for getEntity.
+      if (!opts.customUrl) noteServerCopy(entityType, id, data.updatedAt);
 
       monoriseStore.setState(
         produce((state) => {
           state.entity[entityType].dataMap.set(data.entityId, data);
-          propagateEntityDataToMutuals(state, entityType, id, data.data);
+          if (!opts.customUrl) {
+            propagateEntityDataToMutuals(state, entityType, id, data.data);
+          }
           updateSearchResult(
             state,
             entityType,
@@ -838,7 +841,7 @@ const initCoreActions = (
 
     try {
       const { data } = await entityService.editEntity(id, entity, opts);
-      noteServerCopy(entityType, data.entityId, data.updatedAt);
+      if (!opts.customUrl) noteServerCopy(entityType, id, data.updatedAt);
 
       monoriseStore.setState(
         produce((state) => {
@@ -882,7 +885,7 @@ const initCoreActions = (
 
     try {
       const { data } = await entityService.adjustEntity(id, adjustments, opts);
-      noteServerCopy(entityType, data.entityId, data.updatedAt);
+      if (!opts.customUrl) noteServerCopy(entityType, id, data.updatedAt);
 
       // Update local store with server response
       monoriseStore.setState(
