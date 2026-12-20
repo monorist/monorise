@@ -1,0 +1,216 @@
+// @vitest-environment happy-dom
+
+import type { Entity } from '@monorise/base';
+import { act, renderHook } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { CoreService } from '../../services/core.service';
+import { initMonoriseStore } from '../../store/monorise.store';
+import type { Mutual } from '../../types/mutual.type';
+import { initAppActions } from '../app.action';
+import { initConfigActions } from '../config.action';
+import { initCoreActions } from '../core.action';
+
+// A refresh of a mutual list used to merge into the list it had, so a link
+// that had gone never dropped out. A read from page one now replaces the
+// list. A link this client added or removed a moment ago is kept as this
+// client left it, since the read can lag it.
+
+const USER = 'user' as unknown as Entity;
+const TEAM = 'team' as unknown as Entity;
+const T1 = '2026-12-20T01:00:00.000Z';
+
+const entityConfig = {
+  user: {
+    name: 'user',
+    displayName: 'User',
+    mutual: { mutualFields: { teamIds: { entityType: TEAM } } },
+  },
+  team: {
+    name: 'team',
+    displayName: 'Team',
+    mutual: { mutualFields: { userIds: { entityType: USER } } },
+  },
+} as never;
+
+const link = (entityId: string) =>
+  ({
+    byEntityType: USER,
+    byEntityId: 'u1',
+    entityType: TEAM,
+    entityId,
+    mutualId: `m-${entityId}`,
+    data: { name: entityId },
+    mutualData: {},
+    createdAt: T1,
+    updatedAt: T1,
+    mutualUpdatedAt: T1,
+  }) as unknown as Mutual;
+
+type Page = { ids: string[]; lastKey?: string };
+
+// `pages` is the server's list, read by read: each read takes the next one.
+const makeHarness = (...pages: Page[]) => {
+  const { monoriseStore: store } = initMonoriseStore();
+  const appActions = initAppActions(store);
+  initConfigActions(store).setConfig(entityConfig);
+  const entityService = { createEntity: vi.fn(), deleteEntity: vi.fn() };
+  const mutualService = {
+    listEntitiesByEntity: vi.fn(),
+    createMutual: vi.fn(),
+    deleteMutual: vi.fn(),
+  };
+  const coreService = {
+    makeEntityService: vi.fn(() => entityService),
+    makeMutualService: vi.fn(() => mutualService),
+  };
+  const actions = initCoreActions(
+    store,
+    appActions,
+    coreService as unknown as CoreService,
+  );
+
+  for (const { ids, lastKey } of pages) {
+    mutualService.listEntitiesByEntity.mockResolvedValueOnce({
+      data: { entities: ids.map(link), lastKey },
+    });
+  }
+
+  const hook = renderHook(() => actions.useMutuals(USER, TEAM, 'u1'));
+  const ids = () => hook.result.current.mutuals.map((m) => m.entityId).sort();
+  const refetch = () =>
+    act(async () => {
+      await hook.result.current.refetch?.();
+    });
+  const loaded = async () => {
+    // The hook's first read.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(mutualService.listEntitiesByEntity).toHaveBeenCalledTimes(1);
+  };
+
+  return {
+    actions,
+    entityService,
+    mutualService,
+    hook,
+    ids,
+    refetch,
+    loaded,
+  };
+};
+
+afterEach(() => vi.restoreAllMocks());
+
+describe('mutual list refresh', () => {
+  it('drops a link that has gone', async () => {
+    const h = makeHarness({ ids: ['t1', 't2'] }, { ids: ['t1'] });
+    await h.loaded();
+    expect(h.ids()).toEqual(['t1', 't2']);
+
+    await h.refetch();
+
+    expect(h.ids()).toEqual(['t1']);
+  });
+
+  it('extends the list with a later page', async () => {
+    const h = makeHarness({ ids: ['t1'], lastKey: 'k1' }, { ids: ['t2'] });
+    await h.loaded();
+
+    await act(async () => {
+      h.hook.result.current.listMore?.();
+    });
+
+    expect(h.ids()).toEqual(['t1', 't2']);
+    expect(h.mutualService.listEntitiesByEntity.mock.calls[1][1]).toMatchObject(
+      { params: { lastKey: 'k1' } },
+    );
+  });
+
+  it('keeps a link this client just added when the read lags it', async () => {
+    const h = makeHarness({ ids: ['t1'] }, { ids: ['t1'] });
+    await h.loaded();
+    h.mutualService.createMutual.mockResolvedValue({ data: link('t3') });
+    await h.actions.createMutual(USER, TEAM, 'u1', 't3');
+
+    await h.refetch();
+
+    expect(h.ids()).toEqual(['t1', 't3']);
+  });
+
+  it('keeps out a link this client just removed when the read lags it', async () => {
+    const h = makeHarness({ ids: ['t1', 't2'] }, { ids: ['t1', 't2'] });
+    await h.loaded();
+    h.mutualService.deleteMutual.mockResolvedValue({ data: link('t2') });
+    await h.actions.deleteMutual(USER, TEAM, 'u1', 't2');
+
+    await h.refetch();
+
+    expect(h.ids()).toEqual(['t1']);
+  });
+
+  it('keeps out an entity this client just deleted when the read lags it', async () => {
+    const h = makeHarness({ ids: ['t1', 't2'] }, { ids: ['t1', 't2'] });
+    await h.loaded();
+    h.entityService.deleteEntity.mockResolvedValue({ data: {} });
+    await h.actions.deleteEntity(TEAM, 't2');
+
+    await h.refetch();
+
+    expect(h.ids()).toEqual(['t1']);
+  });
+
+  it('keeps a created entity linked by its relationship field while the processor catches up', async () => {
+    const h = makeHarness({ ids: ['t1'] }, { ids: ['t1'] });
+    await h.loaded();
+    h.entityService.createEntity.mockResolvedValue({
+      data: {
+        entityType: TEAM,
+        entityId: 't3',
+        data: { name: 't3' },
+        createdAt: T1,
+        updatedAt: T1,
+      },
+    });
+    await h.actions.createEntity(TEAM, {
+      name: 't3',
+      userIds: ['u1'],
+    } as never);
+    expect(h.ids()).toEqual(['t1', 't3']);
+
+    await h.refetch();
+
+    expect(h.ids()).toEqual(['t1', 't3']);
+  });
+
+  it('drops a link added here once the grace has passed', async () => {
+    const h = makeHarness({ ids: ['t1'] }, { ids: ['t1'] });
+    await h.loaded();
+    h.mutualService.createMutual.mockResolvedValue({ data: link('t3') });
+    await h.actions.createMutual(USER, TEAM, 'u1', 't3');
+    const now = Date.now();
+    vi.spyOn(Date, 'now').mockReturnValue(now + 31_000);
+
+    await h.refetch();
+
+    expect(h.ids()).toEqual(['t1']);
+  });
+
+  it('drops a link added here once the server has shown it and then removed it', async () => {
+    const h = makeHarness(
+      { ids: ['t1'] },
+      { ids: ['t1', 't3'] },
+      { ids: ['t1'] },
+    );
+    await h.loaded();
+    h.mutualService.createMutual.mockResolvedValue({ data: link('t3') });
+    await h.actions.createMutual(USER, TEAM, 'u1', 't3');
+
+    await h.refetch();
+    expect(h.ids()).toEqual(['t1', 't3']);
+    // Another client unlinked it.
+    await h.refetch();
+
+    expect(h.ids()).toEqual(['t1']);
+  });
+});
