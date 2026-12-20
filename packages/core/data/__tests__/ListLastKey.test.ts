@@ -7,14 +7,16 @@ import {
   getTableName,
 } from '../../helpers/test/test-utils';
 import type { DbUtils } from '../DbUtils';
+import { Entity, EntityRepository } from '../Entity';
 import { Mutual, MutualRepository } from '../Mutual';
 import { TagRepository, TaggedEntity } from '../Tag';
 
 // A proxy rule approves a list by what it reads (a tag's group, range or
-// query; a relationship's byEntityId) but can't decode `lastKey`: it's the
-// DynamoDB key the read continues from. These tests pin down that a `lastKey`
-// from somewhere else can't move an approved read outside what the rule
-// approved: DynamoDB refuses a start key outside the query's key condition.
+// query; a relationship's byEntityId; an entity listing's type and range) but
+// can't decode `lastKey`: it's the DynamoDB key the read continues from. These
+// tests pin down that a `lastKey` from somewhere else can't move an approved
+// read outside what the rule approved: DynamoDB refuses a start key outside
+// the query's key condition.
 
 const TABLE_NAME = getTableName();
 const dynamodbClient = createDynamoDbClient();
@@ -236,6 +238,86 @@ describe('MutualRepository.listEntitiesByEntity: lastKey stays inside the read',
     await expect(
       mutualRepository.listEntitiesByEntity(user, 'u1', course, {
         lastKey: lastKeyOf(link('u1', team, 't1')),
+      }),
+    ).rejects.toMatchObject({ name: 'ValidationException' });
+  });
+});
+
+describe('EntityRepository.listEntities: lastKey stays inside the read', () => {
+  const ENTITY_TABLE = getTableName();
+  // Listing reads no entity config.
+  const entityRepository = new EntityRepository(
+    {} as ConstructorParameters<typeof EntityRepository>[0],
+    ENTITY_TABLE,
+    dynamodbClient,
+    [],
+  );
+  const order = 'order' as unknown as EntityType;
+  const invoice = 'invoice' as unknown as EntityType;
+
+  // The item `GET /entity/:type` reads, as createEntity writes it.
+  const listItem = (type: EntityType, id: string) => {
+    const entity = new Entity(type, id);
+    return {
+      ...entity.toItem(),
+      PK: { S: entity.listActionKey },
+      SK: { S: entity.pk },
+    };
+  };
+
+  // Encoded as Core encodes a lastKey it returns.
+  const lastKeyOf = (type: EntityType, id: string) => {
+    const { PK, SK } = listItem(type, id);
+    return Buffer.from(JSON.stringify({ PK, SK })).toString('base64');
+  };
+
+  beforeAll(async () => {
+    await createTestTable(ENTITY_TABLE, dynamodbClient);
+    for (const [type, id] of [
+      [order, 'o1'],
+      [order, 'o2'],
+      [order, 'o3'],
+      [invoice, 'i1'],
+    ] as const) {
+      await dynamodbClient.putItem({
+        TableName: ENTITY_TABLE,
+        Item: listItem(type, id),
+      });
+    }
+  }, 60000);
+
+  afterAll(async () => {
+    await deleteTestTable(ENTITY_TABLE, dynamodbClient);
+  }, 60000);
+
+  it('continues a read from its own lastKey', async () => {
+    const first = await entityRepository.listEntities({
+      entityType: order,
+      limit: 1,
+    });
+    expect(first.items.map((item) => item.entityId)).toEqual(['o3']);
+    const rest = await entityRepository.listEntities({
+      entityType: order,
+      options: { lastKey: first.lastKey },
+    });
+    expect(rest.items.map((item) => item.entityId)).toEqual(['o2', 'o1']);
+  });
+
+  it("refuses another entity type's lastKey", async () => {
+    await expect(
+      entityRepository.listEntities({
+        entityType: order,
+        options: { lastKey: lastKeyOf(invoice, 'i1') },
+      }),
+    ).rejects.toMatchObject({ name: 'ValidationException' });
+  });
+
+  it('refuses a lastKey outside the range read', async () => {
+    await expect(
+      entityRepository.listEntities({
+        entityType: order,
+        between: { start: 'o2', end: 'o3' },
+        options: { lastKey: lastKeyOf(order, 'o1') },
       }),
     ).rejects.toMatchObject({ name: 'ValidationException' });
   });
