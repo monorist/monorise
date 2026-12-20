@@ -1,6 +1,6 @@
 import { TransactionCanceledException } from '@aws-sdk/client-dynamodb';
 import type { Entity } from '@monorise/base';
-import type { SQSBatchItemFailure, SQSEvent } from 'aws-lambda';
+import type { Context, SQSBatchItemFailure, SQSEvent } from 'aws-lambda';
 import { ulid } from 'ulid';
 // import { EntityConfig } from '#/lambda-layer/monorise';
 import { Entity as EntityRecord } from '../data/Entity';
@@ -26,8 +26,14 @@ const processEntities = async (
   action: (id: string) => Promise<void>,
 ) => Promise.allSettled(entityIds.map(action));
 
+// How long a lock outlives the worker that holds it. Lambda stops a worker
+// at its deadline, so no worker still runs once its lock expires, and a
+// retry of a timed-out worker's event can then take it.
+const LOCK_MARGIN_SECONDS = 5;
+
 export const handler =
-  (container: DependencyContainer) => async (ev: SQSEvent) => {
+  (container: DependencyContainer) =>
+  async (ev: SQSEvent, context?: Pick<Context, 'getRemainingTimeInMillis'>) => {
     const batchItemFailures: SQSBatchItemFailure[] = [];
     const {
       entityRepository,
@@ -40,6 +46,8 @@ export const handler =
     await Promise.allSettled(
       ev.Records.map(async (record) => {
         const errorContext: Record<string, unknown> = {};
+        // Set once this run holds the lock, to release only its own.
+        let lockOwner: string | undefined;
         const body = parseSQSBusEvent<EventDetailBody>(record.body);
         const { detail } = body;
         const {
@@ -85,15 +93,20 @@ export const handler =
           // `MutualService.createMutual`'s matching comment for the full rationale.
           const asEntityStorageSchema = asEntity
             ? (config.mutual?.asEntity?.createSchema ??
-                config.mutual?.asEntity?.baseSchema)
+              config.mutual?.asEntity?.baseSchema)
             : undefined;
 
           // Create a lock to prevent concurrent modifications
-          await mutualRepository.createMutualLock({
+          lockOwner = await mutualRepository.createMutualLock({
             byEntityType,
             byEntityId,
             entityType,
             version: publishedAt,
+            ...(context && {
+              expiresInSeconds:
+                Math.ceil(context.getRemainingTimeInMillis() / 1000) +
+                LOCK_MARGIN_SECONDS,
+            }),
           });
 
           // Fetch related entities in parallel
@@ -212,9 +225,8 @@ export const handler =
                 currentDatetime,
               );
 
-              const mutualTransactItems = mutualRepository.createMutualTransactItems(
-                mutual,
-                {
+              const mutualTransactItems =
+                mutualRepository.createMutualTransactItems(mutual, {
                   ConditionExpression:
                     'attribute_not_exists(#mutualUpdatedAt) OR #mutualUpdatedAt < :publishedAt',
                   ExpressionAttributeNames: {
@@ -223,8 +235,7 @@ export const handler =
                   ExpressionAttributeValues: {
                     ':publishedAt': { S: publishedAt },
                   },
-                },
-              );
+                });
 
               // The synthetic entity always goes into the SAME transaction as the mutual: either
               // both land or neither does, so a committed mutual never exists without its
@@ -344,7 +355,9 @@ export const handler =
             byEntityType,
             byEntityId,
             entityType,
+            owner: lockOwner,
           });
+          lockOwner = undefined;
 
           // Check for unprocessable errors in processing results
           if (
@@ -384,12 +397,16 @@ export const handler =
             JSON.stringify({ errorContext }, null, 2),
           );
 
-          // Release the lock to avoid deadlocks
-          await mutualRepository.deleteMutualLock({
-            byEntityType,
-            byEntityId,
-            entityType,
-          });
+          // Release the lock to avoid deadlocks: only if this run took it, or
+          // it would release another worker's.
+          if (lockOwner) {
+            await mutualRepository.deleteMutualLock({
+              byEntityType,
+              byEntityId,
+              entityType,
+              owner: lockOwner,
+            });
+          }
 
           if (
             err instanceof StandardError &&

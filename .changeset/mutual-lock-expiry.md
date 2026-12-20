@@ -1,0 +1,11 @@
+---
+"@monorise/core": patch
+"monorise": patch
+---
+
+The mutual processor takes a lock that has expired but that DynamoDB hasn't deleted yet. A worker that crashed or timed out while holding a lock no longer blocks every later relationship update for that entity until TTL removes it, which can take days. This is the same fix #408 made for the tag worker.
+
+- The lock lasts until 5 seconds after the worker's Lambda deadline. Without a Lambda context it lasts 15 minutes, Lambda's longest timeout. It was a fixed 5 minutes.
+- A worker that stopped can take its lock back with its own retried event, which has the same version, once the lock expires. While the lock is still held, that retry waits instead of being skipped as stale.
+- `createMutualLock` returns an owner token. `deleteMutualLock`, given it, releases only while that owner holds the lock. The processor no longer releases a lock it failed to take, which used to free another worker's lock.
+- Stale events (older than the last version taken) and duplicates of an event that already ran are still skipped.
