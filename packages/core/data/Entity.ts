@@ -35,6 +35,35 @@ const transactionConflict = (err: TransactionCanceledException) =>
       )
     : undefined;
 
+// A write that met another write to the same item at the same moment:
+// DynamoDB cancelled it, so nothing was written, and it can run again.
+const CONFLICT_ATTEMPTS = 3;
+const isConflict = (err: unknown) =>
+  (err instanceof StandardError &&
+    err.code === StandardErrorCode.TRANSACTION_CONFLICT) ||
+  (err as { name?: string })?.name === 'TransactionConflictException';
+const conflictDelayMs = (retry: number) =>
+  50 * 2 ** (retry - 1) * (0.5 + Math.random() / 2);
+
+/**
+ * Runs a write again, a couple of times with jittered backoff, when it
+ * conflicted with another write to the same item. The whole write runs again,
+ * reads included, so a retry builds on what that other write left. A write
+ * still in conflict after that throws TRANSACTION_CONFLICT, as before.
+ */
+async function retryOnConflict<R>(write: () => Promise<R>): Promise<R> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await write();
+    } catch (err) {
+      if (attempt >= CONFLICT_ATTEMPTS || !isConflict(err)) throw err;
+      await new Promise((resolve) =>
+        setTimeout(resolve, conflictDelayMs(attempt)),
+      );
+    }
+  }
+}
+
 export class Entity<T extends EntityType> extends Item {
   public fullId: string;
 
@@ -498,6 +527,20 @@ export class EntityRepository extends Repository {
       mutualId?: string;
     },
   ): Promise<Entity<T>> {
+    return retryOnConflict(() =>
+      this.createEntityOnce(entityType, entityPayload, entityId, opts),
+    );
+  }
+
+  private async createEntityOnce<T extends EntityType>(
+    entityType: T,
+    entityPayload: EntitySchemaMap[T],
+    entityId?: string,
+    opts?: {
+      createAndUpdateDatetime?: Date;
+      mutualId?: string;
+    },
+  ): Promise<Entity<T>> {
     const currentDatetime = opts?.createAndUpdateDatetime ?? new Date();
     const finalEntityId = entityId || ulid();
     const expiresAt = await this.computeExpiresAt(
@@ -749,6 +792,24 @@ export class EntityRepository extends Repository {
   }
 
   async updateEntity<T extends EntityType>(
+    entityType: T,
+    entityId: string,
+    toUpdate: {
+      data: Partial<EntitySchemaMap[T]>;
+      updatedAt?: string;
+    },
+    opts?: {
+      ConditionExpression?: string;
+      ExpressionAttributeNames?: Record<string, string>;
+      ExpressionAttributeValues?: Record<string, AttributeValue>;
+    },
+  ): Promise<Entity<T>> {
+    return retryOnConflict(() =>
+      this.updateEntityOnce(entityType, entityId, toUpdate, opts),
+    );
+  }
+
+  private async updateEntityOnce<T extends EntityType>(
     entityType: T,
     entityId: string,
     toUpdate: {

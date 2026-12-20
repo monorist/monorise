@@ -124,7 +124,7 @@ Response behavior for `PATCH`:
 - `200 OK`: update applied
 - `409 CONFLICT`: condition failed (`CONDITIONAL_CHECK_FAILED`); a static condition on a missing entity also lands here
 - `409 CONFLICT`: a unique field's value is taken (`UNIQUE_VALUE_EXISTS`), as on create and in transactions
-- `409 CONFLICT`: another request wrote the same data at the same time (`TRANSACTION_CONFLICT`); retrying is safe
+- `409 CONFLICT`: another request wrote the same data at the same time (`TRANSACTION_CONFLICT`). Core has already run the write again twice, with a short backoff, so this is rare; retrying is safe
 - `404 NOT_FOUND`: entity missing without a condition or while resolving a function condition
 - `400 BAD_REQUEST`: validation errors, or an unknown/undefined condition name
 
