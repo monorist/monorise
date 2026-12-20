@@ -855,13 +855,17 @@ export class MutualRepository extends Repository {
    * the last version taken, so older events are skipped.
    *
    * - Free (never taken, or released) and older than `version`: taken.
-   * - Held, but expired: its holder stopped without releasing it (a crash or
-   *   a timeout), so it's taken for `version` or a newer one. That includes
-   *   the holder's own event, retried with the same version.
+   * - Expired, held or released: taken for `version` or a newer one. A holder
+   *   that stopped without releasing it (a crash or a timeout) can't block
+   *   later events, and its own event, retried with the same version, takes
+   *   it back.
    * - Held and live, at `version` or older: retried a couple of times, then
    *   RETRYABLE_MUTUAL_LOCK_CONFLICT, so the event is retried later.
-   * - Already taken for a newer version, or for this version and released:
-   *   MUTUAL_LOCK_CONFLICT, and the event is skipped as stale or a duplicate.
+   * - Already taken for a newer version: MUTUAL_LOCK_CONFLICT, and the event
+   *   is skipped as stale.
+   * - Released for this version, and not yet expired: MUTUAL_LOCK_CONFLICT,
+   *   and the event is skipped as a duplicate. A run that failed after taking
+   *   the lock releases it too, so its retry is also skipped until then.
    */
   async createMutualLock<B extends Entity, T extends Entity>({
     byEntityType,
@@ -875,10 +879,12 @@ export class MutualRepository extends Repository {
     entityType: T;
     version: string;
     // Must outlast the holder: once it expires, another worker can take it.
-    // The default is Lambda's longest timeout.
+    // The default is Lambda's longest timeout. Counted from this call, so a
+    // lock taken on a retry below still expires when the caller asked.
     expiresInSeconds?: number;
   }): Promise<string> {
     let retryCount = 2;
+    const expiresAt = Math.floor(Date.now() / 1000) + expiresInSeconds;
 
     const itemKey = {
       PK: {
@@ -899,7 +905,7 @@ export class MutualRepository extends Repository {
             status: { S: 'LOCK' },
             owner: { S: owner },
             // Also lets DynamoDB's TTL delete a lock nobody released.
-            expiresAt: { N: `${now + expiresInSeconds}` },
+            expiresAt: { N: `${expiresAt}` },
           },
           ConditionExpression:
             'attribute_not_exists(PK)' +
@@ -928,7 +934,7 @@ export class MutualRepository extends Repository {
 
         const existingVersion = lock.Item?.version?.S ?? '';
         const released = !lock.Item?.status;
-        // A newer event took it, or this one already ran: skip.
+        // A newer event took it, or this one ran and released it: skip.
         if (
           lock.Item &&
           (existingVersion > version ||

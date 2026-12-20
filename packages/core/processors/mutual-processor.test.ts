@@ -3,8 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { createEntityConfig, createMutualConfig } from '../../base';
 import type { Entity as EntityType } from '../../base';
-import type { DependencyContainer } from '../services/DependencyContainer';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
+import type { DependencyContainer } from '../services/DependencyContainer';
 import { EVENT } from '../types/event';
 import { type EventDetailBody, handler } from './mutual-processor';
 

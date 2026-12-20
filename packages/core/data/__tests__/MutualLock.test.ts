@@ -58,15 +58,20 @@ const readLock = async (byEntityId: string) =>
     })
   ).Item;
 
-// A lock left by a worker that stopped while holding it.
-const putExpiredLock = (byEntityId: string, version: string) =>
+// An expired lock: by default left by a worker that stopped while holding
+// it, or, `released`, one its worker released before it expired.
+const putExpiredLock = (
+  byEntityId: string,
+  version: string,
+  { released = false } = {},
+) =>
   dynamodbClient.putItem({
     TableName: TABLE_NAME,
     Item: {
       ...lockKey(byEntityId),
       version: { S: version },
-      status: { S: 'LOCK' },
-      owner: { S: 'crashed' },
+      ...(!released && { status: { S: 'LOCK' } }),
+      owner: { S: released ? 'finished' : 'crashed' },
       expiresAt: { N: `${Math.floor(Date.now() / 1000) - 60}` },
     },
   });
@@ -100,6 +105,21 @@ describe('MutualRepository lock', () => {
     expect(expiresAt).toBeLessThan(before + 60);
   });
 
+  it('counts its lifetime from the call, even when taken on a retry', async () => {
+    // Held by a live worker for about another second: the first try fails,
+    // and a retry 2 seconds later takes it.
+    await lock('u13', V1, 1);
+    const start = Date.now();
+    const before = nowInSeconds();
+
+    await lock('u13', V2, 35);
+
+    expect(Date.now() - start).toBeGreaterThanOrEqual(2000);
+    const item = await readLock('u13');
+    expect(item?.version?.S).toBe(V2);
+    expect(Number(item?.expiresAt?.N)).toBeLessThanOrEqual(before + 36);
+  }, 30000);
+
   it('takes a newer version once the lock is released, and keeps the version', async () => {
     const owner = await lock('u3', V1);
     await release('u3', owner);
@@ -128,12 +148,34 @@ describe('MutualRepository lock', () => {
     });
   });
 
+  it('skips a stale event while a newer one holds the lock, and once it released it', async () => {
+    await lock('u10', V2);
+    await expect(lock('u10', V1)).rejects.toMatchObject({
+      code: StandardErrorCode.MUTUAL_LOCK_CONFLICT,
+    });
+
+    await putExpiredLock('u11', V2, { released: true });
+    await expect(lock('u11', V1)).rejects.toMatchObject({
+      code: StandardErrorCode.MUTUAL_LOCK_CONFLICT,
+    });
+  });
+
   it('skips a duplicate of an event that already ran', async () => {
     const owner = await lock('u7', V2);
     await release('u7', owner);
     await expect(lock('u7', V2)).rejects.toMatchObject({
       code: StandardErrorCode.MUTUAL_LOCK_CONFLICT,
     });
+  });
+
+  it('takes a released lock for the same version once it has expired', async () => {
+    // The event ran, or failed and released it: either way, past the
+    // lock's expiry, its retry or a duplicate runs again.
+    await putExpiredLock('u12', V2, { released: true });
+    const owner = await lock('u12', V2);
+    const item = await readLock('u12');
+    expect(item?.owner?.S).toBe(owner);
+    expect(item?.status?.S).toBe('LOCK');
   });
 
   it("retries later, rather than skip, an event whose version's lock is still held", async () => {
