@@ -469,17 +469,19 @@ const initCoreActions = (
     try {
       const { data: fetched } = await entityService.getEntity(id, opts);
       // A custom endpoint may return any shape, and a fetch older than a
-      // copy the server already returned is stale: neither updates lists.
+      // copy this client already got from the server is stale: neither
+      // updates lists.
+      const fromEntityApi = !opts.customUrl && !!fetched;
       const updatesLists =
-        !opts.customUrl &&
+        fromEntityApi &&
         !isOlderThanServerCopy(entityType, fetched.entityId, fetched.updatedAt);
-      if (!opts.customUrl) {
+      if (fromEntityApi) {
         noteServerCopy(entityType, fetched.entityId, fetched.updatedAt);
       }
 
       monoriseStore.setState(
         produce((state) => {
-          state.entity[entityType].dataMap.set(fetched.entityId, fetched);
+          state.entity[entityType].dataMap.set(fetched?.entityId, fetched);
           if (updatesLists) {
             propagateEntityDataToMutuals(
               state,
@@ -742,10 +744,10 @@ const initCoreActions = (
     }
   };
 
-  // The `updatedAt` of the newest copy of each entity the server has
-  // returned, from a fetch or a write. A fetch older than that read a lagging
-  // replica or raced a write. Kept apart from the entity map, whose entries
-  // can be local copies or mutual records with other timestamps.
+  // The `updatedAt` of the newest copy of each entity that getEntity or a
+  // write on this client got from the server. A fetch older than that read a
+  // lagging replica or raced a write. Kept apart from the entity map, whose
+  // entries can be local copies or mutual records with other timestamps.
   const serverCopyTimes = new Map<string, number>();
   const noteServerCopy = (
     entityType: Entity,
@@ -772,7 +774,8 @@ const initCoreActions = (
   // and the writes (editEntity/adjustEntity/upsertEntity/executeTransaction's
   // update/adjust branch), kept as one place so these paths can't drift
   // apart. A list whose copy already holds that data is left as it is, so a
-  // repeat fetch doesn't re-render its consumers.
+  // repeat fetch doesn't re-render its consumers. A response without a data
+  // object, e.g. from a custom endpoint, changes nothing.
   const propagateEntityDataToMutuals = (
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     state: any,
@@ -780,6 +783,7 @@ const initCoreActions = (
     entityId: string,
     data: Record<string, any>,
   ) => {
+    if (!data || typeof data !== 'object') return;
     for (const key of Object.keys(state.mutual)) {
       const { entity: mutualEntityType } = parseMutualStateKey(key);
       if (mutualEntityType === entityType) {

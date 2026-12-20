@@ -251,6 +251,33 @@ describe('entity fetches and mutual list copies', () => {
     expect(h.listCopy()).toEqual({ name: 'Kestrels', slug: 'kestrels' });
   });
 
+  it('getEntity returns a null response without an error', async () => {
+    const h = makeHarness();
+    h.entityService.getEntity.mockResolvedValue({ data: null });
+
+    const result = await h.actions.getEntity(TEAM, 't1', {
+      forceFetch: true,
+      customUrl: '/custom/team/t1',
+    });
+
+    expect(result).toEqual({ data: null });
+    expect(h.listCopy()).toEqual({ name: 'Kestrels', slug: 'kestrels' });
+  });
+
+  it('a write response without data leaves the lists alone', async () => {
+    const h = makeHarness();
+    // A custom endpoint can answer without a `data` object.
+    h.entityService.upsertEntity.mockResolvedValue({
+      data: { entityType: TEAM, entityId: 't1', name: 'Falcons' },
+    });
+
+    await h.actions.upsertEntity(TEAM, 't1', { name: 'Falcons' } as never, {
+      customUrl: '/custom/team',
+    });
+
+    expect(h.listCopy()).toEqual({ name: 'Kestrels', slug: 'kestrels' });
+  });
+
   it('a unique-field lookup leaves the lists alone', async () => {
     const h = makeHarness();
     // Unique rows are replicas, updated after the entity, so they can lag.
