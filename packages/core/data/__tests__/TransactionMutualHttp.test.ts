@@ -285,8 +285,38 @@ describe('POST /transaction — createMutual / updateMutual / deleteMutual', () 
       ([ev]) => ev.event.DetailType,
     );
     expect(detailTypes).toContain(
+      `mutual-deleted:${TestEntity.GUARDIAN}:${TestEntity.PLAYER}`,
+    );
+    expect(detailTypes).not.toContain(
       `mutual-updated:${TestEntity.GUARDIAN}:${TestEntity.PLAYER}`,
     );
+  });
+
+  it('sends mutual-deleted, not mutual-updated, for a standalone delete', async () => {
+    const guardianId = await createGuardian('Kim');
+    const playerId = await createPlayer(1);
+    await link(guardianId, playerId);
+    mockPublishEvent.mockClear();
+
+    const res = await app.request(
+      `/mutual/${TestEntity.GUARDIAN}/${guardianId}/${TestEntity.PLAYER}/${playerId}`,
+      { method: 'DELETE' },
+    );
+
+    expect(res.status).toBe(200);
+    expect(await isLinked(guardianId, playerId)).toBe(false);
+    expect(mockPublishEvent).toHaveBeenCalledTimes(1);
+    expect(mockPublishEvent.mock.calls[0][0]).toEqual({
+      event: expect.objectContaining({
+        DetailType: `mutual-deleted:${TestEntity.GUARDIAN}:${TestEntity.PLAYER}`,
+      }),
+      payload: {
+        byEntityType: TestEntity.GUARDIAN,
+        byEntityId: guardianId,
+        entityType: TestEntity.PLAYER,
+        entityId: playerId,
+      },
+    });
   });
 
   it('rolls the deleteMutual back when the adjust condition fails', async () => {
