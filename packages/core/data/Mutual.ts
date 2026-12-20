@@ -271,6 +271,8 @@ export class MutualRepository extends Repository {
       // isFromMetadata to prevent race condition by querying #METADATA#
       isFromMetadata?: boolean;
       ProjectionExpression?: string;
+      // Read the latest committed copy, e.g. right after a write.
+      consistentRead?: boolean;
     },
   ): Promise<Mutual<B, T, M>> {
     debugLog('[MONORISE_DEBUG] getMutual start:', {
@@ -311,6 +313,7 @@ export class MutualRepository extends Repository {
         ':nullType': { S: 'NULL' },
       },
       Limit: 1,
+      ...(opts?.consistentRead && { ConsistentRead: true }),
     });
     debugLog('[MONORISE_DEBUG] getMutual query result:', {
       hasItems: !!resp.Items?.length,
@@ -325,6 +328,7 @@ export class MutualRepository extends Repository {
         TableName: this.TABLE_NAME,
         Key: tempMutual.mainKeys(),
         ProjectionExpression: opts?.ProjectionExpression,
+        ...(opts?.consistentRead && { ConsistentRead: true }),
       });
 
       mutualMetadata = Mutual.fromItem(respMetadataMutual.Item);

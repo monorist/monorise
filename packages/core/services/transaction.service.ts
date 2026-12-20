@@ -171,6 +171,9 @@ export class TransactionService {
     // Phase 4: Post-commit reads for update/adjust results, and for
     // updateMutual results (a patch, so the stored mutualData is only known
     // after the write — the same read a standalone PATCH /mutual/... returns).
+    // These read strongly consistently: an eventually consistent read right
+    // after the commit can return the item as it was before it, and the
+    // result would then carry the old values under the new updatedAt.
     const readPromises = resultEntries.map(async (entry) => {
       if (
         (entry.operation === 'updateEntity' ||
@@ -181,6 +184,7 @@ export class TransactionService {
           const entity = await this.entityRepository.getEntity(
             entry.entityType,
             entry.entityId,
+            { consistentRead: true },
           );
           entry.data = entity.data as Record<string, unknown>;
         } catch {
@@ -194,6 +198,7 @@ export class TransactionService {
             byEntityId: entry.byEntityId as string,
             entityType: entry.entityType,
             entityId: entry.entityId,
+            consistentRead: true,
           });
           entry.mutualId = mutual.mutualId;
           entry.data = mutual.data as Record<string, unknown>;
