@@ -431,8 +431,11 @@ describe('createProxyHandler: refusals', () => {
       '/api/core/tag/store/by-region?group=g1',
       '/api/core/tag/store/by-region?group=g1&limit=abc',
       '/api/core/tag/store/by-region?group=g2&limit=10',
+      '/api/core/tag/store/by-region?group=g1&limit=0',
       '/api/core/mutual/learner/l1/course?limit=51',
       '/api/core/mutual/learner/l1/course',
+      // Core caps nothing at 0, and returns every relationship.
+      '/api/core/mutual/learner/l1/course?limit=0',
     ]) {
       const response = await capped.handle(request('GET', path));
       expect(response.status, path).toBe(403);

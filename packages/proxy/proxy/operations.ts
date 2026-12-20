@@ -104,7 +104,7 @@ export type EntityOperation<
   end?: string;
   /**
    * The most a `list` returns: Core's `limit`, as the number Core reads.
-   * Absent when the client sent none, and then Core returns every match, or
+   * Absent when the client sent none or 0, which Core doesn't enforce, or
    * when Core ignores it, as for a search (`query` on an entity listing).
    */
   limit?: number;
@@ -137,7 +137,7 @@ export type RelationshipOperation<
   payload?: MutualDataPayload<By, To>;
   /**
    * The most a listing returns: Core's `limit`, as the number Core reads.
-   * Absent when the client sent none, and then Core returns every
+   * Absent when the client sent none or 0, and then Core returns every
    * relationship, and on chain queries, which Core reads in full.
    */
   limit?: number;
@@ -491,12 +491,14 @@ export const parseOperations = ({
       }),
     );
   // The page a listing reads. `Number`, as Core reads `limit`: a value that
-  // isn't a number comes through as NaN, which fails any comparison.
+  // isn't a number comes through as NaN, which fails any comparison. Core
+  // caps nothing at 0 (a relationship listing then returns every match), so
+  // 0, like an empty or missing limit, is absent.
   const page = (): { limit?: number; lastKey?: string } => {
-    const limit = searchParams.get('limit');
+    const limit = Number(searchParams.get('limit') ?? '');
     const lastKey = searchParams.get('lastKey');
     return {
-      ...(limit ? { limit: Number(limit) } : {}),
+      ...(limit !== 0 ? { limit } : {}),
       ...(lastKey ? { lastKey } : {}),
     };
   };

@@ -366,6 +366,17 @@ describe('parseOperations: list pages', () => {
     expect(list('/tag/store/by-region?group=g1&limit=')).not.toHaveProperty(
       'limit',
     );
+    // 0 caps nothing: a relationship listing then returns every match.
+    for (const zero of ['0', '-0', '%20', '0x0']) {
+      expect(
+        list(`/mutual/learner/l1/course?limit=${zero}`),
+        zero,
+      ).not.toHaveProperty('limit');
+      expect(
+        list(`/tag/store/by-region?group=g1&limit=${zero}`),
+        zero,
+      ).not.toHaveProperty('limit');
+    }
   });
 });
 
