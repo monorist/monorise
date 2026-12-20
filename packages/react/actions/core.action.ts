@@ -333,11 +333,18 @@ const initCoreActions = (
     if (!changes.size) linkChanges.delete(listKey);
     return changes.size ? changes : undefined;
   };
+  let linkChangesSweptAt = 0;
   const rememberListChange = (
     listKey: string,
     entityId: string,
     linked: boolean,
   ) => {
+    // A list that isn't read again would keep its changes: drop the ones
+    // that have expired, at most once per grace period.
+    if (Date.now() - linkChangesSweptAt >= LINK_CHANGE_GRACE_MS) {
+      linkChangesSweptAt = Date.now();
+      for (const key of linkChanges.keys()) getLinkChanges(key);
+    }
     const changes = getLinkChanges(listKey) ?? new Map<string, LinkChange>();
     changes.set(entityId, {
       linked,
