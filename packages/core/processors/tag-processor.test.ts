@@ -28,7 +28,7 @@ const makeHarness = () => {
     [],
   );
   const tagRepository = {
-    createLock: vi.fn().mockResolvedValue(undefined),
+    createLock: vi.fn().mockResolvedValue('lock-owner'),
     deleteLock: vi.fn().mockResolvedValue(undefined),
     getExistingTags: vi.fn().mockResolvedValue([]),
   };
@@ -61,9 +61,11 @@ it('acknowledges a deleted entity after a consistent read and releases its lock'
     expect.objectContaining({ ConsistentRead: true }),
   );
   expect(processor).not.toHaveBeenCalled();
+  // Released only while this worker still holds it.
   expect(tagRepository.deleteLock).toHaveBeenCalledWith({
     entityType,
     entityId,
+    owner: 'lock-owner',
   });
 });
 
@@ -95,4 +97,30 @@ it('does not release the lock when acquiring it failed', async () => {
   });
   expect(getItem).not.toHaveBeenCalled();
   expect(tagRepository.deleteLock).not.toHaveBeenCalled();
+});
+
+it('holds the lock until a few seconds after the worker must stop', async () => {
+  const { getItem, tagRepository, run } = makeHarness();
+  getItem.mockResolvedValueOnce({});
+
+  // 29.2 seconds left: rounded up to 30, plus the 5-second margin.
+  await run(event, { getRemainingTimeInMillis: () => 29_200 });
+
+  expect(tagRepository.createLock).toHaveBeenCalledWith({
+    entityType,
+    entityId,
+    expiresInSeconds: 35,
+  });
+});
+
+it("uses createLock's default lifetime without a Lambda context", async () => {
+  const { getItem, tagRepository, run } = makeHarness();
+  getItem.mockResolvedValueOnce({});
+
+  await run(event);
+
+  expect(tagRepository.createLock).toHaveBeenCalledWith({
+    entityType,
+    entityId,
+  });
 });

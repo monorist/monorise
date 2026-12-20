@@ -1,5 +1,5 @@
 import type { CreatedEntity, Entity as EntityType } from '@monorise/base';
-import type { SQSBatchItemFailure, SQSEvent } from 'aws-lambda';
+import type { Context, SQSBatchItemFailure, SQSEvent } from 'aws-lambda';
 import type { Entity } from '../data/Entity';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
 import { parseSQSBusEvent } from '../helpers/event';
@@ -100,8 +100,16 @@ async function batchUpdateTags({
   await Promise.all(addPromises);
 }
 
+// How long an entity's lock outlives the worker that holds it. Lambda stops
+// a worker at its deadline, so no worker still runs once its lock expires.
+// A timed-out worker's event becomes visible again about when the worker
+// stops (the tag queue's visibility timeout equals the function's timeout),
+// so its first retry still finds the lock held and a later one finds it free.
+const LOCK_MARGIN_SECONDS = 5;
+
 export const handler =
-  (container: DependencyContainer) => async (ev: SQSEvent) => {
+  (container: DependencyContainer) =>
+  async (ev: SQSEvent, context?: Pick<Context, 'getRemainingTimeInMillis'>) => {
     const batchItemFailures: SQSBatchItemFailure[] = [];
 
     for (const record of ev.Records) {
@@ -120,9 +128,14 @@ export const handler =
           continue;
         }
 
-        await container.tagRepository.createLock({
+        const owner = await container.tagRepository.createLock({
           entityType,
           entityId,
+          ...(context && {
+            expiresInSeconds:
+              Math.ceil(context.getRemainingTimeInMillis() / 1000) +
+              LOCK_MARGIN_SECONDS,
+          }),
         });
 
         try {
@@ -162,7 +175,11 @@ export const handler =
             await batchUpdateTags({ container, tagName: name, entity, diff });
           }
         } finally {
-          await container.tagRepository.deleteLock({ entityType, entityId });
+          await container.tagRepository.deleteLock({
+            entityType,
+            entityId,
+            owner,
+          });
         }
       } catch (err) {
         console.log(
