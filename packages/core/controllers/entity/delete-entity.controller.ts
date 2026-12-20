@@ -31,6 +31,18 @@ export class DeleteEntityController {
         });
       }
 
+      // Freeing a unique value races another write of its row; retrying is
+      // safe.
+      if (
+        err instanceof StandardError &&
+        err.code === StandardErrorCode.TRANSACTION_CONFLICT
+      ) {
+        c.status(httpStatus.CONFLICT);
+        return c.json({
+          ...err.toJSON(),
+        });
+      }
+
       throw err;
     }
   });
