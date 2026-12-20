@@ -105,6 +105,51 @@ await editEntity(Entity.WALLET, walletId, {
 
 If a named condition is unknown, or the entity has no matching condition config, the request is rejected. A condition that does not hold returns a conflict. Supported operators are `$eq`, `$ne`, `$gt`, `$lt`, `$gte`, `$lte`, `$exists`, and `$beginsWith`.
 
+### Conditions that take args
+
+When a condition needs a value from the client, such as a limit or the version the user saw, declare it as `{ args, where }`. `args` is a zod object the client's values must match. `where` is called with the parsed args after the usual arguments: `(data, args)` for an update, `(data, adjustments, args)` for an adjustment.
+
+```ts
+updateConditions: {
+  // Holds while no more than n are registered.
+  atMost: {
+    args: z.object({ n: z.number().int().min(0) }),
+    where: (data, { n }) =>
+      data.going === undefined
+        ? { going: { $exists: false } }
+        : { going: { $lte: n } },
+  },
+},
+adjustmentConditions: {
+  // Holds while the revision is the one the user saw (none, when absent).
+  register: {
+    args: z.object({ revision: z.string().optional() }),
+    where: (data, adjustments, { revision }) => ({
+      going: { $lte: (data.capacity ?? 0) - (adjustments.going ?? 0) },
+      revision: revision === undefined ? { $exists: false } : { $eq: revision },
+    }),
+  },
+},
+```
+
+The client sends the name with its args:
+
+```ts
+await editEntity(Entity.EVENT, eventId, {
+  capacity: 20,
+  $condition: { name: 'atMost', args: { n: 20 } },
+});
+
+await adjustEntity(Entity.EVENT, eventId, { going: 1 }, {
+  condition: { name: 'register', args: { revision } },
+});
+```
+
+- Args are data. A client still can't send operators: only your `where` turns args into an expression. Give each arg a specific type (`z.number()`, `z.string().regex(...)`), not `z.any()`, or a client could pass an operator object where you expect a value.
+- Missing args are checked as `{}`, so a condition whose args are all optional also accepts its bare name.
+- Args that don't match the schema, and args sent to a condition that declares none, are rejected with `400 INVALID_CONDITION`.
+- A plain name still works for every condition that needs no args.
+
 ::: warning Legacy conditions
 `adjustmentConstraints` and raw `$where` are deprecated compatibility mechanisms. `$where` is disabled by default; prefer named `adjustmentConditions` and `updateConditions` for all new code.
 :::

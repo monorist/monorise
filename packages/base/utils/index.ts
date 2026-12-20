@@ -1,5 +1,12 @@
 import { z } from 'zod';
 import type {
+  // Named here so the declaration emitted for createEntityConfig's return
+  // type can refer to them.
+  AdjustmentConditions,
+  ConditionArgsSchema,
+  UpdateConditions,
+} from '../types/conditions.type';
+import type {
   Entity,
   MonoriseEntityConfig,
   MutualConfig,
@@ -82,8 +89,10 @@ const createEntityConfig = <
   CO extends z.ZodObject<C> | undefined = undefined,
   MO extends z.ZodObject<M> | undefined = undefined,
   CMO extends z.AnyZodObject | undefined = undefined,
+  AA = Record<string, ConditionArgsSchema>,
+  UA = Record<string, ConditionArgsSchema>,
 >(
-  config: MonoriseEntityConfig<T, B, C, M, CO, MO, CMO>,
+  config: MonoriseEntityConfig<T, B, C, M, CO, MO, CMO, AA, UA>,
 ) => {
   if (config.search) {
     if (config.searchableFields) {

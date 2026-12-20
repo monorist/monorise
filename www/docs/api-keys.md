@@ -177,7 +177,7 @@ Creating a relationship whose mutual config uses `asEntity` also needs create on
 
 A transaction is checked operation by operation before anything runs. A forbidden operation rejects the whole transaction, and the response includes its `operationIndex`.
 
-One side channel stays open, by design: a named `$condition` on an update or adjustment can succeed or fail (200 or 409) depending on fields the key can't read. Conditions are defined in the entity config, not by the caller, so what they can reveal is limited to what you wrote into them.
+One side channel stays open, by design: a named `$condition` on an update or adjustment can succeed or fail (200 or 409) depending on fields the key can't read. Conditions are defined in the entity config, not by the caller, so what they can reveal is limited to what you wrote into them. A condition that takes `args` lets the caller choose the values it compares: with `atMost: { n }`, trying values of `n` finds the field's value. Declare args only on conditions over fields the caller may learn.
 
 ## Custom routes
 

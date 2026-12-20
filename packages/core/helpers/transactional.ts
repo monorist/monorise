@@ -1,4 +1,8 @@
-import type { Entity as EntityType, EntitySchemaMap } from '@monorise/base';
+import type {
+  EntitySchemaMap,
+  Entity as EntityType,
+  NamedCondition,
+} from '@monorise/base';
 import type {
   TransactionAdjustEntity,
   TransactionCreateEntity,
@@ -32,10 +36,10 @@ export const transactional = {
   updateEntity: <T extends EntityType>(
     entityType: T,
     entityId: string,
-    payload: Partial<EntitySchemaMap[T]> & { $condition?: string },
+    payload: Partial<EntitySchemaMap[T]> & { $condition?: NamedCondition },
   ): TransactionUpdateEntity<T> => {
     const { $condition, ...rest } = payload as Partial<EntitySchemaMap[T]> & {
-      $condition?: string;
+      $condition?: NamedCondition;
     };
     return {
       operation: 'updateEntity',
@@ -49,15 +53,21 @@ export const transactional = {
   adjustEntity: <T extends EntityType>(
     entityType: T,
     entityId: string,
-    adjustments: Record<string, number> & { $condition?: string },
+    adjustments: Record<string, number>,
+    options: { condition?: NamedCondition } = {},
   ): TransactionAdjustEntity<T> => {
-    const { $condition, ...rest } = adjustments;
+    // The condition goes in `options`: a `$condition` key among the amounts
+    // can't be typed, since every key there is a number. One is still read.
+    const { $condition, ...rest } = adjustments as Record<string, number> & {
+      $condition?: NamedCondition;
+    };
+    const condition = options.condition ?? $condition;
     return {
       operation: 'adjustEntity',
       entityType,
       entityId,
       adjustments: rest,
-      ...($condition && { condition: $condition }),
+      ...(condition && { condition }),
     };
   },
 

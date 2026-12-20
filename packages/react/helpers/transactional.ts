@@ -1,4 +1,14 @@
 import type { Entity, EntitySchemaMap } from '@monorise/base';
+
+/**
+ * The condition named on an update or adjustment: the bare name, or the name
+ * with values for a condition that declares `args`.
+ *
+ * @example `'publish'`, `{ name: 'atMost', args: { n: 3 } }`
+ */
+// Declared here rather than imported, so it works with any @monorise/base the
+// peer range allows.
+export type NamedCondition = string | { name: string; args?: unknown };
 import {
   createMutationCallRequestKey,
   getEntityRequestKey,
@@ -17,7 +27,7 @@ export type TransactionUpdateEntity<T extends Entity = Entity> = {
   entityType: T;
   entityId: string;
   payload: Partial<EntitySchemaMap[T]>;
-  condition?: string;
+  condition?: NamedCondition;
 };
 
 export type TransactionAdjustEntity<T extends Entity = Entity> = {
@@ -25,7 +35,7 @@ export type TransactionAdjustEntity<T extends Entity = Entity> = {
   entityType: T;
   entityId: string;
   adjustments: Record<string, number>;
-  condition?: string;
+  condition?: NamedCondition;
 };
 
 export type TransactionDeleteEntity<T extends Entity = Entity> = {
@@ -217,10 +227,10 @@ export const transactional = {
   updateEntity: <T extends Entity>(
     entityType: T,
     entityId: string,
-    payload: Partial<EntitySchemaMap[T]> & { $condition?: string },
+    payload: Partial<EntitySchemaMap[T]> & { $condition?: NamedCondition },
   ): TransactionUpdateEntity<T> => {
     const { $condition, ...rest } = payload as Partial<EntitySchemaMap[T]> & {
-      $condition?: string;
+      $condition?: NamedCondition;
     };
     return {
       operation: 'updateEntity',
@@ -234,15 +244,21 @@ export const transactional = {
   adjustEntity: <T extends Entity>(
     entityType: T,
     entityId: string,
-    adjustments: Record<string, number> & { $condition?: string },
+    adjustments: Record<string, number>,
+    options: { condition?: NamedCondition } = {},
   ): TransactionAdjustEntity<T> => {
-    const { $condition, ...rest } = adjustments;
+    // The condition goes in `options`: a `$condition` key among the amounts
+    // can't be typed, since every key there is a number. One is still read.
+    const { $condition, ...rest } = adjustments as Record<string, number> & {
+      $condition?: NamedCondition;
+    };
+    const condition = options.condition ?? $condition;
     return {
       operation: 'adjustEntity',
       entityType,
       entityId,
       adjustments: rest,
-      ...($condition !== undefined && { condition: $condition }),
+      ...(condition !== undefined && { condition }),
     };
   },
 

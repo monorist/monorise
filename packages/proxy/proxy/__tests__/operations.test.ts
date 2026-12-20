@@ -320,6 +320,80 @@ describe('parseOperations: conditions', () => {
       ),
     ).toEqual(['unpaid', 'inStock', undefined]);
   });
+
+  const conditionOf = (operation: unknown) => {
+    const { condition, conditionArgs } = operation as Record<string, unknown>;
+    return { condition, conditionArgs };
+  };
+
+  it('carries the name and args of a $condition sent as { name, args }', () => {
+    const [update] = operations('PATCH', '/entity/order/o1', {
+      status: 'paid',
+      $condition: { name: 'atMost', args: { n: 3 } },
+    });
+    expect(update).toEqual({
+      kind: 'entity',
+      action: 'update',
+      entityType: 'order',
+      entityId: 'o1',
+      payload: { status: 'paid' },
+      condition: 'atMost',
+      conditionArgs: { n: 3 },
+    });
+
+    const [adjust] = operations('POST', '/entity/order/o1/adjust', {
+      quantity: -1,
+      $condition: { name: 'register', args: { revision: 'r1' } },
+    });
+    expect(adjust).toEqual({
+      kind: 'entity',
+      action: 'adjust',
+      entityType: 'order',
+      entityId: 'o1',
+      adjustments: { quantity: -1 },
+      condition: 'register',
+      conditionArgs: { revision: 'r1' },
+    });
+  });
+
+  it('carries the name and args of a transaction entry sent as { name, args }', () => {
+    expect(
+      operations('POST', '/transaction', {
+        operations: [
+          {
+            operation: 'updateEntity',
+            entityType: 'order',
+            entityId: 'o1',
+            payload: { status: 'paid' },
+            condition: { name: 'atMost', args: { n: 0 } },
+          },
+          {
+            operation: 'adjustEntity',
+            entityType: 'order',
+            entityId: 'o2',
+            adjustments: { quantity: -1 },
+            condition: { name: 'register' },
+          },
+        ],
+      }).map(conditionOf),
+    ).toEqual([
+      { condition: 'atMost', conditionArgs: { n: 0 } },
+      { condition: 'register', conditionArgs: undefined },
+    ]);
+  });
+
+  it('carries no condition for one without a name', () => {
+    for (const $condition of [{ args: { n: 1 } }, 3, ['atMost']]) {
+      const [update] = operations('PATCH', '/entity/order/o1', {
+        status: 'paid',
+        $condition,
+      });
+      expect(conditionOf(update)).toEqual({
+        condition: undefined,
+        conditionArgs: undefined,
+      });
+    }
+  });
 });
 
 describe('parseOperations: asEntity', () => {

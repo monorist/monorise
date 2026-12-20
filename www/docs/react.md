@@ -419,6 +419,15 @@ await editEntity(Entity.POST, postId, {
 
 `$condition` is always **optional** for `editEntity` — omitting it performs an unconditioned update (current behavior). If the condition is not met, the API returns a 409 Conflict error.
 
+A condition declared with `args` takes values from the client. Send `{ name, args }` instead of the bare name ([Conditions that take args](/concepts/entities#conditions-that-take-args)):
+
+```ts
+await editEntity(Entity.EVENT, eventId, {
+  capacity: 20,
+  $condition: { name: 'atMost', args: { n: 20 } },
+});
+```
+
 ::: warning
 `editEntity` also supports a legacy `$where` key that takes raw condition operators directly (e.g. `{ $where: { status: { $eq: 'draft' } } }`). It's deprecated and **disabled by default** — raw operators let a client probe field existence or values via the response status, which `$condition` is designed to prevent. Only enable it per-entity via `allowLegacyWhere: true` in that entity's config if you trust the caller.
 :::
@@ -494,6 +503,14 @@ if (error) {
 
 Conditions are resolved **server-side** — the client only sends the condition name, never raw operators. This prevents clients from bypassing or modifying the condition logic.
 
+A condition declared with `args` also takes values, checked against its schema before it runs ([Conditions that take args](/concepts/entities#conditions-that-take-args)):
+
+```ts
+await adjustEntity(Entity.EVENT, eventId, { going: 1 }, {
+  condition: { name: 'register', args: { revision } },
+});
+```
+
 Supported operators in conditions: `$eq`, `$ne`, `$gt`, `$lt`, `$gte`, `$lte`, `$exists`, `$beginsWith`.
 
 Conditions are enforced at the database level via DynamoDB ConditionExpressions — they cannot be bypassed by the frontend.
@@ -509,7 +526,7 @@ import { coreService, transactional } from 'monorise/react';
 
 await coreService.transaction([
   transactional.createEntity(Entity.ORDER, { customerId: '...', total: 5000 }),
-  transactional.adjustEntity(Entity.WALLET, walletId, { balance: -5000, $condition: 'withdraw' }),
+  transactional.adjustEntity(Entity.WALLET, walletId, { balance: -5000 }, { condition: 'withdraw' }),
 ]);
 ```
 
@@ -520,7 +537,7 @@ const tx = transactional;
 
 await coreService.transaction([
   tx.createEntity(Entity.ORDER, { customerId: '...', total: 5000 }),
-  tx.adjustEntity(Entity.WALLET, walletId, { balance: -5000, $condition: 'withdraw' }),
+  tx.adjustEntity(Entity.WALLET, walletId, { balance: -5000 }, { condition: 'withdraw' }),
   tx.updateEntity(Entity.POST, postId, { status: 'published', $condition: 'publish' }),
   tx.deleteEntity(Entity.PRODUCT, productId),
 ]);
@@ -538,7 +555,13 @@ await coreService.transaction([
 | `updateMutual` | Patch a link's mutual data, validated the same way as the standalone `editMutual` |
 | `deleteMutual` | Unlink two entities |
 
-**Conditions**: `adjustEntity` and `updateEntity` support the `condition` field, referencing `adjustmentConditions` or `updateConditions` defined in the entity config.
+**Conditions**: `adjustEntity` and `updateEntity` support the `condition` field, referencing `adjustmentConditions` or `updateConditions` defined in the entity config. `tx.updateEntity` takes it as `$condition` in the payload, and `tx.adjustEntity` in its options, since every key among the amounts is a number. Either takes the name, or `{ name, args }` for a condition that declares args:
+
+```ts
+tx.adjustEntity(Entity.EVENT, eventId, { going: 1 }, {
+  condition: { name: 'register', args: { revision } },
+});
+```
 
 **Mutuals in a transaction**: `createMutual`, `updateMutual` and `deleteMutual` take the same arguments, in the same order, as the standalone `createMutual`, `editMutual` and `deleteMutual` ([Mutual actions](#mutual-actions)). They let a link change commit together with an entity change — for example, removing a member while keeping a counter that must never drop below one:
 
@@ -547,7 +570,7 @@ import { executeTransaction, transactional as tx } from 'monorise/react';
 
 // adjustmentConditions: { leave: { memberCount: { $gte: 2 } } }
 await executeTransaction([
-  tx.adjustEntity(Entity.TEAM, teamId, { memberCount: -1, $condition: 'leave' }),
+  tx.adjustEntity(Entity.TEAM, teamId, { memberCount: -1 }, { condition: 'leave' }),
   tx.deleteMutual(Entity.USER, Entity.TEAM, userId, teamId),
 ]);
 ```

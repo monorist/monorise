@@ -122,6 +122,65 @@ export const { GET, POST } = proxy;
 
 createProxyHandler({ config, apiKey: 'admin-key', rules: { '*': allow } });
 
+// A condition's args are typed from its schema, beside the saved data.
+createEntityConfig({
+  name: 'order',
+  displayName: 'Order',
+  baseSchema: z.object({ total: z.number(), status: z.string() }).partial(),
+  updateConditions: {
+    unpaid: { status: { $ne: 'paid' } },
+    open: (data) => ({ status: data.status ?? 'new' }),
+    atMost: {
+      args: z.object({ n: z.number().int() }),
+      where: (data, { n }) => ({ total: { $lte: n + (data.total ?? 0) } }),
+    },
+  },
+  adjustmentConditions: {
+    seen: {
+      args: z.object({ status: z.string().optional() }),
+      where: (data, adjustments, { status }) => ({
+        status: status ?? data.status ?? 'new',
+        total: { $gte: -(adjustments.total ?? 0) },
+      }),
+    },
+  },
+});
+createEntityConfig({
+  name: 'order',
+  displayName: 'Order',
+  baseSchema: z.object({ total: z.number() }).partial(),
+  updateConditions: {
+    atMost: {
+      args: z.object({ n: z.number() }),
+      // @ts-expect-error n is a number, from the args schema
+      where: (_data, { n }) => ({ total: n.toUpperCase() }),
+    },
+  },
+});
+createEntityConfig({
+  name: 'order',
+  displayName: 'Order',
+  baseSchema: z.object({ total: z.number() }).partial(),
+  updateConditions: {
+    atMost: {
+      args: z.object({ n: z.number() }),
+      // @ts-expect-error data is the saved data, which has no status
+      where: (data, { n }) => ({ total: { $lte: n }, status: data.status }),
+    },
+  },
+});
+
+// A rule sees a condition's name, and the args the client sent with it.
+const capped: ProxyRules<Session> = {
+  [Entity.ORDER]: {
+    update: (op) => {
+      const name: string | undefined = op.condition;
+      const args: unknown = op.conditionArgs;
+      return name !== 'atMost' || (args as { n?: unknown })?.n === 0;
+    },
+  },
+};
+
 // @ts-expect-error a misspelled entity type
 const r1: ProxyRules<Session> = { ordr: allow };
 // @ts-expect-error a misspelled payload field

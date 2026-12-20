@@ -3,6 +3,7 @@ import { createMiddleware } from 'hono/factory';
 import httpStatus from 'http-status';
 import { StandardError, StandardErrorCode } from '../../errors/standard-error';
 import type { EntityService } from '../../services/entity.service';
+import { isNamedCondition } from '../../services/resolve-condition';
 
 export class AdjustEntityController {
   constructor(private entityService: EntityService) {}
@@ -16,15 +17,12 @@ export class AdjustEntityController {
     const body = await c.req.json();
     const { $condition: condition, ...adjustments } = body;
 
-    // Validate $condition is a non-empty string if provided
-    if (condition !== undefined) {
-      if (typeof condition !== 'string' || condition.trim().length === 0) {
-        c.status(httpStatus.BAD_REQUEST);
-        return c.json({
-          code: 'API_VALIDATION_ERROR',
-          message: '$condition must be a non-empty string',
-        });
-      }
+    if (condition !== undefined && !isNamedCondition(condition)) {
+      c.status(httpStatus.BAD_REQUEST);
+      return c.json({
+        code: 'API_VALIDATION_ERROR',
+        message: '$condition must be a condition name, or { name, args }',
+      });
     }
 
     // Validate all adjustment values are numbers

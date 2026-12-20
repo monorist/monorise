@@ -2,6 +2,7 @@ import type {
   AdjustmentCondition,
   EntitySchemaMap,
   Entity as EntityType,
+  NamedCondition,
   UpdateCondition,
   WhereConditions,
   createEntityConfig,
@@ -113,7 +114,7 @@ export class EntityService {
     entityType: T;
     entityId: string;
     adjustments: Record<string, number>;
-    condition?: string;
+    condition?: NamedCondition;
   }) => {
     const entityConfig = this.EntityConfig[entityType];
     const adjustmentConditions = entityConfig?.adjustmentConditions as
@@ -138,7 +139,7 @@ export class EntityService {
         );
       }
       opts = await resolveAdjustmentCondition({
-        conditionName: condition,
+        condition,
         conditions: adjustmentConditions,
         adjustments,
         getEntityData: async () => {
@@ -209,7 +210,7 @@ export class EntityService {
     entityType: T;
     entityId: string;
     entityPayload: Partial<EntitySchemaMap[T]>;
-    condition?: string;
+    condition?: NamedCondition;
     /** @deprecated Use `condition` (named condition) instead of raw `where`. */
     where?: WhereConditions;
   }) => {
@@ -266,7 +267,7 @@ export class EntityService {
           );
         }
         opts = await resolveUpdateCondition({
-          conditionName: condition,
+          condition,
           conditions: updateConditions,
           getEntityData: async () => {
             const entity = await this.entityRepository.getEntity(entityType, entityId);

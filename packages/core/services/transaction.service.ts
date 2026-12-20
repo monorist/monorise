@@ -675,7 +675,7 @@ export class TransactionService {
         );
       }
       conditionOpts = await resolveUpdateCondition({
-        conditionName: op.condition,
+        condition: op.condition,
         conditions: updateConditions,
         getEntityData: async () => {
           const entity = await this.entityRepository.getEntity(
@@ -762,7 +762,7 @@ export class TransactionService {
         );
       }
       conditionOpts = await resolveAdjustmentCondition({
-        conditionName: op.condition,
+        condition: op.condition,
         conditions: adjustmentConditions,
         adjustments: op.adjustments,
         getEntityData: async () => {
