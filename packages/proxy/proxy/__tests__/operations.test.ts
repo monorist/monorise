@@ -329,7 +329,7 @@ describe('parseOperations: conditions', () => {
   it('carries the name and args of a $condition sent as { name, args }', () => {
     const [update] = operations('PATCH', '/entity/order/o1', {
       status: 'paid',
-      $condition: { name: 'atMost', args: { n: 3 } },
+      $condition: { name: 'totalWithin', args: { max: 3 } },
     });
     expect(update).toEqual({
       kind: 'entity',
@@ -337,13 +337,13 @@ describe('parseOperations: conditions', () => {
       entityType: 'order',
       entityId: 'o1',
       payload: { status: 'paid' },
-      condition: 'atMost',
-      conditionArgs: { n: 3 },
+      condition: 'totalWithin',
+      conditionArgs: { max: 3 },
     });
 
     const [adjust] = operations('POST', '/entity/order/o1/adjust', {
       quantity: -1,
-      $condition: { name: 'register', args: { revision: 'r1' } },
+      $condition: { name: 'unchangedSince', args: { version: 1 } },
     });
     expect(adjust).toEqual({
       kind: 'entity',
@@ -351,8 +351,8 @@ describe('parseOperations: conditions', () => {
       entityType: 'order',
       entityId: 'o1',
       adjustments: { quantity: -1 },
-      condition: 'register',
-      conditionArgs: { revision: 'r1' },
+      condition: 'unchangedSince',
+      conditionArgs: { version: 1 },
     });
   });
 
@@ -365,34 +365,69 @@ describe('parseOperations: conditions', () => {
             entityType: 'order',
             entityId: 'o1',
             payload: { status: 'paid' },
-            condition: { name: 'atMost', args: { n: 0 } },
+            condition: { name: 'totalWithin', args: { max: 0 } },
           },
           {
             operation: 'adjustEntity',
             entityType: 'order',
             entityId: 'o2',
             adjustments: { quantity: -1 },
-            condition: { name: 'register' },
+            condition: { name: 'unchangedSince' },
           },
         ],
       }).map(conditionOf),
     ).toEqual([
-      { condition: 'atMost', conditionArgs: { n: 0 } },
-      { condition: 'register', conditionArgs: undefined },
+      { condition: 'totalWithin', conditionArgs: { max: 0 } },
+      { condition: 'unchangedSince', conditionArgs: undefined },
     ]);
   });
 
-  it('carries no condition for one without a name', () => {
-    for (const $condition of [{ args: { n: 1 } }, 3, ['atMost']]) {
+  // Core refuses each of these (isNamedCondition), or in a transaction reads
+  // an empty name as none, so no rule sees them as a condition.
+  const nameless = [
+    { args: { max: 1 } },
+    3,
+    ['totalWithin'],
+    '',
+    '  ',
+    { name: '' },
+    { name: ' ', args: { max: 1 } },
+  ];
+
+  it('carries no condition for one without a name, or with a blank one', () => {
+    for (const $condition of nameless) {
       const [update] = operations('PATCH', '/entity/order/o1', {
         status: 'paid',
         $condition,
       });
-      expect(conditionOf(update)).toEqual({
+      expect(conditionOf(update), JSON.stringify($condition)).toEqual({
+        condition: undefined,
+        conditionArgs: undefined,
+      });
+
+      const [adjust] = operations('POST', '/entity/order/o1/adjust', {
+        quantity: -1,
+        $condition,
+      });
+      expect(conditionOf(adjust), JSON.stringify($condition)).toEqual({
         condition: undefined,
         conditionArgs: undefined,
       });
     }
+
+    expect(
+      operations('POST', '/transaction', {
+        operations: nameless.map((condition) => ({
+          operation: 'adjustEntity',
+          entityType: 'order',
+          entityId: 'o1',
+          adjustments: { quantity: -1 },
+          condition,
+        })),
+      }).map(conditionOf),
+    ).toEqual(
+      nameless.map(() => ({ condition: undefined, conditionArgs: undefined })),
+    );
   });
 });
 

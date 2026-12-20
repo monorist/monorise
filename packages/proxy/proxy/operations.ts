@@ -172,10 +172,19 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 type ConditionFields = Pick<EntityOperation, 'condition' | 'conditionArgs'>;
 
-/** A `$condition` or transaction `condition`, as the name or `{ name, args }`. */
+// A name as Core's isNamedCondition accepts it: a string that isn't blank.
+const isConditionName = (value: unknown): value is string =>
+  typeof value === 'string' && value.trim().length > 0;
+
+/**
+ * A `$condition` or transaction `condition`, as the name or `{ name, args }`.
+ * One without a name, or with a blank one, gives no condition: Core refuses
+ * it (a transaction entry's empty string reads as none), so a rule never sees
+ * a condition Core won't run.
+ */
 const conditionFields = (value: unknown): ConditionFields => {
-  if (typeof value === 'string') return { condition: value };
-  if (isRecord(value) && typeof value.name === 'string') {
+  if (isConditionName(value)) return { condition: value };
+  if (isRecord(value) && isConditionName(value.name)) {
     return {
       condition: value.name,
       ...(value.args === undefined ? {} : { conditionArgs: value.args }),
