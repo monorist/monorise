@@ -118,9 +118,16 @@ export const handler =
           const deletedEntityIds = [...existingEntityIds].filter(
             (id) => !newMutualIds.has(id),
           );
-          const toUpdateEntityIds = [...existingEntityIds].filter((id) =>
-            newMutualIds.has(id),
+          // A link the field keeps is processed again only when the field has
+          // a mutualDataProcessor, and is given to it as stored, so it can
+          // keep what the link carries. Without one there is nothing to
+          // recompute, and the link's mutualData is left as it is.
+          const storedMutuals = new Map(
+            mutuals.items.map((mutual) => [mutual.entityId, mutual]),
           );
+          const toUpdateEntityIds = config.mutualDataProcessor
+            ? [...existingEntityIds].filter((id) => newMutualIds.has(id))
+            : [];
 
           errorContext.existingEntityIds = [...existingEntityIds];
           errorContext.addedEntityIds = addedEntityIds;
@@ -289,6 +296,7 @@ export const handler =
           const updateEntities = await processEntities(
             toUpdateEntityIds,
             async (id) => {
+              const stored = storedMutuals.get(id);
               const processedMutualData = mutualDataProcessor(
                 mutualIds,
                 new Mutual(
@@ -297,8 +305,9 @@ export const handler =
                   byEntity.data,
                   entityType,
                   id,
-                  {},
-                  {},
+                  stored?.data ?? {},
+                  stored?.mutualData ?? {},
+                  stored?.mutualId,
                 ),
                 customContext,
               );

@@ -304,7 +304,9 @@ export interface MonoriseEntityConfig<
         entityType: Entity;
         toMutualIds?: (context: any) => string[];
         /**
-         * @description (Optional) Custom function to process `mutualData`. If not provided, `mutualData` will be empty.
+         * @description (Optional) Custom function to process `mutualData`. If not provided, a new mutual's `mutualData` is empty, and the mutuals an update keeps are left as they are.
+         *
+         * `currentMutual` is the mutual being written: for one the update keeps, the stored mutual with its current `mutualData`; for a new one, `mutualData` is `{}`.
          *
          * @returns the final state of `mutualData` to be stored in the mutual record. Must be an object.
          */

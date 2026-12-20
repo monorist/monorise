@@ -345,7 +345,7 @@ mutualDataProcessor: (
 ```
 
 - `mutualIds` — all entity IDs in this batch
-- `currentMutual` — the Mutual object being created/updated (contains `byEntityType`, `byEntityId`, `entityType`, `entityId`, and entity data from both sides)
+- `currentMutual` — the Mutual object being created/updated (contains `byEntityType`, `byEntityId`, `entityType`, `entityId`, and entity data from both sides). For a relationship the update keeps, it's the stored mutual, with its `mutualId`, `data` and current `mutualData`. For a new one, `mutualData` is `{}`
 - `customContext` — the original payload when `toMutualIds` is used; empty object otherwise
 
 **Example — store a role on each enrollment:**
@@ -389,7 +389,17 @@ const { mutuals: courses } = useMutuals(
 ```
 
 ::: tip
-`mutualDataProcessor` runs for both newly created and existing mutual records during an update. This means you can change relationship data by re-submitting the mutual payload.
+`mutualDataProcessor` runs for both newly created and existing mutual records during an update. This means you can change relationship data by re-submitting the mutual payload. Its result replaces the stored `mutualData`, so to keep what an existing relationship carries, return it from `currentMutual`:
+
+```ts
+// New guardians get GUARDIAN; a kept link keeps its role, e.g. PLAYER or SELF.
+mutualDataProcessor: (_ids, currentMutual) =>
+  currentMutual.mutualData?.role
+    ? currentMutual.mutualData
+    : { role: 'GUARDIAN' },
+```
+
+A field without a `mutualDataProcessor` leaves the relationships an update keeps as they are, `mutualData` included.
 :::
 
 ## Advanced: materializing a mutual as an entity (`asEntity`)
