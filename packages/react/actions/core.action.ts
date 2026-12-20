@@ -1269,7 +1269,7 @@ const initCoreActions = (
     }
   };
 
-  const listEntitiesByEntity = async <B extends Entity, T extends Entity>(
+  const readEntitiesByEntity = async <B extends Entity, T extends Entity>(
     byEntityType: B,
     entityType: T,
     id: string,
@@ -1391,6 +1391,60 @@ const initCoreActions = (
 
       return { error };
     }
+  };
+
+  // The forced read of each mutual list in flight, by request key, and the
+  // page it asked for.
+  const mutualListRequests = new Map<
+    string,
+    { cursor?: string; promise: ReturnType<typeof readEntitiesByEntity> }
+  >();
+
+  const listEntitiesByEntity = async <B extends Entity, T extends Entity>(
+    byEntityType: B,
+    entityType: T,
+    id: string,
+    opts: CommonOptions = {},
+    chainEntityQuery?: string,
+  ) => {
+    if (!opts.forceFetch) {
+      return readEntitiesByEntity(
+        byEntityType,
+        entityType,
+        id,
+        opts,
+        chainEntityQuery,
+      );
+    }
+
+    // Every page of a list shares one request key, so the HTTP layer hands a
+    // read made while another is in flight that read's response. A refresh
+    // needs its own first page: it waits for a later page to land.
+    const requestKey = getMutualRequestKey(
+      'list',
+      byEntityType,
+      entityType,
+      id,
+      undefined,
+      chainEntityQuery,
+    );
+    const cursor = opts.params?.lastKey;
+    let active = mutualListRequests.get(requestKey);
+    while (active?.cursor && !cursor) {
+      await active.promise;
+      active = mutualListRequests.get(requestKey);
+    }
+    if (active) return active.promise;
+
+    const promise = readEntitiesByEntity(
+      byEntityType,
+      entityType,
+      id,
+      opts,
+      chainEntityQuery,
+    ).finally(() => mutualListRequests.delete(requestKey));
+    mutualListRequests.set(requestKey, { cursor, promise });
+    return promise;
   };
 
   // todo: list more mutuals by entity

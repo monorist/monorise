@@ -2,8 +2,10 @@
 
 import type { Entity } from '@monorise/base';
 import { act, renderHook } from '@testing-library/react';
+import type { AxiosResponse, InternalAxiosRequestConfig } from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { CoreService } from '../../services/core.service';
+import { initAxiosInterceptor, injectAxiosInterceptor } from '../../lib/api';
+import initCoreService, { type CoreService } from '../../services/core.service';
 import { initMonoriseStore } from '../../store/monorise.store';
 import type { Mutual } from '../../types/mutual.type';
 import { initAppActions } from '../app.action';
@@ -260,5 +262,59 @@ describe('mutual list refresh', () => {
     await h.refetch();
 
     expect(h.ids()).toEqual(['t1']);
+  });
+});
+
+// Two reads of one list share a request key, so the HTTP layer hands a read
+// made while another is in flight that read's response.
+describe('mutual list refresh over HTTP', () => {
+  it('reads a new first page when a refresh overlaps a later page', async () => {
+    let releasePage!: () => void;
+    const waiting = new Promise<void>((resolve) => {
+      releasePage = resolve;
+    });
+    let firstPage = ['t1'];
+    const { monoriseStore: store } = initMonoriseStore();
+    const appActions = initAppActions(store);
+    const axios = initAxiosInterceptor(store, appActions);
+    const adapter = vi.fn(
+      async (config: InternalAxiosRequestConfig): Promise<AxiosResponse> => {
+        const cursor = config.params.lastKey;
+        if (cursor) await waiting;
+        return {
+          config,
+          data: cursor
+            ? { entities: [link('t2')] }
+            : { entities: firstPage.map(link), lastKey: 'k1' },
+          headers: {},
+          status: 200,
+          statusText: 'OK',
+        };
+      },
+    );
+    axios.defaults.adapter = adapter;
+    injectAxiosInterceptor(appActions, axios);
+    initConfigActions(store).setConfig(entityConfig);
+    const actions = initCoreActions(
+      store,
+      appActions,
+      initCoreService(store, axios),
+    );
+    const hook = renderHook(() => actions.useMutuals(USER, TEAM, 'u1'));
+    await act(async () => {});
+    expect(hook.result.current.lastKey).toBe('k1');
+
+    await act(async () => {
+      hook.result.current.listMore?.();
+      const refresh = hook.result.current.refetch?.();
+      firstPage = ['t3'];
+      releasePage();
+      await refresh;
+    });
+
+    expect(adapter).toHaveBeenCalledTimes(3);
+    expect(adapter.mock.calls[2][0].params.lastKey).toBeUndefined();
+    expect(hook.result.current.mutuals.map((m) => m.entityId)).toEqual(['t3']);
+    expect(hook.result.current.lastKey).toBe('k1');
   });
 });
