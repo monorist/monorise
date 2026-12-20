@@ -1797,6 +1797,24 @@ const initCoreActions = (
     return ref;
   };
 
+  // `forceFetch` on a data hook reads again once each time the component
+  // mounts, and again when what it reads (`key`) changes, showing what was
+  // read before until the answer comes. Options are often written inline, a
+  // new object each render, so without this a forced read would repeat on
+  // every render, each answer causing the next. Returns, for an effect run,
+  // whether this run should force the read.
+  const useForceOnce = (key: string, forceFetch?: boolean) => {
+    const forcedFor = useRef<string | undefined>(undefined);
+    const latest = useLatestRef({ key, forceFetch });
+    // Stable, so effects can list it without running on every render.
+    return useCallback(() => {
+      const { key, forceFetch } = latest.current;
+      const force = !!forceFetch && forcedFor.current !== key;
+      if (force) forcedFor.current = key;
+      return force;
+    }, [latest]);
+  };
+
   const useMutationState = (requestKey: string) => {
     const isLoading = useLoadStore(requestKey);
     // Mutation errors are shared state. Unlike useErrorStore, this must not
@@ -2074,12 +2092,13 @@ const initCoreActions = (
     const requestKey = getEntityRequestKey('get', entityType, id);
     const isLoading = useLoadStore(requestKey);
     const error = useErrorStore(requestKey);
+    const takeForce = useForceOnce(requestKey, opts?.forceFetch);
 
     useEffect(() => {
       if (id) {
-        getEntity(entityType, id, opts);
+        getEntity(entityType, id, { ...opts, forceFetch: takeForce() });
       }
-    }, [id, entityType, opts]);
+    }, [id, entityType, opts, takeForce]);
 
     return {
       entity: id ? dataMap.get(id) : undefined,
@@ -2130,11 +2149,16 @@ const initCoreActions = (
     const isLoading = useLoadStore(requestKey);
     const error = useErrorStore(requestKey);
 
+    const takeForce = useForceOnce(requestKey, opts?.forceFetch);
+
     useEffect(() => {
       if (value) {
-        getEntityByUniqueField(entityType, fieldName, value, opts);
+        getEntityByUniqueField(entityType, fieldName, value, {
+          ...opts,
+          forceFetch: takeForce(),
+        });
       }
-    }, [fieldName, value, entityType, opts]);
+    }, [fieldName, value, entityType, opts, takeForce]);
 
     return {
       entity: value ? dataMap.get(`${stateKey}`) : undefined,
@@ -2224,11 +2248,30 @@ const initCoreActions = (
       }
     }, [limit, params.limit]);
 
+    const takeForce = useForceOnce(
+      JSON.stringify([entityType, skRange, all, limit]),
+      opts?.forceFetch,
+    );
+
     useEffect(() => {
-      if (!isFirstFetched || opts?.forceFetch) {
-        listEntities(entityType, { skRange, all, limit }, opts);
+      const force = takeForce();
+      if (!isFirstFetched || force) {
+        listEntities(
+          entityType,
+          { skRange, all, limit },
+          { ...opts, forceFetch: force },
+        );
       }
-    }, [all, entityType, skRange, opts, isFirstFetched, opts?.forceFetch, limit]);
+    }, [
+      all,
+      entityType,
+      skRange,
+      opts,
+      isFirstFetched,
+      opts?.forceFetch,
+      limit,
+      takeForce,
+    ]);
 
     // Whether the query can find anything: a type that uses `search` needs a
     // word of two or more letters. Until then the list is shown, unsearched.
@@ -2404,13 +2447,17 @@ const initCoreActions = (
     const isLoading = useLoadStore(requestKey);
     const error = useErrorStore(requestKey);
 
+    const takeForce = useForceOnce(stateKey, opts?.forceFetch);
+
     useEffect(() => {
-      if (byEntityType && entityType && byId && (!isFirstFetched || opts?.forceFetch)) {
+      if (!(byEntityType && entityType && byId)) return;
+      const force = takeForce();
+      if (!isFirstFetched || force) {
         listEntitiesByEntity(
           byEntityType,
           entityType,
           byId,
-          { ...opts, stateKey },
+          { ...opts, forceFetch: force, stateKey },
           chainEntityQuery,
         );
       }
@@ -2424,6 +2471,7 @@ const initCoreActions = (
       stateKey,
       opts?.forceFetch,
       opts?.noData,
+      takeForce,
     ]);
 
     return {

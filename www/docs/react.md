@@ -54,7 +54,7 @@ refetch();
 const { entities } = useEntities(Entity.USER, { forceFetch: true });
 ```
 
-The `forceFetch` option works on all data-fetching hooks (`useEntities`, `useEntity`, `useMutuals`, `useTaggedEntities`, etc.).
+The `forceFetch` option works on all data-fetching hooks (`useEntities`, `useEntity`, `useEntityByUniqueField`, `useMutuals`, `useTaggedEntities`). It reads again once each time the component mounts, and again when what the hook reads changes, such as its ID or params. Meanwhile it shows what was read before, and then the answer: stale-while-revalidate. A list read again from its first page replaces what was shown, so what has left it drops out. Options can be written inline: a new options object on each render doesn't read again.
 
 ## Optimistic updates
 
