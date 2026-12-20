@@ -41,6 +41,7 @@ import {
 import type {
   CommonOptions,
   CoreService,
+  GetEntityOptions,
   ListEntitiesByTagParams,
 } from '../services/core.service';
 import type { MonoriseStore } from '../store/monorise.store';
@@ -432,7 +433,7 @@ const initCoreActions = (
   const getEntity = async <T extends Entity>(
     entityType: T,
     id: string,
-    opts: CommonOptions = {},
+    opts: GetEntityOptions = {},
   ): Promise<{
     data?: CreatedEntity<T>;
     error?: ApplicationRequestError | RequestError;
@@ -2056,7 +2057,7 @@ const initCoreActions = (
   const useEntity = <T extends Entity>(
     entityType: T,
     id?: string,
-    opts: CommonOptions = {},
+    opts: GetEntityOptions = {},
   ): {
     entity: CreatedEntity<T> | undefined;
     isLoading: boolean;

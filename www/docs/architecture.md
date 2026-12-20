@@ -75,7 +75,7 @@ Every error answers JSON with a `code`, so a client can branch on it:
 | `GET` | `/entity/:entityType` | List entities (paginated, `?limit=20&query=...`) |
 | `POST` | `/entity/:entityType` | Create entity |
 | `GET` | `/entity/:entityType/unique/:field/:value` | Get entity by unique field |
-| `GET` | `/entity/:entityType/:entityId` | Get entity by ID |
+| `GET` | `/entity/:entityType/:entityId` | Get entity by ID. `?latest=true` reads the latest write (a strongly consistent read, at twice the read capacity) |
 | `PUT` | `/entity/:entityType/:entityId` | Upsert entity: sets the given fields, creating the entity if it doesn't exist |
 | `PATCH` | `/entity/:entityType/:entityId` | Update entity (partial); supports optional named `$condition` |
 | `DELETE` | `/entity/:entityType/:entityId` | Delete entity |

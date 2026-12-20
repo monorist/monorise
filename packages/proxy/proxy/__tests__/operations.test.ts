@@ -68,6 +68,27 @@ describe('parseOperations: entities', () => {
     ],
     [
       'GET',
+      '/entity/order/o1?latest=true',
+      undefined,
+      [
+        {
+          kind: 'entity',
+          action: 'get',
+          entityType: 'order',
+          entityId: 'o1',
+          latest: true,
+        },
+      ],
+    ],
+    [
+      'GET',
+      // As Core reads it: only `true` reads the latest write.
+      '/entity/order/o1?latest=1',
+      undefined,
+      [{ kind: 'entity', action: 'get', entityType: 'order', entityId: 'o1' }],
+    ],
+    [
+      'GET',
       '/entity/user/unique/email/a%40b.co',
       undefined,
       [

@@ -90,6 +90,11 @@ export type EntityOperation<
   query?: string;
   /** The field and value of a get by unique field. */
   unique?: { field: string; value: string };
+  /**
+   * A `get` by ID that reads the latest write (`?latest=true`), at twice the
+   * read capacity.
+   */
+  latest?: boolean;
   /** The tag a `list` queries. */
   tag?: string;
   /** The tag group a tag listing reads, often what a rule scopes by. */
@@ -531,6 +536,8 @@ export const parseOperations = ({
           action: 'get',
           entityType,
           entityId: second,
+          // As GetEntityController reads it.
+          ...(searchParams.get('latest') === 'true' ? { latest: true } : {}),
         });
       }
       if (verb === 'PUT') return write(['create', 'update']);
