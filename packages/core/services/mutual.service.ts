@@ -599,8 +599,8 @@ export class MutualService {
       entityId,
     );
 
-    // Its own event: carrying only the keys, a delete sent as MUTUAL_UPDATED
-    // couldn't be told apart from an update.
+    // Its own event: sent as MUTUAL_UPDATED, a delete could be told apart
+    // from an update only by its missing parsedMutualPayload.
     await this.publishEvent({
       event: EVENT.CORE.MUTUAL_DELETED(byEntityType, entityType),
       payload: {
