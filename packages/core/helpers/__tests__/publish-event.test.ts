@@ -66,6 +66,11 @@ describe('publishEvent', () => {
       code: StandardErrorCode.EVENT_NOT_SENT,
       message: expect.stringContaining('InternalFailure'),
     });
+    // The error carries the event, so whoever catches it can send it again.
+    expect(JSON.parse((error as { context: string }).context)).toEqual({
+      event: EVENT.CORE.ENTITY_UPDATED,
+      payload,
+    });
     expect(logged).toHaveBeenCalledWith('[monorise] EVENT_NOT_SENT', {
       source: EVENT.CORE.ENTITY_UPDATED.Source,
       detailType: 'entity-updated',
