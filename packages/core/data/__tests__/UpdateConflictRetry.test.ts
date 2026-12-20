@@ -1,4 +1,7 @@
-import { TransactionCanceledException } from '@aws-sdk/client-dynamodb';
+import {
+  TransactionCanceledException,
+  TransactionConflictException,
+} from '@aws-sdk/client-dynamodb';
 import {
   afterAll,
   afterEach,
@@ -47,6 +50,12 @@ const conflict = () =>
     message: 'Transaction cancelled',
     $metadata: {},
     CancellationReasons: [{ Code: 'TransactionConflict' }, { Code: 'None' }],
+  });
+// What a plain UpdateItem meets when the item is in a transaction in progress.
+const inProgress = () =>
+  new TransactionConflictException({
+    message: 'Transaction is ongoing for the item',
+    $metadata: {},
   });
 
 const newUser = async (username: string) =>
@@ -109,12 +118,9 @@ describe('an update that conflicted with another write', () => {
 
   it('runs again a plain update that met a transaction in progress', async () => {
     const id = await newUser('cy-1');
-    const inProgress = Object.assign(new Error('Transaction in progress'), {
-      name: 'TransactionConflictException',
-    });
     const update = vi
       .spyOn(dynamodbClient, 'updateItem')
-      .mockRejectedValueOnce(inProgress as never);
+      .mockRejectedValueOnce(inProgress() as never);
 
     const updated = await repo.updateEntity(USER, id, {
       data: { city: 'Klang' },
@@ -122,6 +128,18 @@ describe('an update that conflicted with another write', () => {
 
     expect(updated.data.city).toBe('Klang');
     expect(update).toHaveBeenCalledTimes(2);
+  });
+
+  it('reports TRANSACTION_CONFLICT for a plain update still meeting a transaction after its retries', async () => {
+    const id = await newUser('ed-1');
+    const update = vi
+      .spyOn(dynamodbClient, 'updateItem')
+      .mockRejectedValue(inProgress() as never);
+
+    await expect(
+      repo.updateEntity(USER, id, { data: { city: 'Kuantan' } } as never),
+    ).rejects.toMatchObject({ code: StandardErrorCode.TRANSACTION_CONFLICT });
+    expect(update).toHaveBeenCalledTimes(3);
   });
 
   it("doesn't run again an update whose condition failed", async () => {

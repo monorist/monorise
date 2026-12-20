@@ -6,6 +6,7 @@ import {
   type QueryCommandInput,
   type TransactWriteItem,
   TransactionCanceledException,
+  TransactionConflictException,
   type UpdateItemCommandInput,
 } from '@aws-sdk/client-dynamodb';
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
@@ -39,9 +40,8 @@ const transactionConflict = (err: TransactionCanceledException) =>
 // DynamoDB cancelled it, so nothing was written, and it can run again.
 const CONFLICT_ATTEMPTS = 3;
 const isConflict = (err: unknown) =>
-  (err instanceof StandardError &&
-    err.code === StandardErrorCode.TRANSACTION_CONFLICT) ||
-  (err as { name?: string })?.name === 'TransactionConflictException';
+  err instanceof StandardError &&
+  err.code === StandardErrorCode.TRANSACTION_CONFLICT;
 const conflictDelayMs = (retry: number) =>
   50 * 2 ** (retry - 1) * (0.5 + Math.random() / 2);
 
@@ -49,7 +49,7 @@ const conflictDelayMs = (retry: number) =>
  * Runs a write again, a couple of times with jittered backoff, when it
  * conflicted with another write to the same item. The whole write runs again,
  * reads included, so a retry builds on what that other write left. A write
- * still in conflict after that throws TRANSACTION_CONFLICT, as before.
+ * still in conflict after that throws TRANSACTION_CONFLICT.
  */
 async function retryOnConflict<R>(write: () => Promise<R>): Promise<R> {
   for (let attempt = 1; ; attempt++) {
@@ -1058,6 +1058,16 @@ export class EntityRepository extends Repository {
             entityId,
             toUpdate,
           },
+        );
+      }
+
+      // A plain UpdateItem rejected because the item is in a transaction in
+      // progress. It wrote nothing, as a cancelled transaction writes nothing.
+      if (err instanceof TransactionConflictException) {
+        throw new StandardError(
+          StandardErrorCode.TRANSACTION_CONFLICT,
+          'Another request wrote the same data at the same time; retry',
+          err,
         );
       }
 
