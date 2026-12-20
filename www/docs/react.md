@@ -56,6 +56,16 @@ const { entities } = useEntities(Entity.USER, { forceFetch: true });
 
 The `forceFetch` option works on all data-fetching hooks (`useEntities`, `useEntity`, `useMutuals`, `useTaggedEntities`, etc.).
 
+### Newer copies win
+
+Lists, unique lookups and even entity fetches can read a copy of an entity that lags its latest change. Tag lists and unique lookups read indexes that update a moment after each write, and a fetch straight after a save can read the copy from before it. So the client remembers the newest copy of each entity it got from the server, from a write, `getEntity`, a tag list or a unique lookup, and an older copy never replaces it:
+
+- `getEntity` and `useEntity`, forced fetches and fetches through a `customUrl` included, return and cache the newer copy.
+- `useTaggedEntities` shows the newer copy, and so does `useEntityByUniqueField`, through a `customUrl` too.
+- `useMutuals` items take the newer copy's `data` and `updatedAt` when it's newer than the item's `updatedAt`, and keep their own relationship fields.
+
+Local changes (`updateLocalEntity` and the like) aren't server copies, so a fetch still replaces them.
+
 ## Optimistic updates
 
 Monorise provides `*Local*` functions that update the UI immediately before the server responds. This makes the app feel instant.
@@ -220,6 +230,11 @@ Each `mutual` object contains:
   mutualUpdatedAt: string;
 }
 ```
+
+Timestamps on a mutual:
+
+- `updatedAt` is no older than the version of `data`. A change to the related entity sets it to that entity's `updatedAt`. Creating or changing the relationship sets it to the relationship's own time, which can be later than the entity's last change. So it bounds `data`'s version from above, but isn't always the entity's version. Compare it with an entity's `updatedAt` only to tell that the entity is newer.
+- `mutualUpdatedAt` is the version of `mutualData`.
 
 ### `useMutual`
 

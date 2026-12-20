@@ -374,6 +374,16 @@ const initCoreActions = (
         const processor = tags?.find((tag) => tag.name === tagName)?.processor;
         const entitiesBeforeRequest =
           stateBeforeRequest.entity[entityType]?.dataMap;
+        // A tag row's `updatedAt` is the entity's version, so it counts as a
+        // server copy. The index can lag a copy this client already got from
+        // the server: the list shows the newer one.
+        for (const entity of entities) noteServerCopy(entityType, entity);
+        const kept = new Map(
+          entities.map((entity) => [
+            entity.entityId,
+            keepNewer(entityType, entity),
+          ]),
+        );
 
         monoriseStore.setState(
           produce((state: ReturnType<MonoriseStore['getState']>) => {
@@ -391,10 +401,11 @@ const initCoreActions = (
               ) {
                 continue;
               }
-              if (!cached || !isNewerEntity(cached, entity)) {
-                entityMap.set(entity.entityId, entity);
+              const newest = kept.get(entity.entityId) ?? entity;
+              if (!cached || !isNewerEntity(cached, newest)) {
+                entityMap.set(entity.entityId, newest);
               }
-              dataMap.set(entity.entityId, entity);
+              dataMap.set(entity.entityId, newest);
             }
             if (!cursor && processor) {
               for (const [id, entry] of pending ?? []) {
@@ -418,7 +429,14 @@ const initCoreActions = (
           pending?.get(entity.entityId)?.indexedLists.add(tagKey);
         }
 
-        return { data };
+        return {
+          data: {
+            ...data,
+            entities: entities.map(
+              (entity) => kept.get(entity.entityId) ?? entity,
+            ),
+          },
+        };
       } catch (err) {
         return { error: toRequestError(err) };
       }
@@ -475,13 +493,14 @@ const initCoreActions = (
       const updatesLists =
         fromEntityApi &&
         !isOlderThanServerCopy(entityType, fetched.entityId, fetched.updatedAt);
-      if (fromEntityApi) {
-        noteServerCopy(entityType, fetched.entityId, fetched.updatedAt);
-      }
+      if (fromEntityApi) noteServerCopy(entityType, fetched);
+      // A stale fetch, a forced one straight after a save included, doesn't
+      // replace a newer copy from the server.
+      const kept = fetched ? keepNewer(entityType, fetched) : fetched;
 
       monoriseStore.setState(
         produce((state) => {
-          state.entity[entityType].dataMap.set(fetched?.entityId, fetched);
+          state.entity[entityType].dataMap.set(fetched?.entityId, kept);
           if (updatesLists) {
             propagateEntityDataToMutuals(
               state,
@@ -495,7 +514,7 @@ const initCoreActions = (
         `mr/entity/get/${entityType}/${id}`,
       );
 
-      return { data: fetched };
+      return { data: kept };
     } catch (err) {
       const error = toRequestError(err);
 
@@ -542,10 +561,14 @@ const initCoreActions = (
         value,
         opts,
       );
+      if (!opts.customUrl) noteServerCopy(entityType, fetched);
+      // A unique row is a replica, so it can lag a copy this client already
+      // has. Through a custom URL too.
+      const newest = keepNewer(entityType, fetched);
       const cached = monoriseStore
         .getState()
         .entity[entityType].dataMap.get(fetched.entityId);
-      entity = cached && isNewerEntity(cached, fetched) ? cached : fetched;
+      entity = cached && isNewerEntity(cached, newest) ? cached : newest;
       const matchedValue = (entity.data as Record<string, unknown>)[fieldName];
       // A stale unique row may still point to an entity that changed the
       // unique value. Don't cache that entity under its old value.
@@ -664,7 +687,7 @@ const initCoreActions = (
     try {
       const { data } = await entityService.upsertEntity(id, entity, opts);
       // A custom endpoint's response may have any shape, as for getEntity.
-      if (!opts.customUrl) noteServerCopy(entityType, id, data.updatedAt);
+      if (!opts.customUrl) noteServerCopy(entityType, data);
 
       monoriseStore.setState(
         produce((state) => {
@@ -747,29 +770,45 @@ const initCoreActions = (
     }
   };
 
-  // The `updatedAt` of the newest copy of each entity that getEntity or a
-  // write on this client got from the server. A fetch older than that read a
-  // lagging replica or raced a write. Kept apart from the entity map, whose
-  // entries can be local copies or mutual records with other timestamps.
-  const serverCopyTimes = new Map<string, number>();
-  const noteServerCopy = (
-    entityType: Entity,
-    entityId: string,
-    updatedAt?: string,
-  ) => {
-    const time = updatedAt ? new Date(updatedAt).getTime() : NaN;
-    const key = `${entityType}#${entityId}`;
-    if (time > (serverCopyTimes.get(key) ?? -Infinity)) {
-      serverCopyTimes.set(key, time);
+  // The newest copy of each entity this client got from the server whose
+  // `updatedAt` is the entity's own version: from getEntity, a write, a tag
+  // listing or a unique lookup. A copy older than that read a lagging replica
+  // or raced a write, so the newer one is kept. Kept apart from the entity
+  // map, whose entries can be local copies or mutual records. A mutual
+  // record isn't recorded: its `updatedAt` is the link's own time when the
+  // link changed after the entity last did, so it only bounds its data's
+  // version from above.
+  const serverCopies = new Map<string, CreatedEntity<Entity>>();
+  const versionOf = (copy?: { updatedAt?: string }) =>
+    copy?.updatedAt ? new Date(copy.updatedAt).getTime() : Number.NaN;
+  const serverCopyKey = (entityType: Entity, entityId: string) =>
+    `${entityType}#${entityId}`;
+  const noteServerCopy = (entityType: Entity, copy?: CreatedEntity<Entity>) => {
+    if (!copy?.entityId || !copy.data || typeof copy.data !== 'object') return;
+    const key = serverCopyKey(entityType, copy.entityId);
+    const known = serverCopies.get(key);
+    if (!known || versionOf(copy) > versionOf(known)) {
+      serverCopies.set(key, copy);
     }
   };
   const isOlderThanServerCopy = (
     entityType: Entity,
     entityId: string,
     updatedAt?: string,
-  ) => {
-    const time = updatedAt ? new Date(updatedAt).getTime() : NaN;
-    return time < (serverCopyTimes.get(`${entityType}#${entityId}`) ?? NaN);
+  ) =>
+    versionOf({ updatedAt }) <
+    versionOf(serverCopies.get(serverCopyKey(entityType, entityId)));
+  // The copy to keep: `copy`, or the newest server copy when that is newer.
+  // A copy without an `updatedAt` is kept as it is.
+  const keepNewer = <C extends { entityId?: string; updatedAt?: string }>(
+    entityType: Entity,
+    copy: C,
+  ): C => {
+    if (!copy?.entityId) return copy;
+    const known = serverCopies.get(serverCopyKey(entityType, copy.entityId));
+    return known && versionOf(known) > versionOf(copy)
+      ? (known as unknown as C)
+      : copy;
   };
 
   // Copies an entity's `.data` into every loaded mutual list it appears in
@@ -841,7 +880,7 @@ const initCoreActions = (
 
     try {
       const { data } = await entityService.editEntity(id, entity, opts);
-      if (!opts.customUrl) noteServerCopy(entityType, id, data.updatedAt);
+      if (!opts.customUrl) noteServerCopy(entityType, data);
 
       monoriseStore.setState(
         produce((state) => {
@@ -885,7 +924,7 @@ const initCoreActions = (
 
     try {
       const { data } = await entityService.adjustEntity(id, adjustments, opts);
-      if (!opts.customUrl) noteServerCopy(entityType, id, data.updatedAt);
+      if (!opts.customUrl) noteServerCopy(entityType, data);
 
       // Update local store with server response
       monoriseStore.setState(
@@ -1152,7 +1191,14 @@ const initCoreActions = (
             } as unknown as CreatedEntity<Entity>;
 
             state.entity[entityType].dataMap.set(entityId, updated);
-            noteServerCopy(entityType, entityId, entry.updatedAt);
+            // From the response, not the draft, which is revoked after this.
+            noteServerCopy(entityType, {
+              entityType,
+              entityId,
+              data: entry.data,
+              createdAt: entry.createdAt,
+              updatedAt: entry.updatedAt,
+            } as unknown as CreatedEntity<Entity>);
             propagateEntityDataToMutuals(state, entityType, entityId, updated.data);
             reconcileTaggedEntityStore(state, entityType, entityId, updated);
             updateSearchResult(state, entityType, updated);
@@ -1260,7 +1306,16 @@ const initCoreActions = (
         opts,
         chainEntityQuery,
       );
-      const { entities, lastKey } = data;
+      const { entities: fetched, lastKey } = data;
+      // A record's `updatedAt` is no older than its data's version, so a
+      // server copy newer than it holds newer data: the record takes it.
+      // Older than it, the record's data may be the newer, and is kept.
+      const entities = fetched.map((record) => {
+        const newest = keepNewer(entityType, record);
+        return newest === record
+          ? record
+          : { ...record, data: newest.data, updatedAt: newest.updatedAt };
+      });
       const newEntityDataMap = new Map();
 
       for (const i in entities) {
@@ -1296,7 +1351,7 @@ const initCoreActions = (
         `mr/mutual/list/${selfKey}`,
       );
 
-      return { data };
+      return { data: { ...data, entities } };
     } catch (err) {
       const error = toRequestError(err);
 
