@@ -1,7 +1,7 @@
 import type { CreatedEntity, DraftEntity, Entity } from '@monorise/base';
-import type { NamedCondition } from '../helpers/transactional';
 import type { AxiosRequestConfig } from 'axios';
 import {
+  type NamedCondition,
   type TransactionOperation,
   type TransactionResult,
   createTransactionCallRequestKey,
