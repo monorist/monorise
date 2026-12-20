@@ -129,6 +129,8 @@ const config = createEntityConfig({
 
 Fields listed in `uniqueFields` are enforced at the database level. If you try to create an entity with a duplicate unique field value, the API returns an error.
 
+Deleting an entity frees its unique values in the same transaction, so another entity can take one straight away. This applies to `DELETE /entity/...` and to a transaction's `deleteEntity`.
+
 ```ts
 const config = createEntityConfig({
   name: 'user',
