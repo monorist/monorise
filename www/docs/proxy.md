@@ -156,13 +156,13 @@ Rules are written against operations, not URLs, so a different request shape can
 | Request | Operations |
 |---|---|
 | `GET /entity/:type/:id`, `GET /entity/:type/unique/:field/:value` | `get` on the entity |
-| `GET /entity/:type`, `GET /tag/:type/:tag` | `list` on the entity, with its `query`, `start` and `end`, and a tag listing's `tag` and `group` |
+| `GET /entity/:type`, `GET /tag/:type/:tag` | `list` on the entity, with its `query`, `start`, `end`, `limit` and `lastKey`, and a tag listing's `tag` and `group` |
 | `POST /entity/:type` | `create` |
 | `PATCH /entity/:type/:id` | `update` |
 | `POST /entity/:type/:id/adjust` | `adjust`, with `adjustments` |
 | `PUT /entity/:type/:id` | `create` and `update` |
 | `DELETE /entity/:type/:id` | `delete` |
-| `/mutual/:by/:byId/:type[/:id]` | relationship `read`, `create`, `update` or `delete`; a `create` that materializes an entity is also that entity's `create` |
+| `/mutual/:by/:byId/:type[/:id]` | relationship `read`, `create`, `update` or `delete`; a `create` that materializes an entity is also that entity's `create`. A listing has its `limit` and `lastKey` |
 | `POST /transaction` | each entry as above, each with its `operationIndex` |
 | `/app/...` | a [custom route](#custom-routes) |
 
@@ -170,7 +170,9 @@ Rules are written against operations, not URLs, so a different request shape can
 - **An adjust isn't an update.** API keys count it as one, but a rule written for the values an update sets would approve `adjust { credits: -500 }`. So rules see `adjust`, with the amount added to each numeric field: `adjust: (op) => (op.adjustments?.credits ?? 0) >= 0`. A table without an `adjust` rule, or a `'*'`, refuses adjusts.
 - **Conditional writes carry their condition.** An `update` or `adjust` that names a condition (`$condition`, or a transaction entry's `condition`) has it as `condition`, so a rule can require one: `adjust: (op) => op.condition === 'inStock'`.
 - **An `asEntity` create counts too.** When creating a relationship also creates an entity, through `asEntity` in its mutual config or `?asEntity=`, that entity's `create` rule runs as well. Its `payload` is the relationship's `mutualData`, and `asEntityOf` names the relationship. Updates and deletes reach that entity by replication, so only the create is checked.
-- **A chain query reads every hop.** `GET /mutual/user/u1/video?chainEntityQuery=course,module` reads user→course, course→module and module→video. Only the first hop has a `byEntityId`.
+- **A chain query reads every hop.** `GET /mutual/user/u1/video?chainEntityQuery=course,module` reads user→course, course→module and module→video. Only the first hop has a `byEntityId`. Core reads every hop in full, so none has a `limit` or `lastKey`.
+- **A listing carries its page.** `limit` is the number Core reads, and a value that isn't a number comes through as `NaN`, which fails any comparison. Without a `limit`, Core returns every match, so a rule that caps a listing should refuse one: `list: (op) => op.limit !== undefined && op.limit <= 50`. A search (`query` on `GET /entity/:type`) returns every match whatever the page, so it has no `limit` or `lastKey`. A tag listing's `query` is the prefix its sort values start with, and it's absent when the listing sends `start` or `end`, since Core then ignores it.
+- **`lastKey` can't move a read.** Rules can't decode it, and needn't: DynamoDB refuses a `lastKey` from another tag, group, range, `byEntityId` or entity type, so a page can't continue outside the read the rule approved.
 - **One refusal refuses the whole request.** In a transaction, the 403 names the `operationIndex`, as Core does.
 
 ### How a rule is found
@@ -227,7 +229,7 @@ To show users only their own records, list them through a relationship from some
 },
 ```
 
-Tag listings work the same way when the tag is grouped by owner: the operation carries `tag` and `group`, so a rule can check that the group is the user's.
+Tag listings work the same way when the tag is grouped by owner: the operation carries `tag` and `group`, so a rule can check that the group is the user's. `query`, `start` and `end` only narrow a read within its group.
 
 ## Custom routes
 

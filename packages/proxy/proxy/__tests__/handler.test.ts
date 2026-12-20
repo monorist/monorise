@@ -400,6 +400,56 @@ describe('createProxyHandler: refusals', () => {
     );
   });
 
+  it('lets a rule cap the page a listing reads', async () => {
+    const capped = createProxyHandler({
+      config,
+      apiBaseUrl: 'https://core.example.com/',
+      apiKey: 'key',
+      rules: {
+        // A tag listing: one group, at most 50 at a time.
+        place: {
+          list: (operation) =>
+            operation.kind === 'entity' &&
+            operation.group === 'g1' &&
+            operation.limit !== undefined &&
+            operation.limit <= 50,
+        },
+        learner: {
+          mutuals: {
+            course: {
+              read: (operation) =>
+                operation.kind === 'relationship' &&
+                (operation.limit ?? Number.POSITIVE_INFINITY) <= 50,
+            },
+          },
+        },
+      },
+    });
+
+    for (const path of [
+      '/api/core/tag/place/to-find?group=g1&limit=500',
+      '/api/core/tag/place/to-find?group=g1',
+      '/api/core/tag/place/to-find?group=g1&limit=abc',
+      '/api/core/tag/place/to-find?group=g2&limit=10',
+      '/api/core/mutual/learner/l1/course?limit=51',
+      '/api/core/mutual/learner/l1/course',
+    ]) {
+      const response = await capped.handle(request('GET', path));
+      expect(response.status, path).toBe(403);
+    }
+    expect(coreFetch).not.toHaveBeenCalled();
+
+    for (const path of [
+      '/api/core/tag/place/to-find?group=g1&limit=50&lastKey=abc',
+      '/api/core/mutual/learner/l1/course?limit=20',
+    ]) {
+      coreFetch.mockClear();
+      const response = await capped.handle(request('GET', path));
+      expect(response.status, path).toBe(200);
+      forwarded();
+    }
+  });
+
   it('refuses a relationship field the rules do not allow', async () => {
     expect(
       await read(

@@ -92,6 +92,7 @@ describe('parseOperations: entities', () => {
           group: 'eu',
           start: 'a',
           end: 'm',
+          limit: 5,
         },
       ],
     ],
@@ -263,7 +264,8 @@ describe('parseOperations: relationships', () => {
     expect(
       operations(
         'GET',
-        '/mutual/learner/l1/video?chainEntityQuery=course,module',
+        // Core reads a chain in full, whatever the page asks for.
+        '/mutual/learner/l1/video?chainEntityQuery=course,module&limit=5&lastKey=k',
       ),
     ).toEqual([
       {
@@ -286,6 +288,84 @@ describe('parseOperations: relationships', () => {
         entityType: 'video',
       },
     ]);
+  });
+});
+
+describe('parseOperations: list pages', () => {
+  const list = (url: string) => {
+    const [operation, ...others] = operations('GET', url);
+    expect(others).toEqual([]);
+    return operation;
+  };
+
+  it("carries a tag listing's query, limit and lastKey", () => {
+    expect(
+      list('/tag/place/to-find?group=g1&query=g1a&limit=20&lastKey=abc%3D'),
+    ).toEqual({
+      kind: 'entity',
+      action: 'list',
+      entityType: 'place',
+      tag: 'to-find',
+      group: 'g1',
+      query: 'g1a',
+      limit: 20,
+      lastKey: 'abc=',
+    });
+  });
+
+  it("leaves out a tag listing's query when Core ignores it for a range", () => {
+    for (const range of ['start=a&end=m', 'start=a', 'end=m']) {
+      expect(
+        list(`/tag/place/to-find?group=g1&query=zzz&${range}`),
+      ).not.toHaveProperty('query');
+    }
+  });
+
+  it("carries an entity listing's limit and lastKey", () => {
+    expect(list('/entity/order?limit=10&lastKey=k1')).toEqual({
+      kind: 'entity',
+      action: 'list',
+      entityType: 'order',
+      limit: 10,
+      lastKey: 'k1',
+    });
+  });
+
+  it('leaves out the page of a search, which returns every match', () => {
+    const search = list('/entity/order?query=ann&limit=10&lastKey=k1');
+    expect(search).toMatchObject({ query: 'ann' });
+    expect(search).not.toHaveProperty('limit');
+    expect(search).not.toHaveProperty('lastKey');
+    // A blank query lists, as Core does.
+    expect(list('/entity/order?query=%20%20&limit=10')).toMatchObject({
+      limit: 10,
+    });
+  });
+
+  it("carries a relationship listing's limit and lastKey", () => {
+    expect(list('/mutual/learner/l1/course?limit=5&lastKey=k2')).toEqual({
+      kind: 'relationship',
+      action: 'read',
+      byEntityType: 'learner',
+      byEntityId: 'l1',
+      entityType: 'course',
+      limit: 5,
+      lastKey: 'k2',
+    });
+  });
+
+  it('reads limit as Core does', () => {
+    // The first of a repeated parameter, as Core's router takes it.
+    expect(
+      list('/tag/place/to-find?group=g1&limit=10&limit=1000'),
+    ).toMatchObject({ limit: 10 });
+    expect(list('/tag/place/to-find?group=g1&limit=abc')).toMatchObject({
+      limit: Number.NaN,
+    });
+    // Empty: Core reads no limit, and returns every match.
+    expect(list('/tag/place/to-find?group=g1&limit=')).not.toHaveProperty(
+      'limit',
+    );
   });
 });
 
