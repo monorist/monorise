@@ -1,5 +1,16 @@
 # @monorise/core
 
+## 5.0.0-dev.10
+
+### Patch Changes
+
+- 914baec: The tag worker takes a lock that has expired but that DynamoDB hasn't deleted yet. A lock left behind by a crashed or timed-out worker no longer fails every later event for that entity until TTL removes it.
+
+  - The lock expires 5 seconds after the worker's Lambda deadline, so a timed-out worker's event finds it free on a later retry. Without a Lambda context it lasts 15 minutes, Lambda's longest timeout.
+  - `createLock` returns an owner token, and `deleteLock` given that token releases the lock only while that owner holds it.
+
+- 068a3c2: Transaction results for `updateEntity`, `adjustEntity` and `updateMutual` now read the committed item strongly consistently, so they no longer return the values from before the commit. `mutualService.getMutual` accepts `consistentRead`.
+
 ## 5.0.0-dev.9
 
 ### Patch Changes

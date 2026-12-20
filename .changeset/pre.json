@@ -19,6 +19,7 @@
     "dev-includes-core-4-11-1",
     "dev-includes-main-releases",
     "devtool-editor-polish",
+    "fetched-entity-updates-mutual-lists",
     "local-entity-devtool",
     "manual-devtool-connection",
     "monorise-alias-config",
@@ -33,6 +34,8 @@
     "scoped-api-keys",
     "sst-alarms-option-and-names",
     "stale-unique-lookups-and-tag-events",
+    "tag-lock-expiry",
+    "transaction-consistent-readback",
     "transaction-mutual-created-entities"
   ]
 }
