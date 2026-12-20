@@ -47,6 +47,7 @@ const makeHarness = (adapter: Adapter) => {
 
   return {
     actions,
+    appActions,
     adapter: axios.defaults.adapter as ReturnType<typeof vi.fn>,
   };
 };
@@ -502,6 +503,31 @@ describe('mutation hooks', () => {
       });
 
       expect(sentOperations(h, 1)).toEqual(sentOperations(h, 0));
+    });
+
+    it('drops its own error on unmount, but not the shared ones', async () => {
+      const h = makeHarness(async (config) => {
+        throw requestError(config, 'Name taken');
+      });
+      const transaction = renderHook(() =>
+        h.actions.useExecuteTransaction(undefined, {
+          isInterruptive: false,
+          onError: () => {},
+        }),
+      );
+      const { requestKey } = transaction.result.current;
+
+      await act(async () => {
+        await transaction.result.current.mutate([
+          tx.createEntity(USER, { name: 'Ada' } as never),
+        ]);
+      });
+      expect(h.appActions.getError(requestKey)).toBeDefined();
+
+      transaction.unmount();
+
+      expect(h.appActions.getError(requestKey)).toBeUndefined();
+      expect(h.appActions.getError('entity/user/create')).toBeDefined();
     });
   });
 

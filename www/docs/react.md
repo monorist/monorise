@@ -367,7 +367,7 @@ const onSubmit = async (answers: Answers) => {
 };
 ```
 
-`mutate(opts)` still sends the operations given to the hook. Either way, while a call runs, `transaction.isLoading` is true, its failure shows in `transaction.error`, and each contained operation also activates its matching entity or mutual mutation hook. A hook created without operations keys its state by a key of its own (`transaction.requestKey`), so two such hooks don't share it. The same operations make the same request, so a retry that builds them again sends the same transaction.
+`mutate(opts)` still sends the operations given to the hook. Either way, while a call runs, `transaction.isLoading` is true, its failure shows in `transaction.error`, and each contained operation also activates its matching entity or mutual mutation hook. A hook created without operations keys its state by a key of its own (`transaction.requestKey`), so two such hooks don't share it, and an error stored under that key is dropped when the hook unmounts. The same operations make the same request, so a retry that builds them again sends the same transaction.
 
 ### Utility hooks
 
