@@ -221,7 +221,7 @@ describe('mutual list refresh', () => {
             entityId: 't3',
           },
         ],
-        { customUrl: '/app/register' },
+        { customUrl: '/app/join-team' },
       );
     });
     expect(h.ids()).toEqual(['t1', 't3']);
