@@ -5,6 +5,7 @@ import {
   createMutualConfig,
 } from '../../../base';
 import type { Entity as EntityType } from '../../../base';
+import { StandardError, StandardErrorCode } from '../../errors/standard-error';
 import { EVENT } from '../../types/event';
 import { MutualService, resolveAsEntity } from '../mutual.service';
 
@@ -369,5 +370,44 @@ describe('MutualService.createMutual — asEntity integration', () => {
       enrolledAt: '2026-01-01',
       badgeIds: ['badge-1'],
     });
+  });
+
+  // The mutual is saved before the hook runs, so a relationship event of the
+  // projection that couldn't be sent mustn't take MUTUAL_CREATED with it.
+  it('still sends mutual-created when the hook fails, then throws its failure', async () => {
+    const EntityConfig = buildEntityConfig(mutualWithAsEntity);
+    const deps = buildDeps();
+    const lost = new StandardError(
+      StandardErrorCode.EVENT_NOT_SENT,
+      "Event 'entity-mutual-to-create' was not sent: InternalFailure",
+    );
+    deps.entityServiceLifeCycle.afterCreateEntityHook.mockRejectedValue(lost);
+    const service = new MutualService(
+      EntityConfig,
+      deps.entityRepository as never,
+      deps.mutualRepository as never,
+      deps.publishEvent as never,
+      deps.ddbUtils as never,
+      deps.entityServiceLifeCycle as never,
+    );
+
+    await expect(
+      service.createMutual({
+        byEntityType: TestEntity.STUDENT as unknown as EntityType,
+        byEntityId: 'student-1',
+        entityType: TestEntity.COURSE as unknown as EntityType,
+        entityId: 'course-1',
+        mutualPayload: { role: 'student', enrolledAt: '2026-01-01' },
+      }),
+    ).rejects.toBe(lost);
+
+    expect(deps.publishEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: EVENT.CORE.MUTUAL_CREATED(
+          TestEntity.STUDENT as unknown as EntityType,
+          TestEntity.COURSE as unknown as EntityType,
+        ),
+      }),
+    );
   });
 });

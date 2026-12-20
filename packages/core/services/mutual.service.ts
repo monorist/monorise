@@ -11,7 +11,10 @@ import type { DbUtils } from '../data/DbUtils';
 import { Entity, type EntityRepository } from '../data/Entity';
 import { Mutual, type MutualRepository } from '../data/Mutual';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
-import type { publishEvent as publishEventType } from '../helpers/event';
+import {
+  type publishEvent as publishEventType,
+  throwFirstFailure,
+} from '../helpers/event';
 import { EVENT } from '../types/event';
 import type { EntityServiceLifeCycle } from './entity-service-lifecycle';
 import { debugLog } from '../helpers/debug';
@@ -345,12 +348,19 @@ export class MutualService {
     // are deliberately storage-narrowed above. The hook parses what it's given with
     // `effectiveMutualSchema` to wire the synthetic entity's OWN further `mutualFields`, so the
     // narrowed value would silently drop that wiring.
-    if (entity) {
-      await this.entityServiceLifeCycle.afterCreateEntityHook(
-        entity,
-        mutualPayload,
-      );
-    }
+    //
+    // The mutual is saved, so MUTUAL_CREATED is sent even when the hook fails
+    // (say, a relationship event of the projection wasn't sent). The hook's
+    // failure is thrown after it, as EntityServiceLifeCycle does for
+    // ENTITY_CREATED.
+    const [afterCreate] = await Promise.allSettled([
+      entity
+        ? this.entityServiceLifeCycle.afterCreateEntityHook(
+            entity,
+            mutualPayload,
+          )
+        : undefined,
+    ]);
 
     const eventPayload = {
       byEntityType,
@@ -369,6 +379,7 @@ export class MutualService {
     ];
 
     await Promise.all(eventPromises);
+    throwFirstFailure([afterCreate]);
     debugLog('[MONORISE_DEBUG] createMutual service complete');
 
     return { mutual, eventPayload };
