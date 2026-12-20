@@ -171,16 +171,16 @@ const {
 } = useEntity(Entity.USER, userId, opts?);
 ```
 
-A read can lag a write by a moment. When the answer must include writes this client hasn't seen, pass `latest: true`, and `forceFetch: true` to skip the cache. Cases include checking whether a create or publish whose response was lost went through, or reading what another user saved after a `409`:
+A read can lag a write by a moment. When the answer must include writes this client hasn't seen, pass `latest: true`, and `forceFetch: true` to skip the cache. Cases include checking whether a create or update whose response was lost went through, or reading what another user saved after a `409`:
 
 ```ts
-const { data } = await getEntity(Entity.COMPETITION, id, {
+const { data } = await getEntity(Entity.ORDER, orderId, {
   forceFetch: true,
   latest: true,
 });
 ```
 
-`latest` makes Core read strongly consistently, which costs twice the read capacity, so use it only for reads like these.
+`latest` makes Core read strongly consistently, which costs twice the read capacity, so use it only for reads like these. With `customUrl`, the flag is sent to that endpoint as `?latest=true`, for it to honor or ignore.
 
 ### `useEntityByUniqueField`
 
@@ -386,7 +386,7 @@ While it runs, `transaction.isLoading` is true and each contained operation also
 | `adjustEntity(entityType, id, adjustments, opts?)` | Safely increment/decrement numeric fields. Returns `{ data }` or `{ error }`. |
 | `upsertEntity(entityType, id, data, opts?)` | Insert or full replace. Returns `{ data }` or `{ error }`. |
 | `deleteEntity(entityType, id, opts?)` | Delete entity. Returns `{ data }` or `{ error }`. |
-| `getEntity(entityType, id)` | Fetch single entity (non-hook). |
+| `getEntity(entityType, id, opts?)` | Fetch single entity (non-hook). Takes [`latest`](#useentity). |
 | `listMoreEntities(entityType, opts?)` | Load next page of entities. |
 
 ### `editEntity`
