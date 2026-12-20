@@ -505,6 +505,30 @@ describe('mutation hooks', () => {
       expect(sentOperations(h, 1)).toEqual(sentOperations(h, 0));
     });
 
+    it('applies the options given with the operations', async () => {
+      const h = makeHarness(async (config) => {
+        throw requestError(config, 'Name taken');
+      });
+      const hookOnError = vi.fn();
+      const callOnError = vi.fn();
+      const transaction = renderHook(() =>
+        h.actions.useExecuteTransaction(undefined, {
+          isInterruptive: false,
+          onError: hookOnError,
+        }),
+      );
+
+      await act(async () => {
+        await transaction.result.current.mutate(
+          [tx.createEntity(USER, { name: 'Ada' } as never)],
+          { onError: callOnError },
+        );
+      });
+
+      expect(callOnError).toHaveBeenCalledTimes(1);
+      expect(hookOnError).not.toHaveBeenCalled();
+    });
+
     it('drops its own error on unmount, but not the shared ones', async () => {
       const h = makeHarness(async (config) => {
         throw requestError(config, 'Name taken');
