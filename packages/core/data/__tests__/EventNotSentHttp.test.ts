@@ -102,7 +102,7 @@ const send = async (method: string, path: string, body: object) => {
 const sent = () =>
   publishEvent.mock.calls.map(([{ event }]) => event.DetailType);
 
-describe('a relationship event Core could not send', () => {
+describe('an event Core could not send after a saved write', () => {
   beforeAll(async () => {
     await createTestTable(TABLE_NAME, dynamodbClient);
   }, 60000);
@@ -171,12 +171,19 @@ describe('a relationship event Core could not send', () => {
 
   it("answers adjust and delete as saved when their entity event isn't sent", async () => {
     const id = await learner();
-    lost = [EVENT.CORE.ENTITY_DELETED];
+    lost = [EVENT.CORE.ENTITY_UPDATED, EVENT.CORE.ENTITY_DELETED];
+
+    // Sent again, an adjust would apply twice, so it answers as applied.
+    const adjusted = await send('POST', `/entity/learner/${id}/adjust`, {
+      points: 5,
+    });
+    expect(adjusted.status).toBe(200);
+    expect(adjusted.data.data).toMatchObject({ points: 5 });
 
     const { status } = await send('DELETE', `/entity/learner/${id}`, {});
 
     expect(status).toBeLessThan(300);
-    expect(sent()).toEqual(['entity-deleted']);
+    expect(sent()).toEqual(['entity-updated', 'entity-deleted']);
     await expect(
       container.entityRepository.getEntity(LEARNER, id),
     ).rejects.toMatchObject({ code: 'ENTITY_IS_UNDEFINED' });
