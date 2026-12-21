@@ -277,7 +277,9 @@ function makeProject(files: Record<string, string>) {
     `export default { configDir: './config' };\n`,
   );
   for (const [name, content] of Object.entries(files)) {
-    fs.writeFileSync(path.join(configDir, name), content);
+    const fullPath = path.join(configDir, name);
+    fs.mkdirSync(path.dirname(fullPath), { recursive: true });
+    fs.writeFileSync(fullPath, content);
   }
   return root;
 }
@@ -297,7 +299,8 @@ test('generateFiles, as the CLI runs it, refuses conflicting mutual configs for 
         },
       };
     `,
-    'course.ts': `
+    // In a subdirectory, so the error names the file by its path in configDir.
+    'catalog/course.ts': `
       import { z } from 'zod';
       const courseSide = { entities: ['course', 'student'], mutualDataSchema: z.object({ role: z.string() }) };
       export default {
@@ -313,7 +316,10 @@ test('generateFiles, as the CLI runs it, refuses conflicting mutual configs for 
   });
 
   try {
-    await assert.rejects(generateFiles(root), /Conflicting mutual configs/);
+    await assert.rejects(
+      generateFiles(root),
+      /Conflicting mutual configs for entity pair \[student, course\]: found in student\.ts \(field: courseIds\) and catalog\/course\.ts \(field: studentIds\)\. Use the same createMutualConfig instance for both sides\./,
+    );
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -388,11 +394,13 @@ test('generateFiles, as the CLI runs it, builds a mutual shared by both sides an
       });
     `,
   });
-  // Outside configDir, which loads every .ts file as an entity config.
-  fs.mkdirSync(path.join(root, 'mutuals'));
-  fs.writeFileSync(
-    path.join(root, 'mutuals', 'enrollment.ts'),
-    `
+
+  try {
+    // Outside configDir, which loads every .ts file as an entity config.
+    fs.mkdirSync(path.join(root, 'mutuals'));
+    fs.writeFileSync(
+      path.join(root, 'mutuals', 'enrollment.ts'),
+      `
       import { createMutualConfig } from '@monorise/base';
       import { z } from 'zod';
       export default createMutualConfig({
@@ -400,9 +408,8 @@ test('generateFiles, as the CLI runs it, builds a mutual shared by both sides an
         mutualDataSchema: z.object({ role: z.string() }),
       });
     `,
-  );
+    );
 
-  try {
     await generateFiles(root);
     const output = fs.readFileSync(
       path.join(root, '.monorise', 'config.ts'),
