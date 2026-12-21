@@ -69,6 +69,7 @@ const makeHarness = () => {
     getEntity: vi.fn(),
     getEntityByUniqueField: vi.fn(),
     editEntity: vi.fn(),
+    listEntities: vi.fn(),
     listEntitiesByTag: vi.fn(),
   };
   const mutualService = { listEntitiesByEntity: vi.fn() };
@@ -91,6 +92,14 @@ const makeHarness = () => {
   const tagName = () =>
     store.getState().tag[tagKey]?.dataMap.get('t1')?.data.name;
   const listed = () => store.getState().mutual[listKey]?.dataMap.get('t1');
+  // The app clears its entities, as on sign-out.
+  const resetStore = () =>
+    store.setState((state) => ({
+      entity: {
+        ...state.entity,
+        [TEAM]: { dataMap: new Map(), isFirstFetched: false },
+      },
+    }));
 
   return {
     store,
@@ -101,6 +110,7 @@ const makeHarness = () => {
     cachedName,
     tagName,
     listed,
+    resetStore,
   };
 };
 
@@ -122,13 +132,28 @@ describe('getEntity', () => {
   it('forgets remembered copies once the app resets the store', async () => {
     const h = makeHarness();
     await h.save('Falcons', T2);
-    // The app clears its entities, as on sign-out.
-    h.store.setState((state) => ({
-      entity: {
-        ...state.entity,
-        [TEAM]: { dataMap: new Map(), isFirstFetched: false },
-      },
-    }));
+    h.resetStore();
+    h.entityService.getEntity.mockResolvedValue({ data: team('Kestrels', T1) });
+
+    const { data } = await h.actions.getEntity(TEAM, 't1', {
+      forceFetch: true,
+    });
+
+    expect(data?.data.name).toBe('Kestrels');
+    expect(h.cachedName()).toBe('Kestrels');
+  });
+
+  it('forgets them even once an entity list stores the entity again', async () => {
+    const h = makeHarness();
+    await h.save('Falcons', T2);
+    h.resetStore();
+    // The entity list doesn't look at remembered copies.
+    h.entityService.listEntities.mockResolvedValue({
+      data: { data: [team('Kestrels', T1)] },
+    });
+    renderHook(() => h.actions.useEntities(TEAM));
+    await act(async () => {});
+    expect(h.cachedName()).toBe('Kestrels');
     h.entityService.getEntity.mockResolvedValue({ data: team('Kestrels', T1) });
 
     const { data } = await h.actions.getEntity(TEAM, 't1', {
@@ -185,9 +210,10 @@ describe('tag lists', () => {
     name: string,
     at: string,
     customUrl?: string,
+    rows = 1,
   ) => {
     h.entityService.listEntitiesByTag.mockResolvedValue({
-      data: { entities: [team(name, at)] },
+      data: { entities: Array.from({ length: rows }, () => team(name, at)) },
     });
     const hook = renderHook(() =>
       h.actions.useTaggedEntities(TEAM, 'open', {
@@ -230,6 +256,18 @@ describe('tag lists', () => {
     const h = makeHarness();
     // Another client renamed it: this client sees it first in a listing.
     await list(h, 'Hawks', T3);
+    h.entityService.getEntity.mockResolvedValue({ data: team('Kestrels', T1) });
+
+    await h.actions.getEntity(TEAM, 't1', { forceFetch: true });
+
+    expect(h.cachedName()).toBe('Hawks');
+  });
+
+  it("count as the server's copy when the index has several rows for it", async () => {
+    const h = makeHarness();
+    // A processor can tag an entity more than once under one name, with a
+    // row for each sort value.
+    await list(h, 'Hawks', T3, undefined, 2);
     h.entityService.getEntity.mockResolvedValue({ data: team('Kestrels', T1) });
 
     await h.actions.getEntity(TEAM, 't1', { forceFetch: true });
@@ -286,12 +324,7 @@ describe('mutual lists', () => {
   it('ignore a copy remembered before the app reset the store', async () => {
     const h = makeHarness();
     await h.save('Falcons', T2);
-    h.store.setState((state) => ({
-      entity: {
-        ...state.entity,
-        [TEAM]: { dataMap: new Map(), isFirstFetched: false },
-      },
-    }));
+    h.resetStore();
 
     await list(h, link('Kestrels', T1));
 

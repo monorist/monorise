@@ -781,33 +781,32 @@ const initCoreActions = (
   // mutual records. A mutual record isn't recorded: its `updatedAt` is the
   // time the link was made when that's later than the entity's last change,
   // so it isn't always its data's version.
-  const serverCopies = new Map<string, CreatedEntity<Entity>>();
+  const serverCopies = new Map<Entity, Map<string, CreatedEntity<Entity>>>();
+  // Whether a copy was noted since the store last changed.
+  let copiesNoted = false;
   const versionOf = (copy?: { updatedAt?: string }) =>
     copy?.updatedAt ? new Date(copy.updatedAt).getTime() : Number.NaN;
-  const serverCopyKey = (entityType: Entity, entityId: string) =>
-    `${entityType}#${entityId}`;
-  // The remembered copy, while the store still holds the entity. An app that
-  // resets the store (on sign-out, say) or removes the entity from it gets no
-  // old copy back: it's forgotten instead. A read remembers its copy before it
-  // stores it, so `current`, the copy the read is handling, is never
-  // forgotten.
-  const rememberedCopy = (
-    entityType: Entity,
-    entityId: string,
-    current?: object,
-  ) => {
-    const key = serverCopyKey(entityType, entityId);
-    const known = serverCopies.get(key);
-    if (
-      known &&
-      known !== current &&
-      !monoriseStore.getState().entity[entityType]?.dataMap?.has(entityId)
-    ) {
-      serverCopies.delete(key);
-      return undefined;
+  // A remembered copy counts only while the store holds its entity. Once an
+  // app resets the store (on sign-out, say) or the entity leaves it, the copy
+  // is forgotten. That happens at once, so a later read that stores the entity
+  // again doesn't bring the copy back, even one that doesn't look at copies
+  // (an entity list, a local change). A read notes its copy just before it
+  // stores it, so copies are checked when the store next changes.
+  monoriseStore.subscribe((state, previous) => {
+    if (!copiesNoted && state.entity === previous.entity) return;
+    for (const [entityType, copies] of serverCopies) {
+      const held = state.entity?.[entityType]?.dataMap;
+      if (!copiesNoted && held === previous.entity?.[entityType]?.dataMap) {
+        continue;
+      }
+      for (const entityId of copies.keys()) {
+        if (!held?.has(entityId)) copies.delete(entityId);
+      }
     }
-    return known;
-  };
+    copiesNoted = false;
+  });
+  const rememberedCopy = (entityType: Entity, entityId: string) =>
+    serverCopies.get(entityType)?.get(entityId);
   const noteServerCopy = (entityType: Entity, copy?: CreatedEntity<Entity>) => {
     if (!copy?.entityId || !copy.data || typeof copy.data !== 'object') return;
     // Without a version it can't be compared, and would stop a later copy
@@ -816,12 +815,14 @@ const initCoreActions = (
     if (Number.isNaN(version)) return;
     const known = rememberedCopy(entityType, copy.entityId);
     if (!known || version > versionOf(known)) {
-      serverCopies.set(serverCopyKey(entityType, copy.entityId), copy);
+      const copies = serverCopies.get(entityType) ?? new Map();
+      serverCopies.set(entityType, copies.set(copy.entityId, copy));
+      copiesNoted = true;
     }
   };
   // A deleted entity's copy is no longer needed.
   const forgetServerCopy = (entityType: Entity, entityId: string) =>
-    serverCopies.delete(serverCopyKey(entityType, entityId));
+    serverCopies.get(entityType)?.delete(entityId);
   const isOlderThanServerCopy = (
     entityType: Entity,
     entityId: string,
@@ -835,7 +836,7 @@ const initCoreActions = (
     copy: C,
   ): C => {
     if (!copy?.entityId) return copy;
-    const known = rememberedCopy(entityType, copy.entityId, copy);
+    const known = rememberedCopy(entityType, copy.entityId);
     return known && versionOf(known) > versionOf(copy)
       ? (known as unknown as C)
       : copy;
