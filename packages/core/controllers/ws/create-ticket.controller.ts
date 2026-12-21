@@ -5,33 +5,31 @@ import { z } from 'zod';
 import type { DependencyContainer } from '../../services/DependencyContainer';
 import { TICKET_TTL_SECONDS } from '../../services/websocket.service';
 
-const ticketBodySchema = z
-  .object({
-    /** The entity types this feed follows; defaults to every reachable one. */
-    feedTypes: z.array(z.string()).optional(),
-    /**
-     * Who the connection belongs to, such as the signed-in user. Defaults to
-     * the feed entity's ID. Closing a subscriber's connections goes by it.
-     */
-    subscriberId: z.string().min(1).optional(),
-    /** Subscriptions the connection may make beyond its feed. */
-    grants: z
-      .object({
-        entityTypes: z.array(z.string()).optional(),
-        mutuals: z
-          .array(
-            z.object({
-              byEntityType: z.string(),
-              byEntityId: z.string().min(1),
-              entityType: z.string(),
-            }),
-          )
-          .optional(),
-        channels: z.array(z.string().min(1)).optional(),
-      })
-      .optional(),
-  })
-  .strict();
+const ticketBodySchema = z.object({
+  /** The entity types this feed follows; defaults to every reachable one. */
+  feedTypes: z.array(z.string()).optional(),
+  /**
+   * Who the connection belongs to, such as the signed-in user. Defaults to
+   * the feed entity's ID. Closing a subscriber's connections goes by it.
+   */
+  subscriberId: z.string().min(1).optional(),
+  /** Subscriptions the connection may make beyond its feed. */
+  grants: z
+    .object({
+      entityTypes: z.array(z.string()).optional(),
+      mutuals: z
+        .array(
+          z.object({
+            byEntityType: z.string(),
+            byEntityId: z.string().min(1),
+            entityType: z.string(),
+          }),
+        )
+        .optional(),
+      channels: z.array(z.string().min(1)).optional(),
+    })
+    .optional(),
+});
 
 export class CreateTicketController {
   constructor(private container: DependencyContainer) {}

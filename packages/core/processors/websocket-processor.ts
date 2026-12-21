@@ -13,6 +13,7 @@ import { ulid } from 'ulid';
 import {
   type ConnectionRecord,
   SUBSCRIBER_PREFIX,
+  type SubscriptionRecord,
   type WebSocketRepository,
 } from '../data/WebSocket';
 import type { DependencyContainer } from '../services/DependencyContainer';
@@ -157,32 +158,15 @@ export const connect =
       );
 
       // Lets the subscriber's connections be found, and closed, together.
-      const subscriberKey = `${SUBSCRIBER_PREFIX}${record.subscriberId}`;
-      await wsRepo.createSubscription(subscriberKey, connectionId, {
-        subscriptionType: 'subscriber',
-        subscriberId: record.subscriberId,
-        subscribedAt: new Date().toISOString(),
-      });
-
-      // Closing a subscriber's connections also retires the tickets issued to
-      // them before it. Checked after the row above is written: a close notes
-      // the time, then looks for that row, so one of the two always sees the
-      // other.
-      if (ticket) {
-        const closedAt = await wsRepo.getSubscriberClosedAt(
-          record.subscriberId as string,
-        );
-        if (
-          closedAt !== undefined &&
-          (issuedAt === undefined || issuedAt <= closedAt)
-        ) {
-          await Promise.all([
-            wsRepo.deleteSubscription(subscriberKey, connectionId),
-            wsRepo.deleteConnection(connectionId),
-          ]);
-          return { statusCode: 401, body: 'Invalid or expired ticket' };
-        }
-      }
+      await wsRepo.createSubscription(
+        `${SUBSCRIBER_PREFIX}${record.subscriberId}`,
+        connectionId,
+        {
+          subscriptionType: 'subscriber',
+          subscriberId: record.subscriberId,
+          subscribedAt: new Date().toISOString(),
+        },
+      );
 
       const { entityType, entityId } = record;
       if (entityType && entityId && feedTypes) {
@@ -203,6 +187,39 @@ export const connect =
             expiresAt,
           },
         );
+      }
+
+      // Closing a subscriber's connections also retires the tickets issued to
+      // them before it. Checked once every row of this connection is written:
+      // a close notes the time, then reads those rows, so either this check
+      // sees the close, or the close sees every row and removes them.
+      if (ticket) {
+        const closedAt = await wsRepo.getSubscriberClosedAt(
+          record.subscriberId as string,
+        );
+        if (
+          closedAt !== undefined &&
+          (issuedAt === undefined || issuedAt <= closedAt)
+        ) {
+          // By key: a close may have removed the connection record already,
+          // and these are the only rows a connect writes.
+          await Promise.all([
+            wsRepo.deleteConnection(connectionId),
+            wsRepo.deleteSubscription(
+              `${SUBSCRIBER_PREFIX}${record.subscriberId}`,
+              connectionId,
+            ),
+            ...(entityType && entityId
+              ? [
+                  wsRepo.deleteSubscription(
+                    `${SUB_FEED}${entityType}#${entityId}`,
+                    connectionId,
+                  ),
+                ]
+              : []),
+          ]);
+          return { statusCode: 401, body: 'Invalid or expired ticket' };
+        }
       }
 
       return { statusCode: 200, body: 'Connected' };
@@ -478,7 +495,9 @@ export const $default =
 
 const channelGranted = (granted: string[] | undefined, channel: string) =>
   (granted ?? []).some((name) =>
-    name.endsWith('*') ? channel.startsWith(name.slice(0, -1)) : name === channel,
+    name.endsWith('*')
+      ? channel.startsWith(name.slice(0, -1))
+      : name === channel,
   );
 
 /**
@@ -610,6 +629,8 @@ export const broadcast =
               wsRepo,
               subKey,
               message,
+              undefined,
+              subscribers,
             );
           }
         } else {
@@ -640,6 +661,8 @@ export const broadcast =
               wsRepo,
               subKey,
               message,
+              undefined,
+              subscribers,
             );
           }
         }
@@ -697,8 +720,11 @@ async function broadcastToSubscribers(
   subKey: string,
   message: ServerMessage,
   excludeConnectionId?: string,
+  // The broadcast has read them already; reading again costs a second query.
+  alreadyRead?: SubscriptionRecord[],
 ): Promise<void> {
-  const subscribers = await wsRepo.querySubscriptionsByKey(subKey);
+  const subscribers =
+    alreadyRead ?? (await wsRepo.querySubscriptionsByKey(subKey));
 
   if (!subscribers.length) return;
 

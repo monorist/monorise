@@ -121,16 +121,27 @@ export class WebSocketRepository extends Repository {
    * its `$disconnect` is still on the way.
    */
   async removeConnection(connectionId: string): Promise<void> {
-    const subscriptions =
-      await this.querySubscriptionsByConnectionId(connectionId);
+    const [connection, subscriptions] = await Promise.all([
+      this.getConnection(connectionId),
+      this.querySubscriptionsByConnectionId(connectionId),
+    ]);
+    const subKeys = new Set(
+      subscriptions.filter((item) => item.PK && item.SK).map((item) => item.PK),
+    );
+    // The R1 index can lag a row written moments ago, as by a connect still
+    // in progress, so the rows every connection has are deleted by key too.
+    if (connection?.subscriberId) {
+      subKeys.add(`${SUBSCRIBER_PREFIX}${connection.subscriberId}`);
+    }
+    if (connection?.entityType && connection.entityId) {
+      subKeys.add(`SUB#FEED#${connection.entityType}#${connection.entityId}`);
+    }
     await Promise.all([
-      ...subscriptions
-        .filter((item) => item.PK && item.SK)
-        .map((item) =>
-          this.deleteSubscription(item.PK, connectionId).catch((e) =>
-            console.warn('Failed to delete subscription:', e),
-          ),
+      ...[...subKeys].map((subKey) =>
+        this.deleteSubscription(subKey, connectionId).catch((e) =>
+          console.warn('Failed to delete subscription:', e),
         ),
+      ),
       this.deleteConnection(connectionId),
     ]);
   }
@@ -187,7 +198,6 @@ export class WebSocketRepository extends Repository {
       }),
     );
   }
-
 
   /**
    * Run a query to exhaustion.

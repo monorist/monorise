@@ -209,13 +209,14 @@ describe('WebSocket tickets, connections and feeds', () => {
       expect(status).toBe(400);
     });
 
-    it('refuses an unknown field and a blank subscriber', async () => {
-      expect(
-        (await issueTicket('workspace', 'w1', { subscriber: 'x' })).status,
-      ).toBe(400);
+    it('refuses a blank subscriber, and ignores fields it does not know, as before', async () => {
       expect(
         (await issueTicket('workspace', 'w1', { subscriberId: '' })).status,
       ).toBe(400);
+      expect(
+        (await issueTicket('workspace', 'w1', { entityType: 'workspace' }))
+          .status,
+      ).toBe(200);
     });
   });
 
@@ -371,6 +372,40 @@ describe('WebSocket tickets, connections and feeds', () => {
       logged.mockRestore();
     });
 
+    it('leaves nothing behind when a close lands while a connect is still writing', async () => {
+      const { data } = await issueTicket('workspace', 'w-race', {
+        subscriberId: 'staff-race',
+        feedTypes: ['channel'],
+      });
+      // The close runs between the connect's writes, and the R1 index hasn't
+      // caught up with any of them.
+      const byIndex = vi
+        .spyOn(wsRepo, 'querySubscriptionsByConnectionId')
+        .mockResolvedValue([]);
+      const noteFeedTypes = wsRepo.noteFeedTypes.bind(wsRepo);
+      const midway = vi
+        .spyOn(wsRepo, 'noteFeedTypes')
+        .mockImplementation(async (...args) => {
+          await container.websocketService.closeSubscriberConnections(
+            'staff-race',
+          );
+          return noteFeedTypes(...args);
+        });
+
+      const { connectionId, statusCode } = await connectWith({
+        ticket: data.ticket,
+      });
+      midway.mockRestore();
+      byIndex.mockRestore();
+
+      expect(statusCode).toBe(401);
+      expect(await wsRepo.getConnection(connectionId)).toBeUndefined();
+      expect(await wsRepo.querySubscriberConnections('staff-race')).toEqual([]);
+      expect(
+        await wsRepo.queryFeedSubscriptions('workspace', 'w-race'),
+      ).toEqual([]);
+    });
+
     it('answers 0 for a subscriber with no connections', async () => {
       const res = await app.request('/ws/subscriber/nobody/connections', {
         method: 'DELETE',
@@ -456,6 +491,28 @@ describe('WebSocket tickets, connections and feeds', () => {
         Records: [record('channel#c1', 'workspace#w1')],
       } as never);
       expect(readSubscriptions).toHaveBeenCalled();
+      readSubscriptions.mockRestore();
+    });
+
+    it('reads a subscription list once per change', async () => {
+      const { data } = await issueTicket('workspace', 'w-once', {
+        subscriberId: 'staff-once',
+        feedTypes: [],
+        grants: { entityTypes: ['channel'] },
+      });
+      const { connectionId } = await connectWith({ ticket: data.ticket });
+      expect(
+        await send(connectionId, 'subscribe', { entityType: 'channel' }),
+      ).toBe(200);
+      calls.length = 0;
+      const readSubscriptions = vi.spyOn(wsRepo, 'querySubscriptionsByKey');
+
+      await broadcast(container)({
+        Records: [record('channel#c-once', '#METADATA#')],
+      } as never);
+
+      expect(readSubscriptions).toHaveBeenCalledTimes(1);
+      expect(calls.map((c) => c.input.ConnectionId)).toContain(connectionId);
       readSubscriptions.mockRestore();
     });
   });
