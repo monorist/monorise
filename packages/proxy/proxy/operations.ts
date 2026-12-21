@@ -371,7 +371,8 @@ const transactionOperations = (
             entityId,
             payload,
             operationIndex,
-            condition,
+            // Core runs no condition on a create, so it carries none.
+            entry.operation === 'updateEntity' ? condition : {},
           ),
         );
         break;

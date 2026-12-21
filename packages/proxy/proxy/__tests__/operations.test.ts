@@ -382,6 +382,28 @@ describe('parseOperations: conditions', () => {
     ]);
   });
 
+  it("carries no condition on a transaction's create, which Core runs none on", () => {
+    for (const condition of ['inStock', { name: 'totalWithin', args: {} }]) {
+      const [create] = operations('POST', '/transaction', {
+        operations: [
+          {
+            operation: 'createEntity',
+            entityType: 'order',
+            payload: { status: 'new' },
+            condition,
+          },
+        ],
+      });
+      expect(create).toEqual({
+        kind: 'entity',
+        action: 'create',
+        entityType: 'order',
+        payload: { status: 'new' },
+        operationIndex: 0,
+      });
+    }
+  });
+
   // Core refuses each of these (isNamedCondition), or in a transaction reads
   // an empty name as none, so no rule sees them as a condition.
   const nameless = [
