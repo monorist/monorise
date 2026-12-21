@@ -204,9 +204,11 @@ const {
 } = useMutuals(Entity.TENANT, Entity.ORGANISATION, tenantId, opts?);
 ```
 
-`refetch()` and `forceFetch` read the list again from its first page and replace it, so a relationship removed elsewhere drops out. `listMore()` adds the next page. A refresh made while `listMore()` is loading waits for that page, then reads page one.
+`refetch()` and `forceFetch` read the list again from its first page and replace it, so a relationship removed elsewhere drops out. `listMore()` adds the next page. A refresh shows page one only, so pages loaded with `listMore()` before it are dropped. A refresh made while `listMore()` is loading waits for that page, then reads page one.
 
 A read straight after a change can lag it. So for 30 seconds, a relationship this client added keeps showing, and one it removed stays out, even when a refetch doesn't reflect the change yet. This covers `createMutual`, `deleteMutual`, a transaction's mutual operations, `createEntity` with a relationship field, `deleteEntity`, and the local mutual actions. Once the server's list shows the change, a later refetch follows the server again.
+
+A relationship added only in the browser (`createLocalMutual`, `upsertLocalMutual`) and never on the server is kept for those 30 seconds too. After that, a refresh shows what the server has, so it drops out.
 
 Each `mutual` object contains:
 
