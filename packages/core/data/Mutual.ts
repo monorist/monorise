@@ -851,8 +851,9 @@ export class MutualRepository extends Repository {
   /**
    * Takes the lock on a by-entity's relationships of one type, for the
    * mutual-field event published at `version`, and returns an owner token to
-   * pass to `deleteMutualLock`. The lock item stays after release, keeping
-   * the last version taken, so older events are skipped.
+   * pass to `deleteMutualLock` or `expireMutualLock`. The lock item stays
+   * after release, keeping the last version taken, so older events are
+   * skipped.
    *
    * - Free (never taken, or released) and older than `version`: taken.
    * - Expired, held or released: taken for `version` or a newer one. A holder
@@ -931,6 +932,12 @@ export class MutualRepository extends Repository {
           Key: itemKey,
           ConsistentRead: true,
         });
+
+        // This try's put landed, but its response was lost and the SDK's
+        // retry of it failed: the lock is this call's.
+        if (lock.Item?.owner?.S === owner) {
+          return owner;
+        }
 
         const existingVersion = lock.Item?.version?.S ?? '';
         const released = !lock.Item?.status;

@@ -1,3 +1,8 @@
+import type {
+  DynamoDB,
+  GetItemCommandInput,
+  PutItemCommandInput,
+} from '@aws-sdk/client-dynamodb';
 import type { Entity as EntityType } from '@monorise/base';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { StandardErrorCode } from '../../errors/standard-error';
@@ -227,6 +232,32 @@ describe('MutualRepository lock', () => {
     expect(Number((await readLock('expired-2'))?.expiresAt?.N)).toBeLessThan(
       nowInSeconds(),
     );
+  });
+
+  it('keeps a lock its put took when the response was lost', async () => {
+    // The put lands, its response is lost, and the SDK retries it: the retry
+    // fails its condition against the lock the first try took.
+    const lostResponseClient = {
+      putItem: async (input: PutItemCommandInput) => {
+        await dynamodbClient.putItem(input);
+        return dynamodbClient.putItem(input);
+      },
+      getItem: (input: GetItemCommandInput) => dynamodbClient.getItem(input),
+    } as unknown as DynamoDB;
+    const lostResponseRepo = new MutualRepository(
+      TABLE_NAME,
+      lostResponseClient,
+      {} as DbUtils,
+    );
+
+    const owner = await lostResponseRepo.createMutualLock({
+      byEntityType: user,
+      byEntityId: 'lost-1',
+      entityType: team,
+      version: V1,
+    });
+
+    expect((await readLock('lost-1'))?.owner?.S).toBe(owner);
   });
 
   it('releases only for its owner', async () => {
