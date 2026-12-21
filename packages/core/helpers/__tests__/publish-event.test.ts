@@ -24,16 +24,20 @@ const send$ = () =>
 
 describe('publishEvent', () => {
   let logged: ReturnType<typeof vi.spyOn>;
+  // The EventsNotSent metric line, written to stdout.
+  let metric: ReturnType<typeof vi.spyOn>;
 
   beforeEach(() => {
     vi.useFakeTimers();
     send.mockReset();
     logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    metric = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
   });
 
   afterEach(() => {
     vi.useRealTimers();
     logged.mockRestore();
+    metric.mockRestore();
   });
 
   it('sends an event once when EventBridge accepts it', async () => {
@@ -53,10 +57,10 @@ describe('publishEvent', () => {
     expect(await result).toBeUndefined();
     expect(send).toHaveBeenCalledTimes(2);
     expect(logged).not.toHaveBeenCalled();
+    expect(metric).not.toHaveBeenCalled();
   });
 
   it('throws EVENT_NOT_SENT and logs the event when retries run out', async () => {
-    const metric = vi.spyOn(console, 'log').mockImplementation(() => {});
     send.mockResolvedValue(refused);
     const result = send$();
     await vi.runAllTimersAsync();
@@ -80,10 +84,14 @@ describe('publishEvent', () => {
       reason: 'InternalFailure: try again',
     });
     // One EventsNotSent metric (CloudWatch Embedded Metric Format), for the
-    // alarm the SST component sets up.
-    const emf = metric.mock.calls
-      .map(([line]) => (typeof line === 'string' ? JSON.parse(line) : line))
-      .find((line) => line?._aws);
+    // alarm the SST component sets up: one JSON line, straight to stdout.
+    const emfLines = metric.mock.calls
+      .map(([line]) => String(line))
+      .filter((line) => line.includes('"_aws"'));
+    expect(emfLines).toHaveLength(1);
+    expect(emfLines[0].endsWith('}\n')).toBe(true);
+    const emf = JSON.parse(emfLines[0]);
+    expect(emf._aws.Timestamp).toEqual(expect.any(Number));
     expect(emf).toMatchObject({
       _aws: {
         CloudWatchMetrics: [
@@ -97,8 +105,7 @@ describe('publishEvent', () => {
       EventsNotSent: 1,
       detailType: 'entity-updated',
     });
-    expect(emf).toHaveProperty('EventBus');
-    metric.mockRestore();
+    expect(emf.EventBus).toEqual(expect.any(String));
   });
 
   it('throws EVENT_NOT_SENT at once when the SDK gives up on the request', async () => {
@@ -117,6 +124,7 @@ describe('publishEvent', () => {
       lastError: denied,
     });
     expect(logged).toHaveBeenCalledTimes(1);
+    expect(metric).toHaveBeenCalledTimes(1);
   });
 });
 

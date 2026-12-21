@@ -82,9 +82,11 @@ export async function publishEvent<T extends Record<string, any>>({
   }
 
   // A CloudWatch metric (Embedded Metric Format: Lambda turns this log line
-  // into the metric), so a lost event can raise an alarm.
-  console.log(
-    JSON.stringify({
+  // into the metric), so a lost event can raise an alarm. Written to stdout
+  // as it is: under Lambda's JSON log format, console.log wraps a line in a
+  // `message` field, where CloudWatch doesn't read it as a metric.
+  process.stdout.write(
+    `${JSON.stringify({
       _aws: {
         Timestamp: Date.now(),
         CloudWatchMetrics: [
@@ -98,7 +100,7 @@ export async function publishEvent<T extends Record<string, any>>({
       EventBus: CORE_EVENT_BUS,
       EventsNotSent: 1,
       detailType: event.DetailType,
-    }),
+    })}\n`,
   );
   console.error('[monorise] EVENT_NOT_SENT', {
     source: event.Source,
