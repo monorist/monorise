@@ -83,4 +83,30 @@ describe('useEntity with latest', () => {
     expect(h.entityService.getEntity).toHaveBeenCalledTimes(1);
     expect(view.result.current.entity?.data.status).toBe('paid');
   });
+
+  it('reads the latest write, and refetch reads it again', async () => {
+    const h = makeHarness();
+    const view = renderHook(() =>
+      h.actions.useEntity(ORDER, 'o1', { latest: true }),
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(h.entityService.getEntity).toHaveBeenCalledTimes(1);
+    expect(h.entityService.getEntity).toHaveBeenLastCalledWith(
+      'o1',
+      expect.objectContaining({ latest: true }),
+    );
+
+    // The entity is cached now, but refetch still reads from the server.
+    await act(async () => {
+      await view.result.current.refetch();
+    });
+
+    expect(h.entityService.getEntity).toHaveBeenCalledTimes(2);
+    expect(h.entityService.getEntity).toHaveBeenLastCalledWith(
+      'o1',
+      expect.objectContaining({ latest: true }),
+    );
+  });
 });
