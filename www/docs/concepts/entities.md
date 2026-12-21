@@ -151,6 +151,7 @@ await adjustEntity(Entity.EVENT, eventId, { seatsTaken: 1 }, {
 
 - Args are data. A client still can't send operators: only your `where` turns args into an expression. Give each arg a specific type (`z.number()`, `z.string().regex(...)`), not `z.any()`, or a client could pass an operator object where you expect a value.
 - Missing args are checked as `{}`, so a condition whose args are all optional also accepts its bare name.
+- Handle a missing optional arg in `where`, as `takeSeat` does with `version`. A field whose clause is `undefined` or `null` isn't checked at all, so `{ status: args.status }` with `status` left out checks nothing.
 - Args that don't match the schema, and args sent to a condition that declares none, are rejected with `400 INVALID_CONDITION`.
 - A plain name still works for every condition that needs no args.
 
