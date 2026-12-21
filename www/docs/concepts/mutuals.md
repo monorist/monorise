@@ -92,6 +92,8 @@ const config = createEntityConfig({
 });
 ```
 
+`monorise dev` and `monorise build` check this wiring. They fail when two different mutual configs are wired for the same pair of entities, or when a config's `entities` don't match the two entities it's wired between.
+
 ::: tip Backward compatibility
 `createMutualConfig` was introduced after mutuals existed, so it remains optional. Existing inline mutual configurations continue to work and accept unvalidated `mutualData`. For new relationships that carry data, use a shared config from the start.
 :::
