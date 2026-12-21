@@ -302,6 +302,8 @@ export const handler =
               let storedMutualData: Record<string, unknown> = {};
               if (config.mutualDataProcessor) {
                 const stored = storedMutuals.get(id);
+                const toDate = (iso?: string) =>
+                  iso ? new Date(iso) : undefined;
                 const processedMutualData = mutualDataProcessor(
                   mutualIds,
                   new Mutual(
@@ -313,6 +315,9 @@ export const handler =
                     stored?.data ?? {},
                     stored?.mutualData ?? {},
                     stored?.mutualId,
+                    toDate(stored?.createdAt),
+                    toDate(stored?.updatedAt),
+                    toDate(stored?.mutualUpdatedAt),
                   ),
                   customContext,
                 );

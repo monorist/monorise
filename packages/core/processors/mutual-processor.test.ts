@@ -407,6 +407,9 @@ describe('mutual-processor handler — links the update keeps', () => {
     mutualId: `m-${entityId}`,
     data: { title: entityId },
     mutualData,
+    createdAt: '2025-06-01T00:00:00.000Z',
+    updatedAt: '2025-07-01T00:00:00.000Z',
+    mutualUpdatedAt: '2025-08-01T00:00:00.000Z',
   });
   const listed = () =>
     vi.fn().mockResolvedValue({
@@ -454,6 +457,9 @@ describe('mutual-processor handler — links the update keeps', () => {
       mutualId: 'm-c',
       data: { title: 'c' },
       mutualData: { role: 'auditor', invitedBy: 'teacher-1' },
+      createdAt: '2025-06-01T00:00:00.000Z',
+      updatedAt: '2025-07-01T00:00:00.000Z',
+      mutualUpdatedAt: '2025-08-01T00:00:00.000Z',
     });
     // The new link starts from nothing, as before.
     expect(mutualRepository.createMutual).toHaveBeenCalledTimes(1);
