@@ -1,9 +1,17 @@
 import type { SQSEvent } from 'aws-lambda';
-import { describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { createEntityConfig, createMutualConfig } from '../../base';
 import type { Entity as EntityType } from '../../base';
+import type { DbUtils } from '../data/DbUtils';
+import { MutualRepository } from '../data/Mutual';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
+import {
+  createDynamoDbClient,
+  createTestTable,
+  deleteTestTable,
+  getTableName,
+} from '../helpers/test/test-utils';
 import type { DependencyContainer } from '../services/DependencyContainer';
 import { EVENT } from '../types/event';
 import { type EventDetailBody, handler } from './mutual-processor';
@@ -456,5 +464,63 @@ describe('mutual-processor handler — its lock', () => {
       expect.objectContaining({ owner: 'owner-3' }),
     );
     expect(mutualRepository.deleteMutualLock).not.toHaveBeenCalled();
+  });
+});
+
+// The processor against the real lock: a run that fails after taking it must
+// not leave its retry, at the same version, skipped as a duplicate.
+describe("mutual-processor handler — a failed run's retry, against the real lock", () => {
+  const TABLE_NAME = getTableName();
+  const lockClient = createDynamoDbClient();
+  // Locks read no DbUtils.
+  const lockRepo = new MutualRepository(TABLE_NAME, lockClient, {} as DbUtils);
+
+  beforeAll(async () => {
+    await createTestTable(TABLE_NAME, lockClient);
+  }, 60000);
+
+  afterAll(async () => {
+    await deleteTestTable(TABLE_NAME, lockClient);
+  }, 60000);
+
+  it('runs the retry of a run that failed after taking the lock, then skips a duplicate', async () => {
+    const getEntity = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('boom'))
+      .mockResolvedValue({ data: {} });
+    const { container, mutualRepository, publishEvent } = buildContainer(
+      mutualWithoutAsEntity,
+      { getEntity },
+    );
+    mutualRepository.createMutualLock.mockImplementation((args) =>
+      lockRepo.createMutualLock(args),
+    );
+    mutualRepository.expireMutualLock.mockImplementation((args) =>
+      lockRepo.expireMutualLock(args),
+    );
+    mutualRepository.deleteMutualLock.mockImplementation((args) =>
+      lockRepo.deleteMutualLock(args),
+    );
+    const run = handler(container);
+    const processedEvents = () =>
+      publishEvent.mock.calls.filter(
+        ([arg]) =>
+          arg.event?.DetailType ===
+          EVENT.CORE.ENTITY_MUTUAL_PROCESSED.DetailType,
+      );
+
+    // The first run fails after taking the lock, so SQS retries the event.
+    expect((await run(buildEvent())).batchItemFailures).toEqual([
+      { itemIdentifier: 'msg-1' },
+    ]);
+    expect(processedEvents()).toHaveLength(0);
+
+    // The retry, at the same version, takes the lock and runs.
+    expect((await run(buildEvent())).batchItemFailures).toEqual([]);
+    expect(processedEvents()).toHaveLength(1);
+
+    // A duplicate of the run that succeeded is skipped.
+    expect((await run(buildEvent())).batchItemFailures).toEqual([]);
+    expect(processedEvents()).toHaveLength(1);
   });
 });
