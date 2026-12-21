@@ -799,6 +799,8 @@ export class TransactionService {
 
   // The entity's delete, with the deletes of its UNIQUE# rows, so another
   // entity can take its unique values as soon as the transaction commits.
+  // Only the rows it owns: unlike a standalone delete, a transaction can't
+  // retry without a row whose guarded delete fails.
   private async buildDeleteItems(
     op: TransactionDeleteEntity,
   ): Promise<TransactWriteItem[]> {
@@ -810,10 +812,15 @@ export class TransactionService {
       );
     }
 
-    return this.entityRepository.deleteEntityTransactItems(
+    const uniqueValues = await this.entityRepository.ownedUniqueValues(
       op.entityType,
       op.entityId,
       await this.entityRepository.uniqueValuesOf(op.entityType, op.entityId),
+    );
+    return this.entityRepository.deleteEntityTransactItems(
+      op.entityType,
+      op.entityId,
+      uniqueValues,
     );
   }
 

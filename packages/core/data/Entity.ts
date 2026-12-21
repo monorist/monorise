@@ -1056,8 +1056,9 @@ export class EntityRepository extends Repository {
 
     let data: Record<string, unknown>;
     try {
-      data = (await this.getEntity(entityType, entityId, { consistentRead: true }))
-        .data as Record<string, unknown>;
+      data = (
+        await this.getEntity(entityType, entityId, { consistentRead: true })
+      ).data as Record<string, unknown>;
     } catch (err) {
       if (
         err instanceof StandardError &&
@@ -1071,6 +1072,38 @@ export class EntityRepository extends Repository {
       uniqueFields.flatMap((field) =>
         typeof data[field] === 'string' ? [[field, data[field] as string]] : [],
       ),
+    );
+  }
+
+  /**
+   * Of `uniqueValues`, those whose UNIQUE# row this entity owns, read
+   * strongly consistently. An entity can hold a value without owning its
+   * row: one it had before the field was made unique, after another entity
+   * claimed it.
+   */
+  async ownedUniqueValues<T extends EntityType>(
+    entityType: T,
+    entityId: string,
+    uniqueValues: Record<string, string>,
+  ): Promise<Record<string, string>> {
+    const owner = new Entity(entityType, entityId).pk;
+    const entries = Object.entries(uniqueValues);
+    const rows = await Promise.all(
+      entries.map(([field, value]) =>
+        this.dynamodbClient.getItem({
+          TableName: this.TABLE_NAME,
+          Key: {
+            PK: { S: `UNIQUE#${field}#${value}` },
+            SK: { S: entityType as unknown as string },
+          },
+          ConsistentRead: true,
+          ProjectionExpression: '#R1PK',
+          ExpressionAttributeNames: { '#R1PK': 'R1PK' },
+        }),
+      ),
+    );
+    return Object.fromEntries(
+      entries.filter((_, i) => rows[i].Item?.R1PK?.S === owner),
     );
   }
 

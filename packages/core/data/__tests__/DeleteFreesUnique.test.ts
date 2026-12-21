@@ -133,6 +133,46 @@ describe('deleting an entity frees its unique values', () => {
     });
   });
 
+  // An entity can hold a unique value without owning its row: one it had
+  // before the field was made unique, after another entity claimed it.
+  const holdWithoutOwning = async (username: string) => {
+    const holder = await createUser(username);
+    await dynamodbClient.deleteItem({
+      TableName: TABLE_NAME,
+      Key: {
+        PK: { S: `UNIQUE#username#${username}` },
+        SK: { S: MockEntityType.USER },
+      },
+    });
+    return { holder, owner: await createUser(username) };
+  };
+
+  it("lets a transaction's deleteEntity leave a unique row another entity owns", async () => {
+    const { holder, owner } = await holdWithoutOwning('ivy');
+
+    await container.transactionService.executeTransaction([
+      { operation: 'deleteEntity', entityType: USER, entityId: holder },
+    ]);
+
+    expect((await uniqueRow('ivy'))?.R1PK?.S).toBe(
+      `${MockEntityType.USER}#${owner}`,
+    );
+    await expect(repo.getEntity(USER, holder)).rejects.toMatchObject({
+      code: StandardErrorCode.ENTITY_IS_UNDEFINED,
+    });
+  });
+
+  it('lets one transaction delete two entities that hold the same unique value', async () => {
+    const { holder, owner } = await holdWithoutOwning('jo');
+
+    await container.transactionService.executeTransaction([
+      { operation: 'deleteEntity', entityType: USER, entityId: holder },
+      { operation: 'deleteEntity', entityType: USER, entityId: owner },
+    ]);
+
+    expect(await uniqueRow('jo')).toBeUndefined();
+  });
+
   it('still answers ENTITY_NOT_FOUND for an entity that is not there', async () => {
     await expect(repo.deleteEntity(USER, 'missing')).rejects.toMatchObject({
       code: StandardErrorCode.ENTITY_NOT_FOUND,
@@ -192,6 +232,27 @@ describe('deleting an entity frees its unique values', () => {
 
     await expect(repo.deleteEntity(USER, first)).rejects.toMatchObject({
       code: StandardErrorCode.TRANSACTION_CONFLICT,
+    });
+    transact.mockRestore();
+  });
+
+  it('answers ENTITY_NOT_FOUND when the entity goes between the read and the delete', async () => {
+    const first = await createUser('hal');
+    const transact = vi
+      .spyOn(dynamodbClient, 'transactWriteItems')
+      .mockRejectedValueOnce(
+        new TransactionCanceledException({
+          message: 'Transaction cancelled',
+          $metadata: {},
+          CancellationReasons: [
+            { Code: 'ConditionalCheckFailed' },
+            { Code: 'None' },
+          ],
+        }),
+      );
+
+    await expect(repo.deleteEntity(USER, first)).rejects.toMatchObject({
+      code: StandardErrorCode.ENTITY_NOT_FOUND,
     });
     transact.mockRestore();
   });
