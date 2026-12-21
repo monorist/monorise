@@ -350,4 +350,54 @@ describe('mutual list refresh over HTTP', () => {
     expect(hook.result.current.mutuals.map((m) => m.entityId)).toEqual(['t3']);
     expect(hook.result.current.lastKey).toBe('k1');
   });
+
+  // useMutualSocket reads its next page straight through the service, under
+  // the same request key, so this module can't see which page it asked for.
+  it("reads a new first page when a refresh overlaps another reader's later page", async () => {
+    let releasePage!: () => void;
+    const waiting = new Promise<void>((resolve) => {
+      releasePage = resolve;
+    });
+    let firstPage = ['t1'];
+    const { monoriseStore: store } = initMonoriseStore();
+    const appActions = initAppActions(store);
+    const axios = initAxiosInterceptor(store, appActions);
+    const adapter = vi.fn(
+      async (config: InternalAxiosRequestConfig): Promise<AxiosResponse> => {
+        const cursor = config.params.lastKey;
+        if (cursor) await waiting;
+        return {
+          config,
+          data: cursor
+            ? { entities: [link('t2')] }
+            : { entities: firstPage.map(link), lastKey: 'k1' },
+          headers: {},
+          status: 200,
+          statusText: 'OK',
+        };
+      },
+    );
+    axios.defaults.adapter = adapter;
+    injectAxiosInterceptor(appActions, axios);
+    initConfigActions(store).setConfig(entityConfig);
+    const coreService = initCoreService(store, axios);
+    const actions = initCoreActions(store, appActions, coreService);
+    const hook = renderHook(() => actions.useMutuals(USER, TEAM, 'u1'));
+    await act(async () => {});
+
+    await act(async () => {
+      const laterPage = coreService
+        .makeMutualService(USER, TEAM)
+        .listEntitiesByEntity('u1', { params: { lastKey: 'k1' } });
+      const refresh = hook.result.current.refetch?.();
+      firstPage = ['t3'];
+      releasePage();
+      await Promise.all([laterPage, refresh]);
+    });
+
+    expect(adapter).toHaveBeenCalledTimes(3);
+    expect(adapter.mock.calls[2][0].params.lastKey).toBeUndefined();
+    expect(hook.result.current.mutuals.map((m) => m.entityId)).toEqual(['t3']);
+    expect(hook.result.current.lastKey).toBe('k1');
+  });
 });

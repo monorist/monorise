@@ -1426,7 +1426,9 @@ const initCoreActions = (
 
     // Every page of a list shares one request key, so the HTTP layer hands a
     // read made while another is in flight that read's response. A refresh
-    // needs its own first page: it waits for a later page to land.
+    // needs its own first page: it waits for a later page to land, and for a
+    // read this module didn't send (useMutualSocket's), whose page it can't
+    // tell.
     const requestKey = getMutualRequestKey(
       'list',
       byEntityType,
@@ -1437,8 +1439,13 @@ const initCoreActions = (
     );
     const cursor = opts.params?.lastKey;
     let active = mutualListRequests.get(requestKey);
-    while (active?.cursor && !cursor) {
-      await active.promise;
+    while (!cursor && !(active && !active.cursor)) {
+      const pending =
+        active?.promise ??
+        monoriseStore.getState().app.ongoingRequests.get(requestKey);
+      if (!pending) break;
+      // Only another reader's request can reject.
+      await pending.catch(() => undefined);
       active = mutualListRequests.get(requestKey);
     }
     if (active) return active.promise;
