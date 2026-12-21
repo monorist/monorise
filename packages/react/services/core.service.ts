@@ -70,7 +70,9 @@ export type GetEntityOptions = CommonOptions & {
    * Read the latest write: a strongly consistent read, at twice the read
    * capacity. A plain read can lag a write by a moment, so use it when the
    * answer must include writes this client hasn't seen, such as after a lost
-   * response or a conflict. Combine with `forceFetch` to skip the cache.
+   * response or a conflict. `getEntity` then reads from the server, skipping
+   * the cache, unless `forceFetch: false` is passed. On `useEntity` it sets
+   * how the read is made; pass `forceFetch: true` to read again on mount.
    * With `customUrl`, it's sent to that endpoint as `?latest=true`.
    */
   latest?: boolean;
