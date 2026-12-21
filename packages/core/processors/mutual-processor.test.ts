@@ -161,6 +161,7 @@ function buildContainer(
   const mutualRepository = {
     createMutualLock: vi.fn().mockResolvedValue(undefined),
     deleteMutualLock: vi.fn().mockResolvedValue(undefined),
+    expireMutualLock: vi.fn().mockResolvedValue(undefined),
     listEntitiesByEntity:
       opts.listEntitiesByEntity ?? vi.fn().mockResolvedValue({ items: [] }),
     createMutualTransactItems: vi
@@ -420,9 +421,12 @@ describe('mutual-processor handler — its lock', () => {
     // Retried later, and the holder's lock is left alone.
     expect(result.batchItemFailures).toEqual([{ itemIdentifier: 'msg-1' }]);
     expect(mutualRepository.deleteMutualLock).not.toHaveBeenCalled();
+    expect(mutualRepository.expireMutualLock).not.toHaveBeenCalled();
   });
 
-  it('releases its own lock when processing fails', async () => {
+  // A released lock keeps the event's version, so the event's retry, at the
+  // same version, would be skipped as a duplicate. Expired, it can take it.
+  it('expires its own lock, not releases it, when processing fails', async () => {
     const { container, mutualRepository, entityRepository } = buildContainer(
       mutualWithoutAsEntity,
     );
@@ -432,8 +436,25 @@ describe('mutual-processor handler — its lock', () => {
     const result = await handler(container)(buildEvent());
 
     expect(result.batchItemFailures).toEqual([{ itemIdentifier: 'msg-1' }]);
-    expect(mutualRepository.deleteMutualLock).toHaveBeenCalledWith(
+    expect(mutualRepository.expireMutualLock).toHaveBeenCalledWith(
       expect.objectContaining({ owner: 'owner-2' }),
     );
+    expect(mutualRepository.deleteMutualLock).not.toHaveBeenCalled();
+  });
+
+  it('expires its own lock when the processed event is not sent', async () => {
+    const { container, mutualRepository, publishEvent } = buildContainer(
+      mutualWithoutAsEntity,
+    );
+    mutualRepository.createMutualLock.mockResolvedValue('owner-3');
+    publishEvent.mockRejectedValue(new Error('not sent'));
+
+    const result = await handler(container)(buildEvent());
+
+    expect(result.batchItemFailures).toEqual([{ itemIdentifier: 'msg-1' }]);
+    expect(mutualRepository.expireMutualLock).toHaveBeenCalledWith(
+      expect.objectContaining({ owner: 'owner-3' }),
+    );
+    expect(mutualRepository.deleteMutualLock).not.toHaveBeenCalled();
   });
 });

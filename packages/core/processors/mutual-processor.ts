@@ -350,15 +350,6 @@ export const handler =
             updateEntities,
           };
 
-          // release lock
-          await mutualRepository.deleteMutualLock({
-            byEntityType,
-            byEntityId,
-            entityType,
-            owner: lockOwner,
-          });
-          lockOwner = undefined;
-
           // Check for unprocessable errors in processing results
           if (
             [...addEntities, ...deleteEntities, ...updateEntities].some(
@@ -390,6 +381,16 @@ export const handler =
               publishedAt,
             },
           });
+
+          // Released only once the whole run has succeeded: the lock keeps
+          // this event's version, so a later copy of it is skipped.
+          await mutualRepository.deleteMutualLock({
+            byEntityType,
+            byEntityId,
+            entityType,
+            owner: lockOwner,
+          });
+          lockOwner = undefined;
         } catch (err) {
           console.error(
             '=====MUTUAL_PROCESSOR_ERROR=====',
@@ -397,10 +398,12 @@ export const handler =
             JSON.stringify({ errorContext }, null, 2),
           );
 
-          // Release the lock to avoid deadlocks: only if this run took it, or
-          // it would release another worker's.
+          // Give up the lock, only if this run took it, or it would affect
+          // another worker's. Expired rather than released, so this event's
+          // retry, at the same version, can take it instead of being skipped
+          // as a duplicate.
           if (lockOwner) {
-            await mutualRepository.deleteMutualLock({
+            await mutualRepository.expireMutualLock({
               byEntityType,
               byEntityId,
               entityType,

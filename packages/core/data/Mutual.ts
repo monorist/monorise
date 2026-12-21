@@ -864,8 +864,8 @@ export class MutualRepository extends Repository {
    * - Already taken for a newer version: MUTUAL_LOCK_CONFLICT, and the event
    *   is skipped as stale.
    * - Released for this version, and not yet expired: MUTUAL_LOCK_CONFLICT,
-   *   and the event is skipped as a duplicate. A run that failed after taking
-   *   the lock releases it too, so its retry is also skipped until then.
+   *   and the event is skipped as a duplicate. A run that fails after taking
+   *   the lock expires it instead (`expireMutualLock`), so its retry takes it.
    */
   async createMutualLock<B extends Entity, T extends Entity>({
     byEntityType,
@@ -959,6 +959,48 @@ export class MutualRepository extends Repository {
       StandardErrorCode.RETRYABLE_MUTUAL_LOCK_CONFLICT,
       'Retryable lock conflict',
     );
+  }
+
+  /**
+   * Gives up a lock after a run that failed: marks it expired instead of
+   * releasing it, so the failed event's retry, which carries the same version,
+   * can take it. A released lock at that version would skip the retry as a
+   * duplicate of an event that ran. Only while `owner` still holds it.
+   */
+  async expireMutualLock<B extends Entity, T extends Entity>({
+    byEntityType,
+    byEntityId,
+    entityType,
+    owner,
+  }: {
+    byEntityType: B;
+    byEntityId: string;
+    entityType: T;
+    owner: string;
+  }): Promise<void> {
+    try {
+      await this.dynamodbClient.updateItem({
+        TableName: this.TABLE_NAME,
+        Key: {
+          PK: {
+            S: `MUTUAL#${byEntityType}#${byEntityId}#${entityType}`,
+          },
+          SK: { S: '#LOCK#' },
+        },
+        UpdateExpression: 'SET #expiresAt = :expired',
+        ConditionExpression: '#owner = :owner',
+        ExpressionAttributeNames: {
+          '#expiresAt': 'expiresAt',
+          '#owner': 'owner',
+        },
+        ExpressionAttributeValues: {
+          ':expired': { N: `${Math.floor(Date.now() / 1000) - 1}` },
+          ':owner': { S: owner },
+        },
+      });
+    } catch (error) {
+      // if the lock is not found, or another worker holds it now, it's okay
+    }
   }
 
   /**

@@ -190,6 +190,45 @@ describe('MutualRepository lock', () => {
     });
   }, 30000);
 
+  it("lets a failed run's retry, at the same version, take the lock it expired", async () => {
+    const owner = await lock('expired-1', V2);
+    // The run fails after taking the lock.
+    await repo.expireMutualLock({
+      byEntityType: user,
+      byEntityId: 'expired-1',
+      entityType: team,
+      owner,
+    });
+
+    const retryOwner = await lock('expired-1', V2);
+
+    expect((await readLock('expired-1'))?.owner?.S).toBe(retryOwner);
+  });
+
+  it('expires only for its owner', async () => {
+    const owner = await lock('expired-2', V1);
+
+    await repo.expireMutualLock({
+      byEntityType: user,
+      byEntityId: 'expired-2',
+      entityType: team,
+      owner: 'someone-else',
+    });
+    expect(Number((await readLock('expired-2'))?.expiresAt?.N)).toBeGreaterThan(
+      nowInSeconds(),
+    );
+
+    await repo.expireMutualLock({
+      byEntityType: user,
+      byEntityId: 'expired-2',
+      entityType: team,
+      owner,
+    });
+    expect(Number((await readLock('expired-2'))?.expiresAt?.N)).toBeLessThan(
+      nowInSeconds(),
+    );
+  });
+
   it('releases only for its owner', async () => {
     const owner = await lock('u9', V1);
 
