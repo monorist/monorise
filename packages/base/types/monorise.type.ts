@@ -308,7 +308,7 @@ export interface MonoriseEntityConfig<
          *
          * `currentMutual` is the mutual being written: for one the update keeps, the stored mutual with its current `mutualData`; for a new one, `mutualData` is `{}`.
          *
-         * @returns the `mutualData` to store. Must be an object. For a new mutual it's stored as is; for one the update keeps, each returned key is written over the stored `mutualData`, and keys left out are kept.
+         * @returns the `mutualData` to store. Must be an object. For a new mutual it becomes the whole `mutualData`; for one the update keeps, each returned key is written over the stored `mutualData`, and keys left out are kept.
          */
         mutualDataProcessor?: (
           mutualIds: string[],
