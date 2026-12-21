@@ -10,9 +10,10 @@ import type {
   DynamoDBStreamHandler,
 } from 'aws-lambda';
 import { ulid } from 'ulid';
-import type {
-  SubscriptionRecord,
-  WebSocketRepository,
+import {
+  type ConnectionRecord,
+  SUBSCRIBER_PREFIX,
+  type WebSocketRepository,
 } from '../data/WebSocket';
 import type { DependencyContainer } from '../services/DependencyContainer';
 
@@ -29,6 +30,34 @@ const SUB_MUTUAL_TYPE = 'SUB#MUTUAL#'; // SUB#MUTUAL#{byEntityType}#{byEntityId}
 const SUB_EPHEMERAL = 'SUB#EPHEMERAL#'; // SUB#EPHEMERAL#{channel}
 const SUB_FEED = 'SUB#FEED#'; // SUB#FEED#{entityType}#{entityId}
 
+/**
+ * API Gateway closes a WebSocket connection after 2 hours, so a feed note
+ * renewed at connect covers every connection that could still be open.
+ */
+const FEED_NOTE_TTL_SECONDS = 2 * 60 * 60 + 5 * 60;
+
+/**
+ * `?token=` connects with an identity nobody checks, so it's refused unless
+ * the deployment opts in (`webSocket.allowUnverifiedTokens` on MonoriseCore).
+ */
+const allowsUnverifiedTokens = () =>
+  process.env.WEBSOCKET_ALLOW_UNVERIFIED_TOKENS === 'true';
+
+/**
+ * The entity types MonoriseCore broadcasts (`webSocket.entityTypes`), or
+ * undefined for every configured type. The event source is filtered to these
+ * already; this check keeps a broadcast to them when it isn't.
+ */
+const broadcastEntityTypes = (): Set<string> | undefined => {
+  const listed = process.env.WEBSOCKET_ENTITY_TYPES;
+  if (!listed) return undefined;
+  return new Set(
+    listed
+      .split(',')
+      .map((type) => type.trim())
+      .filter(Boolean),
+  );
+};
 
 interface ClientMessage {
   action: 'subscribe' | 'unsubscribe' | 'ephemeral' | 'ping';
@@ -63,9 +92,14 @@ const getWsEndpoint = () => process.env.WEBSOCKET_MANAGEMENT_ENDPOINT || '';
 
 /**
  * $connect handler
- * Supports two auth modes:
- * - ticket: ?ticket=abc123 (issued via /ws/ticket/:entityType/:entityId)
- * - token: ?token=userId (simplified direct auth)
+ *
+ * Connects with a valid, unexpired, one-time ticket (`?ticket=`, issued by
+ * `POST /ws/ticket/:entityType/:entityId`). The connection belongs to the
+ * ticket's subscriber, follows its feed, and may subscribe only to what the
+ * ticket grants.
+ *
+ * `?token=` (or an Authorization header) is taken as the subscriber's ID with
+ * no check, so it's refused unless `WEBSOCKET_ALLOW_UNVERIFIED_TOKENS` is on.
  */
 export const connect =
   (container: DependencyContainer) =>
@@ -83,44 +117,80 @@ export const connect =
       event.headers?.authorization ||
       event.headers?.Authorization;
 
-    if (!ticket && !token) {
-      return { statusCode: 401, body: 'Unauthorized' };
+    if (!ticket && !(token && allowsUnverifiedTokens())) {
+      return { statusCode: 401, body: 'Unauthorized: a ticket is required' };
     }
 
     const wsRepo = container.websocketRepository;
 
     try {
-      let entityType: string | undefined;
-      let entityId: string | undefined;
+      let record: Omit<ConnectionRecord, 'connectionId'>;
       let feedTypes: string[] | undefined;
+      let issuedAt: number | undefined;
 
       if (ticket) {
-        // Ticket-based auth (entity feed)
         const ticketData = await wsRepo.consumeTicket(ticket);
         if (!ticketData) {
           return { statusCode: 401, body: 'Invalid or expired ticket' };
         }
-        entityType = ticketData.entityType;
-        entityId = ticketData.entityId;
+        issuedAt = ticketData.issuedAt;
+        record = {
+          subscriberId: ticketData.subscriberId,
+          entityType: ticketData.entityType,
+          entityId: ticketData.entityId,
+          ...(ticketData.grants && { grants: ticketData.grants }),
+        };
         feedTypes = ticketData.feedTypes;
       } else {
-        // Token-based auth (simple/direct) — token is treated as entityId
-        entityId = token as string;
+        // Opted in: the token is taken as the subscriber's ID, unchecked.
+        record = {
+          subscriberId: token as string,
+          entityId: token as string,
+          unverified: true,
+        };
       }
 
-      // Store connection record
       await wsRepo.createConnection(
         connectionId,
-        {
-          ...(entityType && { entityType }),
-          ...(entityId && { entityId }),
-          connectedAt: new Date().toISOString(),
-        },
+        { ...record, connectedAt: new Date().toISOString() },
         expiresAt,
       );
 
-      // If ticket-based, auto-subscribe to feed
+      // Lets the subscriber's connections be found, and closed, together.
+      const subscriberKey = `${SUBSCRIBER_PREFIX}${record.subscriberId}`;
+      await wsRepo.createSubscription(subscriberKey, connectionId, {
+        subscriptionType: 'subscriber',
+        subscriberId: record.subscriberId,
+        subscribedAt: new Date().toISOString(),
+      });
+
+      // Closing a subscriber's connections also retires the tickets issued to
+      // them before it. Checked after the row above is written: a close notes
+      // the time, then looks for that row, so one of the two always sees the
+      // other.
+      if (ticket) {
+        const closedAt = await wsRepo.getSubscriberClosedAt(
+          record.subscriberId as string,
+        );
+        if (
+          closedAt !== undefined &&
+          (issuedAt === undefined || issuedAt <= closedAt)
+        ) {
+          await Promise.all([
+            wsRepo.deleteSubscription(subscriberKey, connectionId),
+            wsRepo.deleteConnection(connectionId),
+          ]);
+          return { statusCode: 401, body: 'Invalid or expired ticket' };
+        }
+      }
+
+      const { entityType, entityId } = record;
       if (entityType && entityId && feedTypes) {
+        await wsRepo.noteFeedTypes(
+          entityType,
+          feedTypes,
+          Math.floor(Date.now() / 1000) + FEED_NOTE_TTL_SECONDS,
+        );
         await wsRepo.createSubscription(
           `${SUB_FEED}${entityType}#${entityId}`,
           connectionId,
@@ -159,29 +229,9 @@ export const disconnect =
     const wsRepo = container.websocketRepository;
 
     try {
-      // Query R1 GSI to find all subscription records for this connection
-      const subscriptions =
-        await wsRepo.querySubscriptionsByConnectionId(connectionId);
-
-      const deletePromises: Promise<unknown>[] = [];
-
-      // Delete all subscription records found via R1 GSI
-      for (const item of subscriptions) {
-        if (item.PK && item.SK) {
-          deletePromises.push(
-            wsRepo
-              .deleteSubscription(item.PK, item.connectionId)
-              .catch((e) =>
-                console.warn('Failed to delete subscription on disconnect:', e),
-              ),
-          );
-        }
-      }
-
-      // Delete connection record
-      deletePromises.push(wsRepo.deleteConnection(connectionId));
-
-      await Promise.all(deletePromises);
+      // Every subscription record (found through the R1 GSI), then the
+      // connection record.
+      await wsRepo.removeConnection(connectionId);
 
       return { statusCode: 200, body: 'Disconnected' };
     } catch (error) {
@@ -216,6 +266,23 @@ export const $default =
       endpoint: wsEndpoint,
     });
 
+    const refuse = async (reason: string) => {
+      const refusal: ServerMessage = {
+        type: 'error',
+        id: message.id,
+        payload: { code: 'NOT_ALLOWED', message: reason },
+      };
+      await managementApi
+        .send(
+          new PostToConnectionCommand({
+            ConnectionId: connectionId,
+            Data: JSON.stringify(refusal),
+          }),
+        )
+        .catch(() => {});
+      return { statusCode: 403, body: reason };
+    };
+
     try {
       switch (message.action) {
         case 'subscribe': {
@@ -225,7 +292,12 @@ export const $default =
             byEntityId,
             mutualEntityType,
             channel,
-          } = message.payload;
+          } = message.payload ?? {};
+
+          const connection = await wsRepo.getConnection(connectionId);
+          if (!mayFollow(connection, message.payload ?? {})) {
+            return refuse('This connection may not subscribe to that');
+          }
 
           // Entity type subscription
           if (entityType && !byEntityType) {
@@ -292,7 +364,7 @@ export const $default =
             byEntityId,
             mutualEntityType,
             channel,
-          } = message.payload;
+          } = message.payload ?? {};
 
           if (entityType && !byEntityType) {
             await wsRepo.deleteSubscription(
@@ -345,14 +417,18 @@ export const $default =
         }
 
         case 'ephemeral': {
-          const { channel, data } = message.payload;
+          const { channel, data } = message.payload ?? {};
           if (!channel) {
             return { statusCode: 400, body: 'Missing channel' };
           }
 
-          // Get sender info from connection record
           const conn = await wsRepo.getConnection(connectionId);
-          const senderId = conn?.entityId;
+          if (!mayFollow(conn, { channel })) {
+            return refuse('This connection may not send to that channel');
+          }
+          // The subscriber, which a ticket that names none sets to its feed
+          // entity, as `senderId` was before.
+          const senderId = conn?.subscriberId ?? conn?.entityId;
 
           // Broadcast to all subscribers of this channel
           const subKey = `${SUB_EPHEMERAL}${channel}`;
@@ -400,6 +476,43 @@ export const $default =
     }
   };
 
+const channelGranted = (granted: string[] | undefined, channel: string) =>
+  (granted ?? []).some((name) =>
+    name.endsWith('*') ? channel.startsWith(name.slice(0, -1)) : name === channel,
+  );
+
+/**
+ * Whether a connection may subscribe to (or, for a channel, send to) what a
+ * message asks for. A ticket-scoped connection gets its feed, plus only what
+ * its ticket grants. An unverified token connection, which only an opt-in
+ * allows, may follow anything, as before tickets were required.
+ */
+export function mayFollow(
+  connection: ConnectionRecord | undefined,
+  request: ClientMessage['payload'],
+): boolean {
+  if (!connection) return false;
+  if (connection.unverified) return allowsUnverifiedTokens();
+
+  const { entityType, byEntityType, byEntityId, mutualEntityType, channel } =
+    request;
+  const grants = connection.grants ?? {};
+
+  if (entityType && !byEntityType) {
+    return (grants.entityTypes ?? []).includes(entityType);
+  }
+  if (byEntityType && byEntityId && mutualEntityType) {
+    return (grants.mutuals ?? []).some(
+      (mutual) =>
+        mutual.byEntityType === byEntityType &&
+        mutual.byEntityId === byEntityId &&
+        mutual.entityType === mutualEntityType,
+    );
+  }
+  if (channel) return channelGranted(grants.channels, channel);
+  return false;
+}
+
 /**
  * Broadcast handler - triggered by DynamoDB Streams
  */
@@ -411,6 +524,9 @@ export const broadcast =
     const managementApi = new ApiGatewayManagementApiClient({
       endpoint: wsEndpoint,
     });
+    const broadcastTypes = broadcastEntityTypes();
+    // Feed notes, read once per changed type for the batch.
+    const feedEntityTypes = new Map<string, Promise<string[]>>();
 
     for (const record of event.Records) {
       const isInsert = record.eventName === 'INSERT';
@@ -448,6 +564,16 @@ export const broadcast =
 
       if (!(entityType in container.config.EntityConfig)) continue;
       const isMutual = !sk.startsWith('#METADATA#') && sk.includes('#');
+
+      // Only the entity types this deployment broadcasts: both sides of a
+      // relationship, since its record carries the other entity's data.
+      if (
+        broadcastTypes &&
+        (!broadcastTypes.has(entityType) ||
+          (isMutual && !broadcastTypes.has(sk.split('#')[0])))
+      ) {
+        continue;
+      }
 
       try {
         if (isMutual) {
@@ -557,6 +683,7 @@ export const broadcast =
                     : unmarshall(image as Record<string, any>),
                 },
               },
+          feedEntityTypes,
         );
       } catch (error) {
         console.error('Error broadcasting:', error);
@@ -609,14 +736,20 @@ async function broadcastToSubscribers(
 }
 
 /**
- * Resolve feed subscribers affected by a change to entityType:entityId.
+ * Resolve feed subscribers affected by a change to byEntityType:byEntityId.
  *
- * For a mutual change in channel:A, we need to find all entities (e.g., users)
- * that have a mutual relationship with channel:A, then check if they have
- * a feed subscription that includes the changed entity type.
+ * A feed follows its entity (say a workspace) and the entity types its ticket
+ * lists (say channel and message). A change reaches it when it's a change to
+ * the feed entity itself, or to an entity the feed entity has a relationship
+ * with, and its type is one the feed follows.
  *
- * For an entity change to channel:A, we check if any feed subscriber
- * directly has channel:A as their feed entity.
+ * Feed notes say which feed entity types have live feeds that follow the
+ * changed type. With none, nothing is read. Otherwise only the changed
+ * entity's relationships with those types are read, so an entity with
+ * thousands of relationships of other types (a channel's messages) costs one
+ * small query, not a query per relationship.
+ *
+ * `feedEntityTypes` caches the notes across a batch.
  */
 export async function broadcastToFeedSubscribers(
   managementApi: ApiGatewayManagementApiClient,
@@ -625,32 +758,39 @@ export async function broadcastToFeedSubscribers(
   byEntityId: string,
   changedEntityType: string,
   message: ServerMessage,
+  feedEntityTypes: Map<string, Promise<string[]>> = new Map(),
 ): Promise<void> {
-  // Step 1: Find all entities connected to byEntityType:byEntityId via mutuals
-  const connections = await wsRepo.queryMutualConnections(
-    byEntityType,
-    byEntityId,
+  let noted = feedEntityTypes.get(changedEntityType);
+  if (!noted) {
+    noted = wsRepo.queryFeedEntityTypes(changedEntityType);
+    feedEntityTypes.set(changedEntityType, noted);
+  }
+  const feedTypes = await noted;
+  if (!feedTypes.length) return;
+
+  // Step 1: the feed entities this change could reach. The changed entity is
+  // always a candidate for its own feed, relationships or not.
+  const candidates = new Set<string>();
+  await Promise.all(
+    feedTypes.map(async (feedEntityType) => {
+      if (feedEntityType === byEntityType) {
+        candidates.add(`${byEntityType}:${byEntityId}`);
+      }
+      const ids = await wsRepo.queryMutualConnectionsOfType(
+        byEntityType,
+        byEntityId,
+        feedEntityType,
+      );
+      for (const id of ids) candidates.add(`${feedEntityType}:${id}`);
+    }),
   );
 
-  // The subject is always a candidate recipient, mutuals or not -- a client
-  // subscribed to an entity that happens to have no mutual connections still
-  // wants its own changes. Returning early on an empty `connections` would
-  // skip the `add` below and deliver silence to exactly that subscriber.
-  const connectedEntities = new Set(
-    connections.map((c) => `${c.entityType}:${c.entityId}`),
-  );
-  connectedEntities.add(`${byEntityType}:${byEntityId}`);
-
-  // Step 2: For each connected entity, check if they have a feed subscription.
-  // Resolved concurrently: this runs per stream record, and a mutual write
-  // produces both a forward and a reverse sub-record, so a subject with N
-  // mutuals was N+1 serial round trips twice over -- the read amplification
-  // reaches the broadcast function's timeout well before frame count matters.
+  // Step 2: each candidate's feed subscriptions, concurrently.
   const sentConnections = new Set<string>();
 
   const resolved = await Promise.all(
-    Array.from(connectedEntities).map(async (connEntity) => {
-      const [entityType, entityId] = connEntity.split(':');
+    Array.from(candidates).map(async (candidate) => {
+      const [entityType, entityId] = candidate.split(':');
       return {
         entityType,
         entityId,

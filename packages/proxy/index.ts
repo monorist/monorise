@@ -1,9 +1,36 @@
 import type { Entity } from '@monorise/base';
 
 interface GenerateTicketOptions {
+  /** The feed's entity: the connection receives changes around it. */
   entityType: Entity;
   entityId: string;
+  /** The entity types the feed follows; defaults to every reachable one. */
   feedTypes?: Entity[];
+  /**
+   * Who the connection belongs to, such as the signed-in user: take it from
+   * your session, not the request. Defaults to `entityId`.
+   * `closeWebSocketConnections` closes a subscriber's connections by it.
+   */
+  subscriberId?: string;
+  /**
+   * What the connection may subscribe to beyond its feed. A ticket-scoped
+   * connection may subscribe to nothing else.
+   */
+  grants?: {
+    /** Entity types it may follow with `useEntitySocket`. */
+    entityTypes?: Entity[];
+    /** Relationship lists it may follow with `useMutualSocket`. */
+    mutuals?: {
+      byEntityType: Entity;
+      byEntityId: string;
+      entityType: Entity;
+    }[];
+    /**
+     * Ephemeral channels it may join and send to. A name ending in `*` grants
+     * every channel that starts with what comes before it.
+     */
+    channels?: string[];
+  };
 }
 
 interface TicketResponse {
@@ -16,7 +43,7 @@ const getApiBaseUrl = (): string => {
   const url = process.env.API_BASE_URL;
   if (!url) {
     throw new Error(
-      'API_BASE_URL environment variable is required for generateWebSocketTicket',
+      'API_BASE_URL environment variable is required for generateWebSocketTicket and closeWebSocketConnections',
     );
   }
   return url;
@@ -29,6 +56,8 @@ const getApiKey = (): string => {
 /**
  * Generate a WebSocket ticket for entity feed subscriptions.
  * Call this from your proxy route (e.g., Next.js API route) after validating auth.
+ * A WebSocket connects only with a ticket, which is used once and expires
+ * after 30 minutes.
  *
  * @example
  * ```ts
@@ -38,6 +67,7 @@ const getApiKey = (): string => {
  * export async function POST(req) {
  *   const session = await getSession(req);
  *   const ticket = await generateWebSocketTicket({
+ *     subscriberId: session.userId,
  *     entityType: Entity.USER,
  *     entityId: session.userId,
  *     feedTypes: [Entity.CHANNEL, Entity.MESSAGE],
@@ -52,7 +82,7 @@ export const generateWebSocketTicket = async (
   const apiBaseUrl = getApiBaseUrl();
   const apiKey = getApiKey();
 
-  const { entityType, entityId, feedTypes } = options;
+  const { entityType, entityId, feedTypes, subscriberId, grants } = options;
 
   const response = await fetch(
     // `/core` is monorise's own Hono basePath (packages/core/handles/app.ts),
@@ -67,6 +97,8 @@ export const generateWebSocketTicket = async (
       },
       body: JSON.stringify({
         ...(feedTypes && { feedTypes }),
+        ...(subscriberId && { subscriberId }),
+        ...(grants && { grants }),
       }),
     },
   );
@@ -78,6 +110,37 @@ export const generateWebSocketTicket = async (
   }
 
   return response.json() as Promise<TicketResponse>;
+};
+
+/**
+ * Close every WebSocket connection of a subscriber (the `subscriberId` their
+ * tickets named) and retire the tickets issued to them so far. Call it from
+ * your server when a user is deactivated or signs out everywhere, and stop
+ * issuing them tickets.
+ *
+ * @returns how many connections were closed
+ */
+export const closeWebSocketConnections = async (options: {
+  subscriberId: string;
+}): Promise<{ closed: number }> => {
+  const apiBaseUrl = getApiBaseUrl();
+  const apiKey = getApiKey();
+
+  const response = await fetch(
+    `${apiBaseUrl}/core/ws/subscriber/${encodeURIComponent(options.subscriberId)}/connections`,
+    {
+      method: 'DELETE',
+      headers: { ...(apiKey && { 'x-api-key': apiKey }) },
+    },
+  );
+
+  if (!response.ok) {
+    throw new Error(
+      `Failed to close WebSocket connections: ${response.status} ${response.statusText}`,
+    );
+  }
+
+  return response.json() as Promise<{ closed: number }>;
 };
 
 export {

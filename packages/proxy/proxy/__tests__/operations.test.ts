@@ -610,7 +610,9 @@ describe('parseOperations: every Core route', () => {
         : undefined,
     );
 
-    if (path.startsWith('/ws/ticket/')) {
+    // Tickets and closing a subscriber's connections take a `full` key, so an
+    // app calls them from its own server route, never through the proxy.
+    if (path.startsWith('/ws/')) {
       expect(result).toMatchObject({ ok: false, status: 404 });
     } else {
       expect(result.ok).toBe(true);

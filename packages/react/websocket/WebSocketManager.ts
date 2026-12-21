@@ -59,10 +59,21 @@ interface EphemeralSubscription {
   channel: string;
 }
 
+/**
+ * How the shared socket authenticates. A string is sent as `?token=`, which
+ * Core refuses unless the deployment allows unverified tokens. `getTicket`
+ * fetches a fresh one-time ticket (from your own server route) for every
+ * connect and reconnect.
+ */
+export type WebSocketAuth = string | { getTicket: () => Promise<string> };
+
 export class WebSocketManager {
   private ws: WebSocket | null = null;
   private url: string;
   private token: string;
+  private getTicket?: () => Promise<string>;
+  /** Counts connects, so a ticket that arrives late is dropped. */
+  private connectAttempt = 0;
   private state: ConnectionState = 'disconnected';
   private reconnectAttempts = 0;
   private maxReconnectAttempts = 10;
@@ -86,9 +97,14 @@ export class WebSocketManager {
    *  which schedules a reconnect and brings the socket straight back up. */
   private isIntentionalClose = false;
 
-  constructor(url: string, token: string) {
+  constructor(url: string, auth: WebSocketAuth = '') {
     this.url = url;
-    this.token = token;
+    if (typeof auth === 'string') {
+      this.token = auth;
+    } else {
+      this.token = '';
+      this.getTicket = auth.getTicket;
+    }
   }
 
   connect(): void {
@@ -96,11 +112,37 @@ export class WebSocketManager {
 
     this.isIntentionalClose = false;
     this.setState('connecting');
+    const attempt = ++this.connectAttempt;
 
+    if (this.getTicket) {
+      void this.getTicket().then(
+        (ticket) => {
+          if (this.isIntentionalClose || attempt !== this.connectAttempt) {
+            return;
+          }
+          this.open(this.withParam('ticket', ticket));
+        },
+        (error: unknown) => {
+          if (this.isIntentionalClose || attempt !== this.connectAttempt) {
+            return;
+          }
+          console.error('WebSocket ticket error:', error);
+          this.retryOrGiveUp();
+        },
+      );
+      return;
+    }
+
+    this.open(this.token ? this.withParam('token', this.token) : this.url);
+  }
+
+  private withParam(name: string, value: string): string {
+    const separator = this.url.includes('?') ? '&' : '?';
+    return `${this.url}${separator}${name}=${encodeURIComponent(value)}`;
+  }
+
+  private open(connectUrl: string): void {
     try {
-      const connectUrl = this.token
-        ? `${this.url}?token=${encodeURIComponent(this.token)}`
-        : this.url;
       this.ws = new WebSocket(connectUrl);
 
       this.ws.onopen = this.handleOpen.bind(this);
@@ -304,7 +346,10 @@ export class WebSocketManager {
   private handleClose(event: CloseEvent): void {
     this.stopHeartbeat();
     this.ws = null;
+    this.retryOrGiveUp();
+  }
 
+  private retryOrGiveUp(): void {
     if (this.disableAutoReconnect || this.isIntentionalClose) {
       this.setState('disconnected');
       return;

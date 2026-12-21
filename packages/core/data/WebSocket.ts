@@ -2,6 +2,7 @@ import type { DynamoDB } from '@aws-sdk/client-dynamodb';
 import {
   DeleteCommand,
   DynamoDBDocumentClient,
+  GetCommand,
   PutCommand,
   QueryCommand,
 } from '@aws-sdk/lib-dynamodb';
@@ -11,10 +12,32 @@ import { Repository } from './abstract/Repository.base';
  *  reaps rows a failed `$disconnect` left behind. */
 const SUBSCRIPTION_TTL_SECONDS = 24 * 60 * 60;
 
+/**
+ * What a ticket lets its connection subscribe to, beyond its feed. A
+ * ticket-scoped connection may subscribe to nothing else.
+ */
+export interface TicketGrants {
+  /** Entity types it may follow with an entity subscription. */
+  entityTypes?: string[];
+  /** Relationship lists it may follow with a mutual subscription. */
+  mutuals?: { byEntityType: string; byEntityId: string; entityType: string }[];
+  /**
+   * Ephemeral channels it may join and send to. A name ending in `*` grants
+   * every channel that starts with what comes before it.
+   */
+  channels?: string[];
+}
+
 export interface ConnectionRecord {
   connectionId: string;
+  /** Who the connection belongs to, as the ticket named them. */
+  subscriberId?: string;
+  /** The feed entity, for a ticket-scoped connection. */
   entityType?: string;
   entityId?: string;
+  grants?: TicketGrants;
+  /** Connected with an unverified `?token=`, which only an opt-in allows. */
+  unverified?: boolean;
   connectedAt?: string;
   expiresAt?: number;
 }
@@ -29,10 +52,19 @@ export interface SubscriptionRecord {
 }
 
 export interface TicketData {
+  /** Who the connection will belong to. */
+  subscriberId: string;
   entityType: string;
   entityId: string;
   feedTypes: string[];
+  grants?: TicketGrants;
+  /** When the ticket was issued, in epoch milliseconds. */
+  issuedAt?: number;
 }
+
+export const SUBSCRIBER_PREFIX = 'SUB#SUBSCRIBER#'; // SUB#SUBSCRIBER#{subscriberId}
+const FEED_TYPE_PREFIX = 'SUB#FEEDTYPE#'; // SUB#FEEDTYPE#{changedEntityType}
+const CLOSED_SK = '#CLOSED#';
 
 export class WebSocketRepository extends Repository {
   private docClient: DynamoDBDocumentClient;
@@ -74,9 +106,33 @@ export class WebSocketRepository extends Repository {
         ExpressionAttributeValues: {
           ':pk': `CONN#${connectionId}`,
         },
+        // A client subscribes right after it connects, and what it may
+        // subscribe to is on this record.
+        ConsistentRead: true,
       }),
     );
     return result.Items?.[0] as ConnectionRecord | undefined;
+  }
+
+  /**
+   * Remove a connection's records: its subscriptions (found through R1) and
+   * the connection itself. `$disconnect` runs this, and so does closing a
+   * subscriber's connections, so a closed connection gets no broadcast while
+   * its `$disconnect` is still on the way.
+   */
+  async removeConnection(connectionId: string): Promise<void> {
+    const subscriptions =
+      await this.querySubscriptionsByConnectionId(connectionId);
+    await Promise.all([
+      ...subscriptions
+        .filter((item) => item.PK && item.SK)
+        .map((item) =>
+          this.deleteSubscription(item.PK, connectionId).catch((e) =>
+            console.warn('Failed to delete subscription:', e),
+          ),
+        ),
+      this.deleteConnection(connectionId),
+    ]);
   }
 
   async deleteConnection(connectionId: string): Promise<void> {
@@ -189,23 +245,34 @@ export class WebSocketRepository extends Repository {
     return items as SubscriptionRecord[];
   }
 
+  /**
+   * Store a one-time ticket. `subscriberId` is who the connection will belong
+   * to, and defaults to `entityId`, which suits a feed that follows the
+   * subscriber themselves. `grants` are the subscriptions it allows beyond its
+   * feed.
+   */
   async createTicket(
     ticket: string,
     entityType: string,
     entityId: string,
     feedTypes: string[],
     expiresAt: number,
+    extra: { subscriberId?: string; grants?: TicketGrants } = {},
   ): Promise<void> {
+    const now = Date.now();
     await this.docClient.send(
       new PutCommand({
         TableName: this.tableName,
         Item: {
           PK: `TICKET#${ticket}`,
           SK: '#METADATA#',
+          subscriberId: extra.subscriberId ?? entityId,
           entityType,
           entityId,
           feedTypes,
-          createdAt: new Date().toISOString(),
+          ...(extra.grants && { grants: extra.grants }),
+          createdAt: new Date(now).toISOString(),
+          issuedAt: now,
           expiresAt,
         },
       }),
@@ -235,9 +302,14 @@ export class WebSocketRepository extends Repository {
       }
 
       return {
+        // A ticket issued before tickets named a subscriber belongs to its
+        // feed entity, as `createTicket` defaults it.
+        subscriberId: (item.subscriberId ?? item.entityId) as string,
         entityType: item.entityType as string,
         entityId: item.entityId as string,
         feedTypes: (item.feedTypes as string[]) || [],
+        ...(item.grants && { grants: item.grants as TicketGrants }),
+        ...(typeof item.issuedAt === 'number' && { issuedAt: item.issuedAt }),
       };
     } catch (error: unknown) {
       if (
@@ -275,6 +347,128 @@ export class WebSocketRepository extends Repository {
       }
     }
     return connections;
+  }
+
+  /**
+   * The IDs of the entities of `entityType` that `byEntityType:byEntityId` has
+   * a relationship with. Reads only that type's rows of the partition, so an
+   * entity with many relationships of other types costs nothing extra.
+   */
+  async queryMutualConnectionsOfType(
+    byEntityType: string,
+    byEntityId: string,
+    entityType: string,
+  ): Promise<string[]> {
+    const items = await this.queryAllPages({
+      TableName: this.tableName,
+      KeyConditionExpression: 'PK = :pk AND begins_with(SK, :type)',
+      ExpressionAttributeValues: {
+        ':pk': `${byEntityType}#${byEntityId}`,
+        ':type': `${entityType}#`,
+      },
+      ProjectionExpression: 'SK',
+      ConsistentRead: true,
+    });
+    return items
+      .map((item) => (item.SK as string).split('#')[1])
+      .filter((id): id is string => !!id);
+  }
+
+  /**
+   * Note that a feed of `feedEntityType` follows each of `feedTypes`, until
+   * `expiresAt`. A broadcast reads these to find which feeds a change could
+   * reach, and skips the feed fan-out when none could. A note is never
+   * removed early, so it can only make a broadcast look further than it needs
+   * to, never miss a feed. Each connect renews it.
+   */
+  async noteFeedTypes(
+    feedEntityType: string,
+    feedTypes: string[],
+    expiresAt: number,
+  ): Promise<void> {
+    await Promise.all(
+      feedTypes.map((changedEntityType) =>
+        this.docClient.send(
+          new PutCommand({
+            TableName: this.tableName,
+            Item: {
+              PK: `${FEED_TYPE_PREFIX}${changedEntityType}`,
+              SK: feedEntityType,
+              expiresAt,
+            },
+          }),
+        ),
+      ),
+    );
+  }
+
+  /** The feed entity types whose live feeds may follow `changedEntityType`. */
+  async queryFeedEntityTypes(changedEntityType: string): Promise<string[]> {
+    const now = Math.floor(Date.now() / 1000);
+    const items = await this.queryAllPages({
+      TableName: this.tableName,
+      KeyConditionExpression: 'PK = :pk',
+      ExpressionAttributeValues: {
+        ':pk': `${FEED_TYPE_PREFIX}${changedEntityType}`,
+      },
+      ConsistentRead: true,
+    });
+    // TTL removes expired notes late, so they're skipped here.
+    return items
+      .filter((item) => (item.expiresAt as number) > now)
+      .map((item) => item.SK as string);
+  }
+
+  /** The IDs of the open connections that belong to `subscriberId`. */
+  async querySubscriberConnections(subscriberId: string): Promise<string[]> {
+    const items = await this.queryAllPages({
+      TableName: this.tableName,
+      KeyConditionExpression: 'PK = :pk AND begins_with(SK, :conn)',
+      ExpressionAttributeValues: {
+        ':pk': `${SUBSCRIBER_PREFIX}${subscriberId}`,
+        ':conn': 'CONN#',
+      },
+      ConsistentRead: true,
+    });
+    return items.map((item) => item.connectionId as string);
+  }
+
+  /**
+   * Note that `subscriberId`'s connections were closed at `closedAt` (epoch
+   * milliseconds), so a ticket issued for them before then no longer
+   * connects. Kept as long as such a ticket can live.
+   */
+  async noteSubscriberClosed(
+    subscriberId: string,
+    closedAt: number,
+    expiresAt: number,
+  ): Promise<void> {
+    await this.docClient.send(
+      new PutCommand({
+        TableName: this.tableName,
+        Item: {
+          PK: `${SUBSCRIBER_PREFIX}${subscriberId}`,
+          SK: CLOSED_SK,
+          closedAt,
+          expiresAt,
+        },
+      }),
+    );
+  }
+
+  /** When `subscriberId`'s connections were last closed, if recently. */
+  async getSubscriberClosedAt(
+    subscriberId: string,
+  ): Promise<number | undefined> {
+    const result = await this.docClient.send(
+      new GetCommand({
+        TableName: this.tableName,
+        Key: { PK: `${SUBSCRIBER_PREFIX}${subscriberId}`, SK: CLOSED_SK },
+        ConsistentRead: true,
+      }),
+    );
+    const closedAt = result.Item?.closedAt;
+    return typeof closedAt === 'number' ? closedAt : undefined;
   }
 
   async queryFeedSubscriptions(
