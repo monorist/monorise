@@ -117,19 +117,21 @@ export async function publishEvent<T extends Record<string, any>>({
   );
 }
 
+/** Whether `err` is publishEvent's `EVENT_NOT_SENT`. */
+export function isEventNotSent(err: unknown): boolean {
+  return (
+    err instanceof StandardError &&
+    err.code === StandardErrorCode.EVENT_NOT_SENT
+  );
+}
+
 /**
  * For a write that is saved: an event that wasn't sent is already logged and
  * counted by publishEvent, and doesn't fail the request. Any other error is
  * thrown.
  */
 export function ignoreEventNotSent(err: unknown): void {
-  if (
-    err instanceof StandardError &&
-    err.code === StandardErrorCode.EVENT_NOT_SENT
-  ) {
-    return;
-  }
-  throw err;
+  if (!isEventNotSent(err)) throw err;
 }
 
 /**
