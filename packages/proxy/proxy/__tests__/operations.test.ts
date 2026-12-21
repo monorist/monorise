@@ -53,8 +53,8 @@ describe('parseOperations: entities', () => {
           kind: 'entity',
           action: 'list',
           entityType: 'order',
-          // Untrimmed: Core searches on any non-empty query.
-          query: ' ann ',
+          // Trimmed, as ListEntitiesController reads it.
+          query: 'ann',
           start: '2026-01',
           end: '2026-02',
         },
@@ -336,8 +336,12 @@ describe('parseOperations: list pages', () => {
     expect(search).toMatchObject({ query: 'ann' });
     expect(search).not.toHaveProperty('limit');
     expect(search).not.toHaveProperty('lastKey');
-    // A blank query lists, as Core does.
-    expect(list('/entity/order?query=%20%20&limit=10')).toMatchObject({
+    // Core trims the query, so a blank one lists: it's no search, and it has
+    // a page.
+    expect(list('/entity/order?query=%20+&limit=10')).toEqual({
+      kind: 'entity',
+      action: 'list',
+      entityType: 'order',
       limit: 10,
     });
   });

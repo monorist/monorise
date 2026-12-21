@@ -414,6 +414,13 @@ describe('createProxyHandler: refusals', () => {
             operation.limit !== undefined &&
             operation.limit <= 50,
         },
+        // An entity listing: searches, which have no page, or at most 50.
+        order: {
+          list: (operation) =>
+            operation.kind === 'entity' &&
+            (operation.query !== undefined ||
+              (operation.limit !== undefined && operation.limit <= 50)),
+        },
         learner: {
           mutuals: {
             course: {
@@ -432,6 +439,8 @@ describe('createProxyHandler: refusals', () => {
       '/api/core/tag/store/by-region?group=g1&limit=abc',
       '/api/core/tag/store/by-region?group=g2&limit=10',
       '/api/core/tag/store/by-region?group=g1&limit=0',
+      // Core trims the query, so this lists every order rather than searching.
+      '/api/core/entity/order?query=%20',
       '/api/core/mutual/learner/l1/course?limit=51',
       '/api/core/mutual/learner/l1/course',
       // Core caps nothing at 0, and returns every relationship.
@@ -444,6 +453,8 @@ describe('createProxyHandler: refusals', () => {
 
     for (const path of [
       '/api/core/tag/store/by-region?group=g1&limit=50&lastKey=abc',
+      '/api/core/entity/order?query=ann',
+      '/api/core/entity/order?limit=50',
       '/api/core/mutual/learner/l1/course?limit=20',
     ]) {
       coreFetch.mockClear();

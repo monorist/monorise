@@ -87,8 +87,8 @@ export type EntityOperation<
     'byEntityType' | 'byEntityId' | 'entityType' | 'entityId'
   >;
   /**
-   * A `list`'s query, as Core receives it: the search term of an entity
-   * listing, or the prefix a tag listing's sort values start with. A tag
+   * A `list`'s query, as Core reads it: the search term of an entity listing,
+   * trimmed as Core trims it, or the sort value a tag listing matches. A tag
    * listing has none when it sends `start` or `end`, since Core then ignores
    * it.
    */
@@ -506,15 +506,17 @@ export const parseOperations = ({
   if (root === 'entity') {
     const [entityType, second, third, fourth] = rest;
     if (rest.length === 1 && verb === 'GET') {
-      // ListEntitiesController searches when the trimmed query is non-empty,
-      // and a search returns every match: no page.
-      const searching = !!searchParams.get('query')?.trim();
+      // ListEntitiesController trims the query and searches when it's
+      // non-empty, so a blank one lists. A search returns every match: no
+      // page.
+      const query = searchParams.get('query')?.trim();
       return one({
         kind: 'entity',
         action: 'list',
         entityType,
-        ...params('query', 'start', 'end'),
-        ...(searching ? {} : page()),
+        ...(query ? { query } : {}),
+        ...params('start', 'end'),
+        ...(query ? {} : page()),
       });
     }
     if (rest.length === 1 && verb === 'POST') {
