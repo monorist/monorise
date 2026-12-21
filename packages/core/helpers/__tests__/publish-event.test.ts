@@ -56,6 +56,7 @@ describe('publishEvent', () => {
   });
 
   it('throws EVENT_NOT_SENT and logs the event when retries run out', async () => {
+    const metric = vi.spyOn(console, 'log').mockImplementation(() => {});
     send.mockResolvedValue(refused);
     const result = send$();
     await vi.runAllTimersAsync();
@@ -78,6 +79,26 @@ describe('publishEvent', () => {
       attempts: 3,
       reason: 'InternalFailure: try again',
     });
+    // One EventsNotSent metric (CloudWatch Embedded Metric Format), for the
+    // alarm the SST component sets up.
+    const emf = metric.mock.calls
+      .map(([line]) => (typeof line === 'string' ? JSON.parse(line) : line))
+      .find((line) => line?._aws);
+    expect(emf).toMatchObject({
+      _aws: {
+        CloudWatchMetrics: [
+          {
+            Namespace: 'Monorise',
+            Dimensions: [['EventBus']],
+            Metrics: [{ Name: 'EventsNotSent', Unit: 'Count' }],
+          },
+        ],
+      },
+      EventsNotSent: 1,
+      detailType: 'entity-updated',
+    });
+    expect(emf).toHaveProperty('EventBus');
+    metric.mockRestore();
   });
 
   it('throws EVENT_NOT_SENT at once when the SDK gives up on the request', async () => {

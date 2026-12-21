@@ -81,6 +81,25 @@ export async function publishEvent<T extends Record<string, any>>({
     }
   }
 
+  // A CloudWatch metric (Embedded Metric Format: Lambda turns this log line
+  // into the metric), so a lost event can raise an alarm.
+  console.log(
+    JSON.stringify({
+      _aws: {
+        Timestamp: Date.now(),
+        CloudWatchMetrics: [
+          {
+            Namespace: 'Monorise',
+            Dimensions: [['EventBus']],
+            Metrics: [{ Name: 'EventsNotSent', Unit: 'Count' }],
+          },
+        ],
+      },
+      EventBus: CORE_EVENT_BUS,
+      EventsNotSent: 1,
+      detailType: event.DetailType,
+    }),
+  );
   console.error('[monorise] EVENT_NOT_SENT', {
     source: event.Source,
     detailType: event.DetailType,
@@ -94,6 +113,21 @@ export async function publishEvent<T extends Record<string, any>>({
     lastError,
     { event, payload },
   );
+}
+
+/**
+ * For a write that is saved: an event that wasn't sent is already logged and
+ * counted by publishEvent, and doesn't fail the request. Any other error is
+ * thrown.
+ */
+export function ignoreEventNotSent(err: unknown): void {
+  if (
+    err instanceof StandardError &&
+    err.code === StandardErrorCode.EVENT_NOT_SENT
+  ) {
+    return;
+  }
+  throw err;
 }
 
 /**

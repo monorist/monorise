@@ -5,8 +5,8 @@ import { ZodError } from 'zod';
 import type { EntityRepository } from '../../data/Entity';
 import { StandardError, StandardErrorCode } from '../../errors/standard-error';
 import {
+  ignoreEventNotSent,
   type publishEvent as publishEventType,
-  throwFirstFailure,
 } from '../../helpers/event';
 import { EVENT } from '../../types/event';
 
@@ -91,9 +91,9 @@ export class UpsertEntityController {
         parsedEntityPayload,
       );
 
-      // As EntityService.updateEntity: send every event, then fail on a lost
-      // one. Sending the same upsert again sends them again.
-      let mutualEventResults: PromiseSettledResult<unknown>[] = [];
+      // As EntityService.updateEntity: the entity is saved, so every event is
+      // sent, and one that wasn't is logged and counted, not answered as a
+      // failure.
       if (parsedMutualPayload) {
         const byEntityType = entityType;
         const byEntityId = entity.entityId;
@@ -116,7 +116,9 @@ export class UpsertEntityController {
             }),
           );
         }
-        mutualEventResults = await Promise.allSettled(publishEventPromises);
+        for (const result of await Promise.allSettled(publishEventPromises)) {
+          if (result.status === 'rejected') ignoreEventNotSent(result.reason);
+        }
       }
 
       await this.publishEvent({
@@ -126,8 +128,7 @@ export class UpsertEntityController {
           entityId: entity.entityId,
           payload: body,
         },
-      });
-      throwFirstFailure(mutualEventResults);
+      }).catch(ignoreEventNotSent);
 
       return c.json(entity);
     } catch (err) {

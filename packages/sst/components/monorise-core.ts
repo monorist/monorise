@@ -35,8 +35,8 @@ export type MonoriseCoreArgs = {
   /** Disabled by default. Requires `.monorise/analytics-manifest.json`. */
   analytics?: AnalyticsArgs;
   /**
-   * CloudWatch alarms on the dead-letter queues, search reindex errors and
-   * analytics delivery, sent to `alarmTopic`. On by default. AWS bills each
+   * CloudWatch alarms on the dead-letter queues, events Core couldn't send,
+   * search reindex errors and analytics delivery, sent to `alarmTopic`. On by default. AWS bills each
    * alarm, so stages that don't need them can turn them off:
    * `alarms: $app.stage === 'production'`.
    */
@@ -172,6 +172,26 @@ export class MonoriseCore {
         },
       },
     });
+
+    // An event Core couldn't send after retrying: the write it followed is
+    // saved, but the work the event drives (relationships, tags) didn't run.
+    // Core logs it as `[monorise] EVENT_NOT_SENT` and counts it in this
+    // metric, from any Lambda that sends events to this bus.
+    if (alarms) {
+      new aws.cloudwatch.MetricAlarm(`${id}-events-not-sent`, {
+        name: `${namePrefix}-events-not-sent`,
+        namespace: 'Monorise',
+        metricName: 'EventsNotSent',
+        dimensions: { EventBus: this.bus.name },
+        statistic: 'Sum',
+        period: 300,
+        evaluationPeriods: 1,
+        threshold: 1,
+        comparisonOperator: 'GreaterThanOrEqualToThreshold',
+        treatMissingData: 'notBreaching',
+        alarmActions: [this.alarmTopic.arn],
+      });
+    }
 
     if (analyticsEnabled && args?.analytics) {
       if (

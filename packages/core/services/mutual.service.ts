@@ -12,8 +12,8 @@ import { Entity, type EntityRepository } from '../data/Entity';
 import { Mutual, type MutualRepository } from '../data/Mutual';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
 import {
+  ignoreEventNotSent,
   type publishEvent as publishEventType,
-  throwFirstFailure,
 } from '../helpers/event';
 import { EVENT } from '../types/event';
 import type { EntityServiceLifeCycle } from './entity-service-lifecycle';
@@ -350,9 +350,9 @@ export class MutualService {
     // narrowed value would silently drop that wiring.
     //
     // The mutual is saved, so MUTUAL_CREATED is sent even when the hook fails
-    // (say, a relationship event of the projection wasn't sent). The hook's
-    // failure is thrown after it, as EntityServiceLifeCycle does for
-    // ENTITY_CREATED.
+    // (say, a relationship event of the projection wasn't sent). An event that
+    // wasn't sent is logged and counted, not answered as a failure; any other
+    // failure of the hook is thrown after MUTUAL_CREATED.
     const [afterCreate] = await Promise.allSettled([
       entity
         ? this.entityServiceLifeCycle.afterCreateEntityHook(
@@ -378,8 +378,8 @@ export class MutualService {
       }),
     ];
 
-    await Promise.all(eventPromises);
-    throwFirstFailure([afterCreate]);
+    await Promise.all(eventPromises).catch(ignoreEventNotSent);
+    if (afterCreate.status === 'rejected') ignoreEventNotSent(afterCreate.reason);
     debugLog('[MONORISE_DEBUG] createMutual service complete');
 
     return { mutual, eventPayload };
@@ -547,7 +547,7 @@ export class MutualService {
         entityId,
         parsedMutualPayload,
       },
-    });
+    }).catch(ignoreEventNotSent);
     debugLog('[MONORISE_DEBUG] updateMutual service complete');
 
     return mutual;
@@ -618,7 +618,7 @@ export class MutualService {
         entityType,
         entityId,
       },
-    });
+    }).catch(ignoreEventNotSent);
 
     return mutual;
   };

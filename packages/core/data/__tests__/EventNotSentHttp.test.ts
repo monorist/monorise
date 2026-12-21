@@ -22,11 +22,11 @@ import generalErrorHandler from '../../middlewares/general-error-handler';
 import { DependencyContainer } from '../../services/DependencyContainer';
 import { EVENT, type EventDetail } from '../../types/event';
 
-// An event Core can't send, after publishEvent's own retries, used to vanish
-// when it was a relationship event: the write answered 200 and its
-// relationships never changed. Now the request answers 500 EVENT_NOT_SENT
-// once every other event has been sent, except a transaction, which can't be
-// sent again safely and keeps answering 200.
+// An event Core can't send, after publishEvent's own retries, is logged
+// (`[monorise] EVENT_NOT_SENT`) and counted for an alarm. The write is saved,
+// so the request still answers success, whatever the route, once every other
+// event has been sent. A lost relationship event used to be dropped with no
+// trace at all.
 
 const TABLE_NAME = getTableName();
 const dynamodbClient = createDynamoDbClient();
@@ -102,12 +102,6 @@ const send = async (method: string, path: string, body: object) => {
 const sent = () =>
   publishEvent.mock.calls.map(([{ event }]) => event.DetailType);
 
-const NOT_SENT = {
-  code: 'EVENT_NOT_SENT',
-  message: expect.stringContaining('The write was saved'),
-  id: 'error-1',
-};
-
 describe('a relationship event Core could not send', () => {
   beforeAll(async () => {
     await createTestTable(TABLE_NAME, dynamodbClient);
@@ -126,7 +120,7 @@ describe('a relationship event Core could not send', () => {
     (await container.entityRepository.createEntity(LEARNER, { name: 'Ann' }))
       .entityId as string;
 
-  it('fails an update, once its entity-updated event is sent', async () => {
+  it('answers an update 200 and still sends its entity-updated event', async () => {
     const id = await learner();
     lost = [EVENT.CORE.ENTITY_MUTUAL_TO_UPDATE];
 
@@ -135,8 +129,8 @@ describe('a relationship event Core could not send', () => {
       courseIds: ['c1'],
     });
 
-    expect(status).toBe(500);
-    expect(data).toEqual(NOT_SENT);
+    expect(status).toBe(200);
+    expect(data.data).toMatchObject({ name: 'Bea' });
     expect(sent()).toEqual(['entity-mutual-to-update', 'entity-updated']);
     // The write itself was saved.
     const saved = await container.entityRepository.getEntity(LEARNER, id);
@@ -152,28 +146,40 @@ describe('a relationship event Core could not send', () => {
     expect(status).toBe(200);
   });
 
-  it('fails an upsert, once its entity-upserted event is sent', async () => {
+  it('answers an upsert 200 and still sends its entity-upserted event', async () => {
     lost = [EVENT.CORE.ENTITY_MUTUAL_TO_UPDATE];
-    const { status, data } = await send('PUT', '/entity/learner/l-upsert', {
+    const { status } = await send('PUT', '/entity/learner/l-upsert', {
       name: 'Cy',
       courseIds: ['c1'],
     });
 
-    expect(status).toBe(500);
-    expect(data).toEqual(NOT_SENT);
+    expect(status).toBe(200);
     expect(sent()).toContain('entity-upserted');
   });
 
-  it('fails a create, once its entity-created event is sent', async () => {
+  it('answers a create 201 and still sends its entity-created event', async () => {
     lost = [EVENT.CORE.ENTITY_MUTUAL_TO_CREATE];
     const { status, data } = await send('POST', '/entity/learner', {
       name: 'Di',
       courseIds: ['c1'],
     });
 
-    expect(status).toBe(500);
-    expect(data).toEqual(NOT_SENT);
+    expect(status).toBeLessThan(300);
+    expect(data.data).toMatchObject({ name: 'Di' });
     expect(sent()).toEqual(['entity-mutual-to-create', 'entity-created']);
+  });
+
+  it("answers adjust and delete as saved when their entity event isn't sent", async () => {
+    const id = await learner();
+    lost = [EVENT.CORE.ENTITY_DELETED];
+
+    const { status } = await send('DELETE', `/entity/learner/${id}`, {});
+
+    expect(status).toBeLessThan(300);
+    expect(sent()).toEqual(['entity-deleted']);
+    await expect(
+      container.entityRepository.getEntity(LEARNER, id),
+    ).rejects.toMatchObject({ code: 'ENTITY_IS_UNDEFINED' });
   });
 
   it('answers a transaction 200, as before, since it cannot be sent again safely', async () => {
