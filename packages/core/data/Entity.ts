@@ -18,6 +18,7 @@ import type {
 import { ulid } from 'ulid';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
 import { fromLastKeyQuery } from '../helpers/fromLastKeyQuery';
+import { retryOnConflict } from '../helpers/retry-on-conflict';
 import { toLastKeyResponse } from '../helpers/toLastKeyResponse';
 import type { ProjectionExpressionValues } from './ProjectionExpression';
 import { Item } from './abstract/Item.base';
@@ -35,34 +36,6 @@ const transactionConflict = (err: TransactionCanceledException) =>
         err,
       )
     : undefined;
-
-// A write that met another write to the same item at the same moment:
-// DynamoDB cancelled it, so nothing was written, and it can run again.
-const CONFLICT_ATTEMPTS = 3;
-const isConflict = (err: unknown) =>
-  err instanceof StandardError &&
-  err.code === StandardErrorCode.TRANSACTION_CONFLICT;
-const conflictDelayMs = (retry: number) =>
-  50 * 2 ** (retry - 1) * (0.5 + Math.random() / 2);
-
-/**
- * Runs a write again, a couple of times with jittered backoff, when it
- * conflicted with another write to the same item. The whole write runs again,
- * reads included, so a retry builds on what that other write left. A write
- * still in conflict after that throws TRANSACTION_CONFLICT.
- */
-async function retryOnConflict<R>(write: () => Promise<R>): Promise<R> {
-  for (let attempt = 1; ; attempt++) {
-    try {
-      return await write();
-    } catch (err) {
-      if (attempt >= CONFLICT_ATTEMPTS || !isConflict(err)) throw err;
-      await new Promise((resolve) =>
-        setTimeout(resolve, conflictDelayMs(attempt)),
-      );
-    }
-  }
-}
 
 export class Entity<T extends EntityType> extends Item {
   public fullId: string;
