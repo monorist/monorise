@@ -119,6 +119,26 @@ describe('getEntity', () => {
     expect(h.cachedName()).toBe('Falcons');
   });
 
+  it('forgets remembered copies once the app resets the store', async () => {
+    const h = makeHarness();
+    await h.save('Falcons', T2);
+    // The app clears its entities, as on sign-out.
+    h.store.setState((state) => ({
+      entity: {
+        ...state.entity,
+        [TEAM]: { dataMap: new Map(), isFirstFetched: false },
+      },
+    }));
+    h.entityService.getEntity.mockResolvedValue({ data: team('Kestrels', T1) });
+
+    const { data } = await h.actions.getEntity(TEAM, 't1', {
+      forceFetch: true,
+    });
+
+    expect(data?.data.name).toBe('Kestrels');
+    expect(h.cachedName()).toBe('Kestrels');
+  });
+
   it('takes a newer copy', async () => {
     const h = makeHarness();
     await h.save('Falcons', T2);
@@ -261,6 +281,24 @@ describe('mutual lists', () => {
     });
     expect(data?.entities[0].data.name).toBe('Falcons');
     expect(h.cachedName()).toBe('Falcons');
+  });
+
+  it('ignore a copy remembered before the app reset the store', async () => {
+    const h = makeHarness();
+    await h.save('Falcons', T2);
+    h.store.setState((state) => ({
+      entity: {
+        ...state.entity,
+        [TEAM]: { dataMap: new Map(), isFirstFetched: false },
+      },
+    }));
+
+    await list(h, link('Kestrels', T1));
+
+    expect(h.listed()).toMatchObject({
+      data: { name: 'Kestrels' },
+      updatedAt: T1,
+    });
   });
 
   it("keep a record's data when the record is newer", async () => {

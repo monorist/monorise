@@ -786,16 +786,37 @@ const initCoreActions = (
     copy?.updatedAt ? new Date(copy.updatedAt).getTime() : Number.NaN;
   const serverCopyKey = (entityType: Entity, entityId: string) =>
     `${entityType}#${entityId}`;
+  // The remembered copy, while the store still holds the entity. An app that
+  // resets the store (on sign-out, say) or removes the entity from it gets no
+  // old copy back: it's forgotten instead. A read remembers its copy before it
+  // stores it, so `current`, the copy the read is handling, is never
+  // forgotten.
+  const rememberedCopy = (
+    entityType: Entity,
+    entityId: string,
+    current?: object,
+  ) => {
+    const key = serverCopyKey(entityType, entityId);
+    const known = serverCopies.get(key);
+    if (
+      known &&
+      known !== current &&
+      !monoriseStore.getState().entity[entityType]?.dataMap?.has(entityId)
+    ) {
+      serverCopies.delete(key);
+      return undefined;
+    }
+    return known;
+  };
   const noteServerCopy = (entityType: Entity, copy?: CreatedEntity<Entity>) => {
     if (!copy?.entityId || !copy.data || typeof copy.data !== 'object') return;
     // Without a version it can't be compared, and would stop a later copy
     // from being recorded.
     const version = versionOf(copy);
     if (Number.isNaN(version)) return;
-    const key = serverCopyKey(entityType, copy.entityId);
-    const known = serverCopies.get(key);
+    const known = rememberedCopy(entityType, copy.entityId);
     if (!known || version > versionOf(known)) {
-      serverCopies.set(key, copy);
+      serverCopies.set(serverCopyKey(entityType, copy.entityId), copy);
     }
   };
   // A deleted entity's copy is no longer needed.
@@ -806,8 +827,7 @@ const initCoreActions = (
     entityId: string,
     updatedAt?: string,
   ) =>
-    versionOf({ updatedAt }) <
-    versionOf(serverCopies.get(serverCopyKey(entityType, entityId)));
+    versionOf({ updatedAt }) < versionOf(rememberedCopy(entityType, entityId));
   // The copy to keep: `copy`, or the newest server copy when that is newer.
   // A copy without an `updatedAt` is kept as it is.
   const keepNewer = <C extends { entityId?: string; updatedAt?: string }>(
@@ -815,7 +835,7 @@ const initCoreActions = (
     copy: C,
   ): C => {
     if (!copy?.entityId) return copy;
-    const known = serverCopies.get(serverCopyKey(entityType, copy.entityId));
+    const known = rememberedCopy(entityType, copy.entityId, copy);
     return known && versionOf(known) > versionOf(copy)
       ? (known as unknown as C)
       : copy;

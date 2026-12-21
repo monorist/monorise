@@ -66,6 +66,8 @@ Lists, unique lookups and even entity fetches can read a copy of an entity that 
 
 Local changes (`updateLocalEntity` and the like) aren't server copies, so a fetch still replaces them.
 
+A remembered copy counts only while the store still holds the entity. If your app clears the store itself, on sign-out for example, or removes an entity from it, the copies from before are forgotten rather than shown again.
+
 ## Optimistic updates
 
 Monorise provides `*Local*` functions that update the UI immediately before the server responds. This makes the app feel instant.
