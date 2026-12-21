@@ -120,18 +120,20 @@ const defaultOnError = (error: ApplicationRequestError | Error) => {
 };
 
 // JSON with each object's keys in sorted order, so the same values give the
-// same string whatever order they were written in.
+// same string whatever order they were written in. JSON can't write a BigInt,
+// which a query param may hold, so it's written as its digits.
 const stableKey = (value: unknown) =>
-  JSON.stringify(value, (_key, item) =>
-    item && typeof item === 'object' && !Array.isArray(item)
+  JSON.stringify(value, (_key, item) => {
+    if (typeof item === 'bigint') return item.toString();
+    return item && typeof item === 'object' && !Array.isArray(item)
       ? Object.keys(item)
           .sort()
           .reduce<Record<string, unknown>>((sorted, key) => {
             sorted[key] = item[key];
             return sorted;
           }, {})
-      : item,
-  );
+      : item;
+  });
 
 const initCoreActions = (
   monoriseStore: MonoriseStore,
@@ -1818,7 +1820,8 @@ const initCoreActions = (
   // value. Options are often written inline, a new object each render, so
   // without this a forced read would repeat on every render, each answer
   // causing the next. Returns, for an effect run, whether this run should
-  // force the read.
+  // force the read. Call it on every run, also one that reads nothing yet, so
+  // an ID that goes away and comes back reads again.
   const useForceOnce = (reads: unknown[], forceFetch?: boolean) => {
     const forcedFor = useRef<string | undefined>(undefined);
     // Without `forceFetch` the key is never read, so it isn't built.
@@ -2116,8 +2119,9 @@ const initCoreActions = (
     );
 
     useEffect(() => {
+      const forceFetch = takeForce();
       if (id) {
-        getEntity(entityType, id, { ...opts, forceFetch: takeForce() });
+        getEntity(entityType, id, { ...opts, forceFetch });
       }
     }, [id, entityType, opts, takeForce]);
 
@@ -2176,10 +2180,11 @@ const initCoreActions = (
     );
 
     useEffect(() => {
+      const forceFetch = takeForce();
       if (value) {
         getEntityByUniqueField(entityType, fieldName, value, {
           ...opts,
-          forceFetch: takeForce(),
+          forceFetch,
         });
       }
     }, [fieldName, value, entityType, opts, takeForce]);
@@ -2477,9 +2482,8 @@ const initCoreActions = (
     );
 
     useEffect(() => {
-      if (!(byEntityType && entityType && byId)) return;
       const force = takeForce();
-      if (!isFirstFetched || force) {
+      if (byEntityType && entityType && byId && (!isFirstFetched || force)) {
         listEntitiesByEntity(
           byEntityType,
           entityType,

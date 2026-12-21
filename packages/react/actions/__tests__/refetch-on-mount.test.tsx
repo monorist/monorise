@@ -143,6 +143,21 @@ describe('useEntity with forceFetch', () => {
     expect(h.entityService.getEntity).toHaveBeenCalledTimes(2);
   });
 
+  it('reads again when the ID goes away and comes back', async () => {
+    const h = makeHarness();
+    const view = renderHook(
+      ({ id }: { id?: string }) =>
+        h.actions.useEntity(TEAM, id, { forceFetch: true }),
+      { initialProps: { id: 't1' } as { id?: string } },
+    );
+    await settle();
+    view.rerender({ id: undefined });
+    await settle();
+    view.rerender({ id: 't1' });
+    await settle();
+    expect(h.entityService.getEntity).toHaveBeenCalledTimes(2);
+  });
+
   it('reads again when customUrl changes, and not for the same options', async () => {
     const h = makeHarness();
     const view = renderHook(
@@ -216,6 +231,23 @@ describe('useEntityByUniqueField with forceFetch', () => {
       }),
     );
   });
+
+  it('reads again when the value goes away and comes back', async () => {
+    const h = makeHarness();
+    const view = renderHook(
+      ({ value }: { value?: string }) =>
+        h.actions.useEntityByUniqueField(TEAM, 'name', value, {
+          forceFetch: true,
+        }),
+      { initialProps: { value: 'Falcons' } as { value?: string } },
+    );
+    await settle();
+    view.rerender({ value: undefined });
+    await settle();
+    view.rerender({ value: 'Falcons' });
+    await settle();
+    expect(h.entityService.getEntityByUniqueField).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('useEntities with forceFetch', () => {
@@ -277,6 +309,41 @@ describe('useMutuals with forceFetch', () => {
     renderHook(() =>
       h.actions.useMutuals(USER, TEAM, 'u1', { forceFetch: true }),
     );
+    await settle();
+    expect(h.mutualService.listEntitiesByEntity).toHaveBeenCalledTimes(2);
+  });
+
+  it('reads again when the ID goes away and comes back', async () => {
+    const h = makeHarness();
+    const view = renderHook(
+      ({ id }: { id?: string }) =>
+        h.actions.useMutuals(USER, TEAM, id, { forceFetch: true }),
+      { initialProps: { id: 'u1' } as { id?: string } },
+    );
+    await settle();
+    view.rerender({ id: undefined });
+    await settle();
+    view.rerender({ id: 'u1' });
+    await settle();
+    expect(h.mutualService.listEntitiesByEntity).toHaveBeenCalledTimes(2);
+  });
+
+  it('takes BigInt params, and reads again when they change', async () => {
+    const h = makeHarness();
+    const view = renderHook(
+      ({ min }) =>
+        h.actions.useMutuals(USER, TEAM, 'u1', {
+          forceFetch: true,
+          params: { min },
+        }),
+      { initialProps: { min: BigInt(1) } },
+    );
+    await settle();
+    view.rerender({ min: BigInt(1) });
+    await settle();
+    expect(h.mutualService.listEntitiesByEntity).toHaveBeenCalledTimes(1);
+
+    view.rerender({ min: BigInt(2) });
     await settle();
     expect(h.mutualService.listEntitiesByEntity).toHaveBeenCalledTimes(2);
   });
