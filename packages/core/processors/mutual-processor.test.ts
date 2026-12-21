@@ -479,8 +479,10 @@ describe('mutual-processor handler — links the update keeps', () => {
     });
   });
 
-  it('only stamps kept links when the field has no processor, even if the schema requires a field', async () => {
-    const { container, mutualRepository } = buildContainer(
+  // Both schemas require `role`; the asEntity one through its createSchema.
+  it.each([
+    [
+      'a mutual',
       createMutualConfig({
         entities: [
           TestEntity.STUDENT as unknown as EntityType,
@@ -488,21 +490,39 @@ describe('mutual-processor handler — links the update keeps', () => {
         ],
         mutualDataSchema: z.object({ role: z.string() }),
       }),
-      { noProcessor: true, listEntitiesByEntity: listed() },
-    );
+    ],
+    ['an asEntity mutual', mutualWithAsEntity],
+  ])(
+    'only stamps the kept links of %s when the field has no processor, even if the schema requires a field',
+    async (_name, mutualConfig) => {
+      const { container, mutualRepository } = buildContainer(mutualConfig, {
+        noProcessor: true,
+        listEntitiesByEntity: listed(),
+      });
 
-    const result = await handler(container)(
-      buildEvent({ mutualIds: ['a', 'c'] }),
-    );
+      const result = await handler(container)(
+        buildEvent({ mutualIds: ['a', 'c'] }),
+      );
 
-    expect(result.batchItemFailures).toEqual([]);
-    // `{}` writes no mutualData keys, so each link keeps what it has. The
-    // stamp stops an older event that arrives late from deleting it.
-    expect(updates(mutualRepository.updateMutual)).toEqual({
-      a: { mutualData: {}, mutualUpdatedAt: '2026-01-01T00:00:00.000Z' },
-      c: { mutualData: {}, mutualUpdatedAt: '2026-01-01T00:00:00.000Z' },
-    });
-  });
+      expect(result.batchItemFailures).toEqual([]);
+      // `{}` writes no mutualData keys, so each link keeps what it has. The
+      // stamp stops an older event that arrives late from deleting it.
+      expect(updates(mutualRepository.updateMutual)).toEqual({
+        a: { mutualData: {}, mutualUpdatedAt: '2026-01-01T00:00:00.000Z' },
+        c: { mutualData: {}, mutualUpdatedAt: '2026-01-01T00:00:00.000Z' },
+      });
+      // Like any update, the stamp lands only over an older mutualUpdatedAt.
+      for (const call of mutualRepository.updateMutual.mock.calls) {
+        expect(call[5]).toMatchObject({
+          ConditionExpression:
+            'attribute_exists(PK) AND #mutualUpdatedAt < :publishedAt',
+          ExpressionAttributeValues: {
+            ':publishedAt': { S: '2026-01-01T00:00:00.000Z' },
+          },
+        });
+      }
+    },
+  );
 
   it('still creates a new link next to the kept ones when the field has no processor', async () => {
     const { container, mutualRepository } = buildContainer(
