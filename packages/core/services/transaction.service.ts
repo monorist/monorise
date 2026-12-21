@@ -16,6 +16,7 @@ import { Entity, type EntityRepository } from '../data/Entity';
 import type { EventUtils } from '../data/EventUtils';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
 import type { publishEvent as publishEventType } from '../helpers/event';
+import { retryOnConflict } from '../helpers/retry-on-conflict';
 import { toPartialUpdateSchema } from '../helpers/update-schema';
 import type { EventDetail } from '../types/event';
 import { EVENT } from '../types/event';
@@ -39,8 +40,6 @@ import {
 } from './resolve-condition';
 
 const MAX_TRANSACTION_ITEMS = 100;
-// Attempts in all for a transaction cancelled by a conflicting write.
-const CONFLICT_ATTEMPTS = 3;
 
 type PendingEvent = {
   event: EventDetail;
@@ -82,31 +81,10 @@ export class TransactionService {
    * backoff. Two identical transactions racing for a unique value then end
    * with one committed and the other told UNIQUE_VALUE_EXISTS.
    */
-  executeTransaction = async (
+  executeTransaction = (
     operations: TransactionOperation[],
-  ): Promise<TransactionResult> => {
-    for (let attempt = 1; ; attempt++) {
-      try {
-        return await this.executeTransactionOnce(operations);
-      } catch (err) {
-        if (
-          attempt >= CONFLICT_ATTEMPTS ||
-          !(
-            err instanceof StandardError &&
-            err.code === StandardErrorCode.TRANSACTION_CONFLICT
-          )
-        ) {
-          throw err;
-        }
-        await new Promise((resolve) =>
-          setTimeout(
-            resolve,
-            50 * 2 ** (attempt - 1) * (0.5 + Math.random() / 2),
-          ),
-        );
-      }
-    }
-  };
+  ): Promise<TransactionResult> =>
+    retryOnConflict(() => this.executeTransactionOnce(operations));
 
   private executeTransactionOnce = async (
     operations: TransactionOperation[],
