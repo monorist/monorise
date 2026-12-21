@@ -551,7 +551,90 @@ describe('mutation hooks', () => {
       transaction.unmount();
 
       expect(h.appActions.getError(requestKey)).toBeUndefined();
+      expect(
+        h.appActions.getError('transaction/entity/user/create'),
+      ).toBeDefined();
       expect(h.appActions.getError('entity/user/create')).toBeDefined();
+    });
+
+    it('drops its own error from a call that fails after it unmounts', async () => {
+      let rejectRequest!: (error: unknown) => void;
+      let requestConfig!: InternalAxiosRequestConfig;
+      const h = makeHarness(
+        (config) =>
+          new Promise((_, reject) => {
+            requestConfig = config;
+            rejectRequest = reject;
+          }),
+      );
+      const transaction = renderHook(() =>
+        h.actions.useExecuteTransaction(undefined, {
+          isInterruptive: false,
+          onError: () => {},
+        }),
+      );
+      const { requestKey } = transaction.result.current;
+
+      let pending!: ReturnType<typeof transaction.result.current.mutate>;
+      act(() => {
+        pending = transaction.result.current.mutate([
+          tx.createEntity(USER, { name: 'Ada' } as never),
+        ]);
+      });
+      transaction.unmount();
+      rejectRequest(requestError(requestConfig, 'Name taken'));
+      await pending;
+
+      expect(h.appActions.getError(requestKey)).toBeUndefined();
+      expect(h.appActions.getError('entity/user/create')).toBeDefined();
+    });
+
+    it('keeps the error of a hook with operations at render after it unmounts', async () => {
+      const h = makeHarness(async (config) => {
+        throw requestError(config, 'Name taken');
+      });
+      const transaction = renderHook(() =>
+        h.actions.useExecuteTransaction(
+          [tx.createEntity(USER, { name: 'Ada' } as never)],
+          { isInterruptive: false, onError: () => {} },
+        ),
+      );
+      const { requestKey } = transaction.result.current;
+
+      await act(async () => {
+        await transaction.result.current.mutate();
+      });
+      transaction.unmount();
+
+      expect(requestKey).toBe('transaction/entity/user/create');
+      expect(h.appActions.getError(requestKey)).toBeDefined();
+    });
+
+    it('keeps its key and shows its errors under StrictMode', async () => {
+      const h = makeHarness(async (config) => {
+        throw requestError(config, 'Name taken');
+      });
+      const transaction = renderHook(
+        () =>
+          h.actions.useExecuteTransaction(undefined, {
+            isInterruptive: false,
+            onError: () => {},
+          }),
+        { reactStrictMode: true },
+      );
+      const { requestKey } = transaction.result.current;
+      transaction.rerender();
+      expect(transaction.result.current.requestKey).toBe(requestKey);
+
+      await act(async () => {
+        await transaction.result.current.mutate([
+          tx.createEntity(USER, { name: 'Ada' } as never),
+        ]);
+      });
+      expect(transaction.result.current.error).toBeDefined();
+
+      transaction.unmount();
+      expect(h.appActions.getError(requestKey)).toBeUndefined();
     });
   });
 

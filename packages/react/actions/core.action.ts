@@ -2065,14 +2065,17 @@ const initCoreActions = (
     const hookKeyRef = useLatestRef(hookKey);
     const mutation = useMutationState(hookKey);
     // Nothing can reach this hook's own key once the hook is gone, so an
-    // error stored under it would never be cleared: drop it on unmount. Keys
-    // made from operations are shared with other observers and stay.
-    useEffect(
-      () => () => {
+    // error stored under it would never be cleared: drop it on unmount, and
+    // drop one from a call still running then, once it fails. Keys made from
+    // operations are shared with other observers and stay.
+    const isMounted = useRef(false);
+    useEffect(() => {
+      isMounted.current = true;
+      return () => {
+        isMounted.current = false;
         if (ownKey.current) clearError(ownKey.current);
-      },
-      [],
-    );
+      };
+    }, []);
     const mutate = useCallback(
       (
         operationsOrOpts?: TransactionOperation[] | CommonOptions,
@@ -2088,7 +2091,11 @@ const initCoreActions = (
           sent,
           mergeMutationOptions(optsRef.current, callOpts),
           hookKeyRef.current,
-        );
+        ).finally(() => {
+          if (!isMounted.current && ownKey.current) {
+            clearError(ownKey.current);
+          }
+        });
       },
       [operationsRef, optsRef, hookKeyRef],
     ) as {
