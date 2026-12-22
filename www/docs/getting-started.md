@@ -249,7 +249,11 @@ monorise/configs/
     instalment.ts
 ```
 
-The entity is identified by its `name`, not its file path, so two files in different directories can share a file name (`payment/item.ts` and `cart/item.ts`) as long as their entity names differ. Files named `index.ts` and anything whose name starts with `.` are skipped. Every other `.ts` file is loaded as an entity config, so keep shared schemas and helpers outside `configDir`.
+The entity is identified by its `name`, not its file path, so two files in different directories can share a file name (`payment/item.ts` and `cart/item.ts`) as long as their entity names differ. Files named `index.ts` and anything whose name starts with `.` are skipped. Every other `.ts` file is loaded as an entity config and must default export one, so keep shared schemas and helpers outside `configDir`; the build fails on a file that doesn't, and names it.
+
+::: warning Upgrading
+Before subdirectories were supported, only the files directly in `configDir` were loaded, so a subdirectory could hold shared modules. Move any such modules outside `configDir` before upgrading.
+:::
 
 Mutual configs aren't scanned. Entity configs import them, so you can organise `monorise/mutuals/` however you like, for example `monorise/mutuals/payment/order-items.ts`.
 

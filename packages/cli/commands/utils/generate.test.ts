@@ -210,11 +210,11 @@ test('generateConfigFile loads entity configs from subdirectories of configDir',
 
     const outputPath = await generateConfigFile(configDir, outDir);
     const output = fs.readFileSync(outputPath, 'utf8');
-    assert.match(output, /import orderItem from '\.\.\/config\/payment\/item';/);
-    assert.match(output, /import cartItem from '\.\.\/config\/cart\/item';/);
+    assert.match(output, /import orderItemConfig from '\.\.\/config\/payment\/item';/);
+    assert.match(output, /import cartItemConfig from '\.\.\/config\/cart\/item';/);
     assert.match(
       output,
-      /import instalmentPlan from '\.\.\/config\/payment\/instalment\/plan';/,
+      /import instalmentPlanConfig from '\.\.\/config\/payment\/instalment\/plan';/,
     );
 
     const generated = await import(outputPath);
@@ -424,6 +424,35 @@ test('generateFiles, as the CLI runs it, builds a mutual shared by both sides an
     assert.match(output, /COURSE = 'course'/);
     assert.ok(fs.existsSync(path.join(root, '.monorise', 'index.ts')));
     assert.ok(fs.existsSync(path.join(root, '.monorise', 'handle.ts')));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('generateConfigFile generates valid code for entity names that are reserved words or names it declares', async () => {
+  const { root, configDir, outDir } = makeFixtureDirs();
+
+  try {
+    // `class`, `new` and `default` are reserved words; `config` and `z` are
+    // names the generated file declares itself.
+    for (const name of ['class', 'new', 'default', 'config', 'z']) {
+      writeEntity(configDir, `${name}.ts`, name);
+    }
+
+    const outputPath = await generateConfigFile(configDir, outDir);
+    const output = fs.readFileSync(outputPath, 'utf8');
+    assert.match(output, /import classConfig from '\.\.\/config\/class';/);
+
+    const generated = await import(outputPath);
+    assert.deepEqual(Object.keys(generated.EntityConfig).sort(), [
+      'class',
+      'config',
+      'default',
+      'new',
+      'z',
+    ]);
+    assert.equal(generated.EntityConfig.class.name, 'class');
+    assert.equal(generated.default.EntityConfig.config.name, 'config');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
