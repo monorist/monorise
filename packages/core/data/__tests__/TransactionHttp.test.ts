@@ -471,6 +471,44 @@ describe('POST /transaction', () => {
     expect(data.code).toBe('INVALID_CONDITION');
   });
 
+  // Like the standalone adjust, which answers INVALID_CONDITION: a condition
+  // the entity doesn't define can't be checked, so it must not be dropped and
+  // the adjustment applied unchecked.
+  it("refuses a condition on an entity with no adjustmentConditions, rather than adjusting unchecked", async () => {
+    const PRODUCT = MockEntityType.PRODUCT as unknown as EntityType;
+    const product = await entityRepository.createEntity(PRODUCT, {
+      name: 'tx-unknown-condition',
+      description: 'test',
+      price: 100,
+    });
+    const adjust = (condition?: unknown) =>
+      post({
+        operations: [
+          {
+            operation: 'adjustEntity',
+            entityType: MockEntityType.PRODUCT,
+            entityId: product.entityId,
+            adjustments: { price: 5 },
+            ...(condition !== undefined && { condition }),
+          },
+        ],
+      });
+    const price = async () =>
+      (await entityRepository.getEntity(PRODUCT, product.entityId as string))
+        .data.price;
+
+    for (const condition of ['hasStock', { name: 'hasStock', args: {} }]) {
+      const { status, data } = await adjust(condition);
+      expect(status).toBe(400);
+      expect(data.code).toBe('INVALID_CONDITION');
+    }
+    expect(await price()).toBe(100);
+
+    // Without a condition, it adjusts as before.
+    expect((await adjust()).status).toBe(200);
+    expect(await price()).toBe(105);
+  });
+
   it('should resolve updateConditions in transaction', async () => {
     const wallet = await entityRepository.createEntity(WALLET, {
       balance: 100,

@@ -153,6 +153,7 @@ await adjustEntity(Entity.EVENT, eventId, { seatsTaken: 1 }, {
 - Missing args are checked as `{}`, so a condition whose args are all optional also accepts its bare name.
 - Handle a missing optional arg in `where`, as `takeSeat` does with `version`. A field whose clause is `undefined` or `null` isn't checked at all, so `{ status: args.status }` with `status` left out checks nothing.
 - Args that don't match the schema, and args sent to a condition that declares none, are rejected with `400 INVALID_CONDITION`.
+- So is a condition the entity doesn't define, including one sent to an entity with no `updateConditions` or `adjustmentConditions`, in a transaction too. It's never dropped.
 - A plain name still works for every condition that needs no args.
 
 ::: warning Legacy conditions
