@@ -287,15 +287,25 @@ describe('Mutual Repository', () => {
       { data: updatedProductData },
     );
 
-    await replicateData(streamHandler, replicationHandler);
-
-    // Get the mutual and verify it has the updated product data
-    const updatedMutual = await mutualRepository.getMutual(
-      createdUser.entityType,
-      createdUser.entityId as string,
-      createdProduct.entityType,
-      createdProduct.entityId as string,
-    );
+    // The update's stream record can take a moment to appear, and one read of
+    // the stream then replicates nothing. So replicate until the relationship
+    // shows the new data, for up to 10 seconds.
+    const readMutual = () =>
+      mutualRepository.getMutual(
+        createdUser.entityType,
+        createdUser.entityId as string,
+        createdProduct.entityType,
+        createdProduct.entityId as string,
+      );
+    const deadline = Date.now() + 10_000;
+    let updatedMutual = await readMutual();
+    while (updatedMutual.data.price !== 15 && Date.now() < deadline) {
+      await replicateData(streamHandler, replicationHandler);
+      updatedMutual = await readMutual();
+      if (updatedMutual.data.price !== 15) {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+    }
 
     expect(updatedMutual.data).toEqual(updatedProductData);
     expect(updatedMutual.data.price).toBe(15);
