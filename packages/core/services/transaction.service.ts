@@ -309,9 +309,12 @@ export class TransactionService {
       }
     }
 
-    // Phase 5: Publish events (fire-and-forget, same pattern as existing operations).
-    // The transaction has already committed at this point, so a publish failure
-    // can't be rolled back — surface it instead of swallowing it silently.
+    // Phase 5: Publish events. The transaction has already committed, so a
+    // publish failure can't be rolled back. publishEvent retries an event
+    // EventBridge didn't accept and logs one it still couldn't send
+    // (`[monorise] EVENT_NOT_SENT`, with its payload). The response stays a
+    // success: unlike an update, a transaction can't be sent again safely, so
+    // failing it would give the client nothing it could do.
     const eventResults = await Promise.allSettled(
       pendingEvents.map((ev) => this.publishEvent(ev)),
     );
