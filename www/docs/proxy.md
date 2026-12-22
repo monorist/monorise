@@ -327,7 +327,7 @@ Node-style `(req, res)` servers such as Express need an adapter to a web `Reques
 
 ## WebSocket tickets
 
-The proxy doesn't forward `/ws/ticket`: Core issues tickets only to `full` keys. Mint them in their own route with [`generateWebSocketTicket`](/websocket#ticket-proxy-route), after your own check that the user may follow that entity. A more specific route, such as `app/api/core/ws/ticket/[entityType]/[entityId]/route.ts`, takes precedence over the catch-all.
+The proxy doesn't forward `/ws/ticket`: Core issues tickets only to `full` keys. Mint them in their own route with [`generateWebSocketTicket`](/websocket#ticket-proxy-route), after your own check that the user may follow that entity, and pass the signed-in user as `subscriberId`. A more specific route, such as `app/api/core/ws/ticket/[entityType]/[entityId]/route.ts`, takes precedence over the catch-all. To cut a user's live updates off, call [`closeWebSocketConnections`](/websocket#closing-a-subscribers-connections) from your server.
 
 ## Testing rules
 

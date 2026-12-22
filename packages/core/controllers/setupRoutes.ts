@@ -110,13 +110,19 @@ export const setupCommonRoutes = (container: DependencyContainer): Hono => {
   );
 
   /*
-   * WebSocket ticket endpoint. A ticket's feed streams unmasked data, so only
-   * `full` keys can get one until WebSocket is scoped.
+   * WebSocket tickets, and closing a subscriber's connections. A ticket's feed
+   * streams unmasked data, so both take a `full` key, which an app's own
+   * server route holds.
    */
   app.post(
     '/ws/ticket/:entityType/:entityId',
     requireFullPolicy(),
     container.createTicketController.controller,
+  );
+  app.delete(
+    '/ws/subscriber/:subscriberId/connections',
+    requireFullPolicy(),
+    container.closeSubscriberConnectionsController.controller,
   );
 
   return app;

@@ -16,6 +16,7 @@ import { MutualRepository } from '../data/Mutual';
 import { SearchRepository } from '../data/Search';
 import { TagRepository } from '../data/Tag';
 import { WebSocketRepository } from '../data/WebSocket';
+import { WebSocketService } from './websocket.service';
 
 import { CreateEntityController } from '../controllers/entity/create-entity.controller';
 import { DeleteEntityController } from '../controllers/entity/delete-entity.controller';
@@ -35,6 +36,7 @@ import { MutualService } from './mutual.service';
 
 import { ListTagsController } from '../controllers/tag/list-tags.controller';
 import { ExecuteTransactionController } from '../controllers/transaction/execute-transaction.controller';
+import { CloseSubscriberConnectionsController } from '../controllers/ws/close-subscriber-connections.controller';
 import { CreateTicketController } from '../controllers/ws/create-ticket.controller';
 import { EntityServiceLifeCycle } from './entity-service-lifecycle';
 import { TransactionService } from './transaction.service';
@@ -185,6 +187,13 @@ export class DependencyContainer {
     );
   }
 
+  get websocketService(): WebSocketService {
+    return this.createCachedInstance(
+      WebSocketService,
+      this.websocketRepository,
+    );
+  }
+
   get getEntityController(): GetEntityController {
     return this.createCachedInstance(
       GetEntityController,
@@ -306,5 +315,12 @@ export class DependencyContainer {
 
   get createTicketController(): CreateTicketController {
     return this.createCachedInstance(CreateTicketController, this);
+  }
+
+  get closeSubscriberConnectionsController(): CloseSubscriberConnectionsController {
+    return this.createCachedInstance(
+      CloseSubscriberConnectionsController,
+      this.websocketService,
+    );
   }
 }
