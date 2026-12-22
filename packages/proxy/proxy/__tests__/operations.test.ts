@@ -53,8 +53,8 @@ describe('parseOperations: entities', () => {
           kind: 'entity',
           action: 'list',
           entityType: 'order',
-          // Untrimmed: Core searches on any non-empty query.
-          query: ' ann ',
+          // Trimmed, as ListEntitiesController reads it.
+          query: 'ann',
           start: '2026-01',
           end: '2026-02',
         },
@@ -92,6 +92,7 @@ describe('parseOperations: entities', () => {
           group: 'eu',
           start: 'a',
           end: 'm',
+          limit: 5,
         },
       ],
     ],
@@ -263,7 +264,8 @@ describe('parseOperations: relationships', () => {
     expect(
       operations(
         'GET',
-        '/mutual/learner/l1/video?chainEntityQuery=course,module',
+        // Core reads a chain in full, whatever the page asks for.
+        '/mutual/learner/l1/video?chainEntityQuery=course,module&limit=5&lastKey=k',
       ),
     ).toEqual([
       {
@@ -286,6 +288,99 @@ describe('parseOperations: relationships', () => {
         entityType: 'video',
       },
     ]);
+  });
+});
+
+describe('parseOperations: list pages', () => {
+  const list = (url: string) => {
+    const [operation, ...others] = operations('GET', url);
+    expect(others).toEqual([]);
+    return operation;
+  };
+
+  it("carries a tag listing's query, limit and lastKey", () => {
+    expect(
+      list('/tag/store/by-region?group=g1&query=g1a&limit=20&lastKey=abc%3D'),
+    ).toEqual({
+      kind: 'entity',
+      action: 'list',
+      entityType: 'store',
+      tag: 'by-region',
+      group: 'g1',
+      query: 'g1a',
+      limit: 20,
+      lastKey: 'abc=',
+    });
+  });
+
+  it("leaves out a tag listing's query when Core ignores it for a range", () => {
+    for (const range of ['start=a&end=m', 'start=a', 'end=m']) {
+      expect(
+        list(`/tag/store/by-region?group=g1&query=zzz&${range}`),
+      ).not.toHaveProperty('query');
+    }
+  });
+
+  it("carries an entity listing's limit and lastKey", () => {
+    expect(list('/entity/order?limit=10&lastKey=k1')).toEqual({
+      kind: 'entity',
+      action: 'list',
+      entityType: 'order',
+      limit: 10,
+      lastKey: 'k1',
+    });
+  });
+
+  it('leaves out the page of a search, which returns every match', () => {
+    const search = list('/entity/order?query=ann&limit=10&lastKey=k1');
+    expect(search).toMatchObject({ query: 'ann' });
+    expect(search).not.toHaveProperty('limit');
+    expect(search).not.toHaveProperty('lastKey');
+    // Core trims the query, so a blank one lists: it's no search, and it has
+    // a page.
+    expect(list('/entity/order?query=%20+&limit=10')).toEqual({
+      kind: 'entity',
+      action: 'list',
+      entityType: 'order',
+      limit: 10,
+    });
+  });
+
+  it("carries a relationship listing's limit and lastKey", () => {
+    expect(list('/mutual/learner/l1/course?limit=5&lastKey=k2')).toEqual({
+      kind: 'relationship',
+      action: 'read',
+      byEntityType: 'learner',
+      byEntityId: 'l1',
+      entityType: 'course',
+      limit: 5,
+      lastKey: 'k2',
+    });
+  });
+
+  it('reads limit as Core does', () => {
+    // The first of a repeated parameter, as Core's router takes it.
+    expect(
+      list('/tag/store/by-region?group=g1&limit=10&limit=1000'),
+    ).toMatchObject({ limit: 10 });
+    expect(list('/tag/store/by-region?group=g1&limit=abc')).toMatchObject({
+      limit: Number.NaN,
+    });
+    // Empty: Core reads no limit, and returns every match.
+    expect(list('/tag/store/by-region?group=g1&limit=')).not.toHaveProperty(
+      'limit',
+    );
+    // 0 caps nothing: a relationship listing then returns every match.
+    for (const zero of ['0', '-0', '%20', '0x0']) {
+      expect(
+        list(`/mutual/learner/l1/course?limit=${zero}`),
+        zero,
+      ).not.toHaveProperty('limit');
+      expect(
+        list(`/tag/store/by-region?group=g1&limit=${zero}`),
+        zero,
+      ).not.toHaveProperty('limit');
+    }
   });
 });
 
@@ -319,6 +414,137 @@ describe('parseOperations: conditions', () => {
         operation.kind === 'entity' ? operation.condition : undefined,
       ),
     ).toEqual(['unpaid', 'inStock', undefined]);
+  });
+
+  const conditionOf = (operation: unknown) => {
+    const { condition, conditionArgs } = operation as Record<string, unknown>;
+    return { condition, conditionArgs };
+  };
+
+  it('carries the name and args of a $condition sent as { name, args }', () => {
+    const [update] = operations('PATCH', '/entity/order/o1', {
+      status: 'paid',
+      $condition: { name: 'totalWithin', args: { max: 3 } },
+    });
+    expect(update).toEqual({
+      kind: 'entity',
+      action: 'update',
+      entityType: 'order',
+      entityId: 'o1',
+      payload: { status: 'paid' },
+      condition: 'totalWithin',
+      conditionArgs: { max: 3 },
+    });
+
+    const [adjust] = operations('POST', '/entity/order/o1/adjust', {
+      quantity: -1,
+      $condition: { name: 'unchangedSince', args: { version: 1 } },
+    });
+    expect(adjust).toEqual({
+      kind: 'entity',
+      action: 'adjust',
+      entityType: 'order',
+      entityId: 'o1',
+      adjustments: { quantity: -1 },
+      condition: 'unchangedSince',
+      conditionArgs: { version: 1 },
+    });
+  });
+
+  it('carries the name and args of a transaction entry sent as { name, args }', () => {
+    expect(
+      operations('POST', '/transaction', {
+        operations: [
+          {
+            operation: 'updateEntity',
+            entityType: 'order',
+            entityId: 'o1',
+            payload: { status: 'paid' },
+            condition: { name: 'totalWithin', args: { max: 0 } },
+          },
+          {
+            operation: 'adjustEntity',
+            entityType: 'order',
+            entityId: 'o2',
+            adjustments: { quantity: -1 },
+            condition: { name: 'unchangedSince' },
+          },
+        ],
+      }).map(conditionOf),
+    ).toEqual([
+      { condition: 'totalWithin', conditionArgs: { max: 0 } },
+      { condition: 'unchangedSince', conditionArgs: undefined },
+    ]);
+  });
+
+  it("carries no condition on a transaction's create, which Core runs none on", () => {
+    for (const condition of ['inStock', { name: 'totalWithin', args: {} }]) {
+      const [create] = operations('POST', '/transaction', {
+        operations: [
+          {
+            operation: 'createEntity',
+            entityType: 'order',
+            payload: { status: 'new' },
+            condition,
+          },
+        ],
+      });
+      expect(create).toEqual({
+        kind: 'entity',
+        action: 'create',
+        entityType: 'order',
+        payload: { status: 'new' },
+        operationIndex: 0,
+      });
+    }
+  });
+
+  // Core refuses each of these (isNamedCondition), or in a transaction reads
+  // an empty name as none, so no rule sees them as a condition.
+  const nameless = [
+    { args: { max: 1 } },
+    3,
+    ['totalWithin'],
+    '',
+    '  ',
+    { name: '' },
+    { name: ' ', args: { max: 1 } },
+  ];
+
+  it('carries no condition for one without a name, or with a blank one', () => {
+    for (const $condition of nameless) {
+      const [update] = operations('PATCH', '/entity/order/o1', {
+        status: 'paid',
+        $condition,
+      });
+      expect(conditionOf(update), JSON.stringify($condition)).toEqual({
+        condition: undefined,
+        conditionArgs: undefined,
+      });
+
+      const [adjust] = operations('POST', '/entity/order/o1/adjust', {
+        quantity: -1,
+        $condition,
+      });
+      expect(conditionOf(adjust), JSON.stringify($condition)).toEqual({
+        condition: undefined,
+        conditionArgs: undefined,
+      });
+    }
+
+    expect(
+      operations('POST', '/transaction', {
+        operations: nameless.map((condition) => ({
+          operation: 'adjustEntity',
+          entityType: 'order',
+          entityId: 'o1',
+          adjustments: { quantity: -1 },
+          condition,
+        })),
+      }).map(conditionOf),
+    ).toEqual(
+      nameless.map(() => ({ condition: undefined, conditionArgs: undefined })),
+    );
   });
 });
 

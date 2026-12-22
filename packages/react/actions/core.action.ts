@@ -7,6 +7,7 @@ import type {
 import { produce } from 'immer';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  type NamedCondition,
   type TransactionCreateEntity,
   type TransactionOperation,
   createTransactionCallRequestKey,
@@ -28,6 +29,7 @@ import {
 } from '../lib/search';
 import {
   convertToMap,
+  createMutationCallRequestKey,
   getEntityRequestKey,
   getMutualRequestKey,
   getMutualStateKey,
@@ -833,7 +835,7 @@ const initCoreActions = (
   const editEntity = async <T extends Entity>(
     entityType: T,
     id: string,
-    entity: Partial<DraftEntity<T>>,
+    entity: Partial<DraftEntity<T>> & { $condition?: NamedCondition },
     opts: CommonOptions = {},
   ) => {
     const entityService = makeEntityService(entityType);
@@ -878,7 +880,7 @@ const initCoreActions = (
     entityType: T,
     id: string,
     adjustments: Record<string, number>,
-    opts: CommonOptions = {},
+    opts: CommonOptions & { condition?: NamedCondition } = {},
   ) => {
     const entityService = makeEntityService(entityType);
     const onError = opts.onError ?? defaultOnError;
@@ -959,14 +961,23 @@ const initCoreActions = (
   // editEntity/adjustEntity/deleteEntity already give a single-entity call,
   // so a caller doesn't have to hand-roll cache patching (or force a
   // refetch) just because their write happened to span more than one entity.
-  const executeTransaction = async (
+  const executeTransaction = (
     operations: TransactionOperation[],
     opts: CommonOptions = {},
+  ) => runTransaction(operations, opts);
+
+  // `hookKey`: the key of the useExecuteTransaction that made the call, which
+  // reports its loading and errors whatever operations it sent.
+  const runTransaction = async (
+    operations: TransactionOperation[],
+    opts: CommonOptions = {},
+    hookKey?: string,
   ) => {
     const onError = opts.onError ?? defaultOnError;
     const isInterruptive = opts.isInterruptive ?? true;
     const stateRequestKeys = Array.from(
       new Set([
+        ...(hookKey ? [hookKey] : []),
         getTransactionRequestKey(operations),
         ...operations.flatMap(getTransactionOperationRequestKeys),
       ]),
@@ -1777,10 +1788,10 @@ const initCoreActions = (
     );
   };
 
-  const mergeMutationOptions = (
-    hookOptions: CommonOptions,
-    mutateOptions: CommonOptions,
-  ): CommonOptions => ({
+  const mergeMutationOptions = <O extends CommonOptions>(
+    hookOptions: O,
+    mutateOptions: O,
+  ): O => ({
     ...hookOptions,
     ...mutateOptions,
     ...((hookOptions.feedback || mutateOptions.feedback) && {
@@ -1872,7 +1883,10 @@ const initCoreActions = (
       getEntityRequestKey('edit', entityType, id),
     );
     const mutate = useCallback(
-      (entity: Partial<DraftEntity<T>>, mutateOpts: CommonOptions = {}) =>
+      (
+        entity: Partial<DraftEntity<T>> & { $condition?: NamedCondition },
+        mutateOpts: CommonOptions = {},
+      ) =>
         editEntity(
           entityType,
           id,
@@ -1888,14 +1902,17 @@ const initCoreActions = (
   const useAdjustEntity = <T extends Entity>(
     entityType: T,
     id: string,
-    opts: CommonOptions = {},
+    opts: CommonOptions & { condition?: NamedCondition } = {},
   ) => {
     const optsRef = useLatestRef(opts);
     const mutation = useMutationState(
       getEntityRequestKey('adjust', entityType, id),
     );
     const mutate = useCallback(
-      (adjustments: Record<string, number>, mutateOpts: CommonOptions = {}) =>
+      (
+        adjustments: Record<string, number>,
+        mutateOpts: CommonOptions & { condition?: NamedCondition } = {},
+      ) =>
         adjustEntity(
           entityType,
           id,
@@ -2034,21 +2051,67 @@ const initCoreActions = (
     return { mutate, ...mutation };
   };
 
+  // `mutate()` sends the operations given here at render; `mutate(operations)`
+  // sends the ones it's given, so a handler can build them when it runs. The
+  // hook's loading and errors follow every call made through it: they're
+  // keyed by the render-time operations, as before, or, without any, by a
+  // key of this hook's own.
   const useExecuteTransaction = (
-    operations: TransactionOperation[],
+    operations: TransactionOperation[] = [],
     opts: CommonOptions = {},
   ) => {
     const operationsRef = useLatestRef(operations);
     const optsRef = useLatestRef(opts);
-    const mutation = useMutationState(getTransactionRequestKey(operations));
+    const ownKey = useRef<string | undefined>(undefined);
+    if (!operations.length && !ownKey.current) {
+      ownKey.current = createMutationCallRequestKey('transaction/hook');
+    }
+    const hookKey = operations.length
+      ? getTransactionRequestKey(operations)
+      : (ownKey.current as string);
+    const hookKeyRef = useLatestRef(hookKey);
+    const mutation = useMutationState(hookKey);
+    // Nothing can reach this hook's own key once the hook is gone, so an
+    // error stored under it would never be cleared: drop it on unmount, and
+    // drop one from a call still running then, once it fails. Keys made from
+    // operations are shared with other observers and stay.
+    const isMounted = useRef(false);
+    useEffect(() => {
+      isMounted.current = true;
+      return () => {
+        isMounted.current = false;
+        if (ownKey.current) clearError(ownKey.current);
+      };
+    }, []);
     const mutate = useCallback(
-      (mutateOpts: CommonOptions = {}) =>
-        executeTransaction(
-          operationsRef.current,
-          mergeMutationOptions(optsRef.current, mutateOpts),
-        ),
-      [operationsRef, optsRef],
-    );
+      (
+        operationsOrOpts?: TransactionOperation[] | CommonOptions,
+        mutateOpts: CommonOptions = {},
+      ) => {
+        const sent = Array.isArray(operationsOrOpts)
+          ? operationsOrOpts
+          : operationsRef.current;
+        const callOpts = Array.isArray(operationsOrOpts)
+          ? mutateOpts
+          : (operationsOrOpts ?? {});
+        return runTransaction(
+          sent,
+          mergeMutationOptions(optsRef.current, callOpts),
+          hookKeyRef.current,
+        ).finally(() => {
+          if (!isMounted.current && ownKey.current) {
+            clearError(ownKey.current);
+          }
+        });
+      },
+      [operationsRef, optsRef, hookKeyRef],
+    ) as {
+      (opts?: CommonOptions): ReturnType<typeof runTransaction>;
+      (
+        operations: TransactionOperation[],
+        opts?: CommonOptions,
+      ): ReturnType<typeof runTransaction>;
+    };
 
     return { mutate, ...mutation };
   };

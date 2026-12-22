@@ -134,6 +134,11 @@ export const handler =
           const toUpdateEntityIds = [...existingEntityIds].filter((id) =>
             newMutualIds.has(id),
           );
+          // A link the field keeps is given to the mutualDataProcessor as
+          // stored, so the processor can keep what the link carries.
+          const storedMutuals = new Map(
+            mutuals.items.map((mutual) => [mutual.entityId, mutual]),
+          );
 
           errorContext.existingEntityIds = [...existingEntityIds];
           errorContext.addedEntityIds = addedEntityIds;
@@ -300,27 +305,42 @@ export const handler =
           const updateEntities = await processEntities(
             toUpdateEntityIds,
             async (id) => {
-              const processedMutualData = mutualDataProcessor(
-                mutualIds,
-                new Mutual(
-                  byEntityType,
-                  byEntityId,
-                  byEntity.data,
-                  entityType,
-                  id,
-                  {},
-                  {},
-                ),
-                customContext,
-              );
-              const parsedMutualData = mutualDataSchema
-                ? mutualDataSchema.parse(processedMutualData)
-                : processedMutualData;
-              // Same narrowing as the addEntities branch — an update to an `asEntity` mutual
-              // must not persist the target entity's own further-`mutualFields` keys either.
-              const storedMutualData = asEntityStorageSchema
-                ? asEntityStorageSchema.parse(processedMutualData)
-                : parsedMutualData;
+              // Without a mutualDataProcessor there is nothing to recompute.
+              // `{}` writes no mutualData keys (updateMutual writes only the
+              // keys it's given), so the link keeps its mutualData and only
+              // gets this event's mutualUpdatedAt. That stamp is what stops an
+              // older event that arrives late from deleting the link.
+              let storedMutualData: Record<string, unknown> = {};
+              if (config.mutualDataProcessor) {
+                const stored = storedMutuals.get(id);
+                const toDate = (iso?: string) =>
+                  iso ? new Date(iso) : undefined;
+                const processedMutualData = mutualDataProcessor(
+                  mutualIds,
+                  new Mutual(
+                    byEntityType,
+                    byEntityId,
+                    byEntity.data,
+                    entityType,
+                    id,
+                    stored?.data ?? {},
+                    stored?.mutualData ?? {},
+                    stored?.mutualId,
+                    toDate(stored?.createdAt),
+                    toDate(stored?.updatedAt),
+                    toDate(stored?.mutualUpdatedAt),
+                  ),
+                  customContext,
+                );
+                const parsedMutualData = mutualDataSchema
+                  ? mutualDataSchema.parse(processedMutualData)
+                  : processedMutualData;
+                // Same narrowing as the addEntities branch — an update to an `asEntity` mutual
+                // must not persist the target entity's own further-`mutualFields` keys either.
+                storedMutualData = asEntityStorageSchema
+                  ? asEntityStorageSchema.parse(processedMutualData)
+                  : parsedMutualData;
+              }
               await mutualRepository.updateMutual(
                 byEntityType,
                 byEntityId,

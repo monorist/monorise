@@ -400,6 +400,70 @@ describe('createProxyHandler: refusals', () => {
     );
   });
 
+  it('lets a rule cap the page a listing reads', async () => {
+    const capped = createProxyHandler({
+      config,
+      apiBaseUrl: 'https://core.example.com/',
+      apiKey: 'key',
+      rules: {
+        // A tag listing: one group, at most 50 at a time.
+        store: {
+          list: (operation) =>
+            operation.kind === 'entity' &&
+            operation.group === 'g1' &&
+            operation.limit !== undefined &&
+            operation.limit <= 50,
+        },
+        // An entity listing: searches, which have no page, or at most 50.
+        order: {
+          list: (operation) =>
+            operation.kind === 'entity' &&
+            (operation.query !== undefined ||
+              (operation.limit !== undefined && operation.limit <= 50)),
+        },
+        learner: {
+          mutuals: {
+            course: {
+              read: (operation) =>
+                operation.kind === 'relationship' &&
+                (operation.limit ?? Number.POSITIVE_INFINITY) <= 50,
+            },
+          },
+        },
+      },
+    });
+
+    for (const path of [
+      '/api/core/tag/store/by-region?group=g1&limit=500',
+      '/api/core/tag/store/by-region?group=g1',
+      '/api/core/tag/store/by-region?group=g1&limit=abc',
+      '/api/core/tag/store/by-region?group=g2&limit=10',
+      '/api/core/tag/store/by-region?group=g1&limit=0',
+      // Core trims the query, so this lists every order rather than searching.
+      '/api/core/entity/order?query=%20',
+      '/api/core/mutual/learner/l1/course?limit=51',
+      '/api/core/mutual/learner/l1/course',
+      // Core caps nothing at 0, and returns every relationship.
+      '/api/core/mutual/learner/l1/course?limit=0',
+    ]) {
+      const response = await capped.handle(request('GET', path));
+      expect(response.status, path).toBe(403);
+    }
+    expect(coreFetch).not.toHaveBeenCalled();
+
+    for (const path of [
+      '/api/core/tag/store/by-region?group=g1&limit=50&lastKey=abc',
+      '/api/core/entity/order?query=ann',
+      '/api/core/entity/order?limit=50',
+      '/api/core/mutual/learner/l1/course?limit=20',
+    ]) {
+      coreFetch.mockClear();
+      const response = await capped.handle(request('GET', path));
+      expect(response.status, path).toBe(200);
+      forwarded();
+    }
+  });
+
   it('refuses a relationship field the rules do not allow', async () => {
     expect(
       await read(

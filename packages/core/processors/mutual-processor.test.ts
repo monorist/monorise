@@ -117,6 +117,8 @@ function buildContainer(
   mutualConfig: ReturnType<typeof createMutualConfig>,
   opts: {
     mutualDataProcessor?: (...args: any[]) => Record<string, unknown>;
+    // The field has no mutualDataProcessor at all.
+    noProcessor?: boolean;
     getEntity?: ReturnType<typeof vi.fn>;
     listEntitiesByEntity?: ReturnType<typeof vi.fn>;
     // The processor resolves `asEntity` from the mutual config itself and never reads
@@ -138,8 +140,12 @@ function buildContainer(
             mutual: mutualConfig,
             // Without a processor, mutualDataProcessor defaults to `() => ({})`, which would
             // fail every mutualDataSchema here (all of them require `role`).
-            mutualDataProcessor:
-              opts.mutualDataProcessor ?? (() => ({ role: 'student' })),
+            ...(opts.noProcessor
+              ? {}
+              : {
+                  mutualDataProcessor:
+                    opts.mutualDataProcessor ?? (() => ({ role: 'student' })),
+                }),
           },
         },
       },
@@ -522,5 +528,163 @@ describe("mutual-processor handler — a failed run's retry, against the real lo
     // A duplicate of the run that succeeded is skipped.
     expect((await run(buildEvent())).batchItemFailures).toEqual([]);
     expect(processedEvents()).toHaveLength(1);
+  });
+});
+
+// A field update keeps the links that are still in the list. Their stored
+// mutualData must survive: a processor gets each one as stored, and a field
+// without a processor only stamps them with the event's mutualUpdatedAt.
+describe('mutual-processor handler — links the update keeps', () => {
+  const roles = createMutualConfig({
+    entities: [
+      TestEntity.STUDENT as unknown as EntityType,
+      TestEntity.COURSE as unknown as EntityType,
+    ],
+    mutualDataSchema: z.object({
+      role: z.enum(['student', 'auditor', 'assistant']),
+      invitedBy: z.string().optional(),
+    }),
+  });
+  const stored = (entityId: string, mutualData: Record<string, unknown>) => ({
+    entityId,
+    mutualId: `m-${entityId}`,
+    data: { title: entityId },
+    mutualData,
+    createdAt: '2025-06-01T00:00:00.000Z',
+    updatedAt: '2025-07-01T00:00:00.000Z',
+    mutualUpdatedAt: '2025-08-01T00:00:00.000Z',
+  });
+  const listed = () =>
+    vi.fn().mockResolvedValue({
+      items: [
+        stored('a', { role: 'assistant' }),
+        stored('c', { role: 'auditor', invitedBy: 'teacher-1' }),
+      ],
+    });
+  const updates = (updateMutual: ReturnType<typeof vi.fn>) =>
+    Object.fromEntries(
+      updateMutual.mock.calls.map(([, , , id, toUpdate]) => [id, toUpdate]),
+    );
+  const updatedData = (updateMutual: ReturnType<typeof vi.fn>) =>
+    Object.fromEntries(
+      updateMutual.mock.calls.map(([, , , id, { mutualData }]) => [
+        id,
+        mutualData,
+      ]),
+    );
+
+  it('gives the processor each kept link as stored, so it can keep its data', async () => {
+    const mutualDataProcessor = vi.fn(
+      (_ids: string[], current: { mutualData?: { role?: string } }) =>
+        current.mutualData?.role ? current.mutualData : { role: 'student' },
+    );
+    const { container, mutualRepository } = buildContainer(roles, {
+      mutualDataProcessor,
+      listEntitiesByEntity: listed(),
+    });
+
+    const result = await handler(container)(
+      buildEvent({ mutualIds: ['a', 'c', 'd'] }),
+    );
+
+    expect(result.batchItemFailures).toEqual([]);
+    expect(updatedData(mutualRepository.updateMutual)).toEqual({
+      a: { role: 'assistant' },
+      c: { role: 'auditor', invitedBy: 'teacher-1' },
+    });
+    const keptCall = mutualDataProcessor.mock.calls.find(
+      ([, current]) => (current as { entityId: string }).entityId === 'c',
+    );
+    expect(keptCall?.[1]).toMatchObject({
+      entityId: 'c',
+      mutualId: 'm-c',
+      data: { title: 'c' },
+      mutualData: { role: 'auditor', invitedBy: 'teacher-1' },
+      createdAt: '2025-06-01T00:00:00.000Z',
+      updatedAt: '2025-07-01T00:00:00.000Z',
+      mutualUpdatedAt: '2025-08-01T00:00:00.000Z',
+    });
+    // The new link starts from nothing, as before.
+    expect(mutualRepository.createMutual).toHaveBeenCalledTimes(1);
+  });
+
+  it('still lets a processor that ignores the stored link recompute it', async () => {
+    const { container, mutualRepository } = buildContainer(roles, {
+      mutualDataProcessor: () => ({ role: 'student' }),
+      listEntitiesByEntity: listed(),
+    });
+
+    await handler(container)(buildEvent({ mutualIds: ['a', 'c'] }));
+
+    expect(updatedData(mutualRepository.updateMutual)).toEqual({
+      a: { role: 'student' },
+      c: { role: 'student' },
+    });
+  });
+
+  // Both schemas require `role`; the asEntity one through its createSchema.
+  it.each([
+    [
+      'a mutual',
+      createMutualConfig({
+        entities: [
+          TestEntity.STUDENT as unknown as EntityType,
+          TestEntity.COURSE as unknown as EntityType,
+        ],
+        mutualDataSchema: z.object({ role: z.string() }),
+      }),
+    ],
+    ['an asEntity mutual', mutualWithAsEntity],
+  ])(
+    'only stamps the kept links of %s when the field has no processor, even if the schema requires a field',
+    async (_name, mutualConfig) => {
+      const { container, mutualRepository } = buildContainer(mutualConfig, {
+        noProcessor: true,
+        listEntitiesByEntity: listed(),
+      });
+
+      const result = await handler(container)(
+        buildEvent({ mutualIds: ['a', 'c'] }),
+      );
+
+      expect(result.batchItemFailures).toEqual([]);
+      // `{}` writes no mutualData keys, so each link keeps what it has. The
+      // stamp stops an older event that arrives late from deleting it.
+      expect(updates(mutualRepository.updateMutual)).toEqual({
+        a: { mutualData: {}, mutualUpdatedAt: '2026-01-01T00:00:00.000Z' },
+        c: { mutualData: {}, mutualUpdatedAt: '2026-01-01T00:00:00.000Z' },
+      });
+      // Like any update, the stamp lands only over an older mutualUpdatedAt.
+      for (const call of mutualRepository.updateMutual.mock.calls) {
+        expect(call[5]).toMatchObject({
+          ConditionExpression:
+            'attribute_exists(PK) AND #mutualUpdatedAt < :publishedAt',
+          ExpressionAttributeValues: {
+            ':publishedAt': { S: '2026-01-01T00:00:00.000Z' },
+          },
+        });
+      }
+    },
+  );
+
+  it('still creates a new link next to the kept ones when the field has no processor', async () => {
+    const { container, mutualRepository } = buildContainer(
+      createMutualConfig({
+        entities: [
+          TestEntity.STUDENT as unknown as EntityType,
+          TestEntity.COURSE as unknown as EntityType,
+        ],
+        mutualDataSchema: z.object({ role: z.string() }).partial(),
+      }),
+      { noProcessor: true, listEntitiesByEntity: listed() },
+    );
+
+    const result = await handler(container)(
+      buildEvent({ mutualIds: ['a', 'c', 'd'] }),
+    );
+
+    expect(result.batchItemFailures).toEqual([]);
+    expect(mutualRepository.updateMutual).toHaveBeenCalledTimes(2);
+    expect(mutualRepository.createMutual).toHaveBeenCalledTimes(1);
   });
 });

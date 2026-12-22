@@ -4,6 +4,7 @@ import httpStatus from 'http-status';
 import type { ZodError } from 'zod';
 import { StandardError, StandardErrorCode } from '../../errors/standard-error';
 import type { EntityService } from '../../services/entity.service';
+import { isNamedCondition } from '../../services/resolve-condition';
 
 export class UpdateEntityController {
   constructor(private entityService: EntityService) {}
@@ -17,14 +18,12 @@ export class UpdateEntityController {
     const body = await c.req.json();
     const { $condition: condition, $where: where, ...entityPayload } = body;
 
-    if (condition !== undefined) {
-      if (typeof condition !== 'string' || condition.trim().length === 0) {
-        c.status(httpStatus.BAD_REQUEST);
-        return c.json({
-          code: 'API_VALIDATION_ERROR',
-          message: '$condition must be a non-empty string',
-        });
-      }
+    if (condition !== undefined && !isNamedCondition(condition)) {
+      c.status(httpStatus.BAD_REQUEST);
+      return c.json({
+        code: 'API_VALIDATION_ERROR',
+        message: '$condition must be a condition name, or { name, args }',
+      });
     }
 
     const errorContext: any = {

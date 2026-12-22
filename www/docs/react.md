@@ -338,7 +338,7 @@ An explicit key changes HTTP deduplication only; the hook continues to expose st
 
 `createMutual` hook state is target-specific. If you manually observe it with `getMutualRequestKey`, include the target ID: `getMutualRequestKey('create', byType, entityType, byId, entityId)`. The previous four-argument key remains active for backwards compatibility, but it observes every create from that source rather than one target.
 
-Transactions have the same interface. Operations are bound when the hook is created:
+Transactions have the same interface. Operations can be bound when the hook is created:
 
 ```tsx
 import { transactional as tx, useExecuteTransaction } from 'monorise/react';
@@ -351,7 +351,23 @@ const transaction = useExecuteTransaction([
 await transaction.mutate();
 ```
 
-While it runs, `transaction.isLoading` is true and each contained operation also activates its matching entity or mutual mutation hook.
+Or given to `mutate`, so a handler can build them from what it was just given:
+
+```tsx
+const transaction = useExecuteTransaction();
+
+const onSubmit = async ({ productId, quantity }: OrderForm) => {
+  await transaction.mutate(
+    [
+      tx.createEntity(Entity.ORDER, { productId, quantity }),
+      tx.adjustEntity(Entity.PRODUCT, productId, { stock: -quantity }),
+    ],
+    { feedback: { success: 'Order placed' } },
+  );
+};
+```
+
+`mutate(opts)` still sends the operations given to the hook. Either way, while a call runs, `transaction.isLoading` is true, its failure shows in `transaction.error`, and each contained operation also activates its matching entity or mutual mutation hook. A hook created without operations keys its state by a key of its own (`transaction.requestKey`), so two such hooks don't share it, and an error stored under that key is dropped when the hook unmounts, as is one from a call that fails after. The same operations make the same request, so a retry that builds them again sends the same transaction.
 
 ### Utility hooks
 
@@ -418,6 +434,15 @@ await editEntity(Entity.POST, postId, {
 ```
 
 `$condition` is always **optional** for `editEntity` — omitting it performs an unconditioned update (current behavior). If the condition is not met, the API returns a 409 Conflict error.
+
+A condition declared with `args` takes values from the client. Send `{ name, args }` instead of the bare name ([Conditions that take args](/concepts/entities#conditions-that-take-args)):
+
+```ts
+await editEntity(Entity.EVENT, eventId, {
+  capacity: 20,
+  $condition: { name: 'withinCapacity', args: { max: 20 } },
+});
+```
 
 ::: warning
 `editEntity` also supports a legacy `$where` key that takes raw condition operators directly (e.g. `{ $where: { status: { $eq: 'draft' } } }`). It's deprecated and **disabled by default** — raw operators let a client probe field existence or values via the response status, which `$condition` is designed to prevent. Only enable it per-entity via `allowLegacyWhere: true` in that entity's config if you trust the caller.
@@ -494,6 +519,14 @@ if (error) {
 
 Conditions are resolved **server-side** — the client only sends the condition name, never raw operators. This prevents clients from bypassing or modifying the condition logic.
 
+A condition declared with `args` also takes values, checked against its schema before it runs ([Conditions that take args](/concepts/entities#conditions-that-take-args)):
+
+```ts
+await adjustEntity(Entity.EVENT, eventId, { seatsTaken: 1 }, {
+  condition: { name: 'takeSeat', args: { version } },
+});
+```
+
 Supported operators in conditions: `$eq`, `$ne`, `$gt`, `$lt`, `$gte`, `$lte`, `$exists`, `$beginsWith`.
 
 Conditions are enforced at the database level via DynamoDB ConditionExpressions — they cannot be bypassed by the frontend.
@@ -509,7 +542,7 @@ import { coreService, transactional } from 'monorise/react';
 
 await coreService.transaction([
   transactional.createEntity(Entity.ORDER, { customerId: '...', total: 5000 }),
-  transactional.adjustEntity(Entity.WALLET, walletId, { balance: -5000, $condition: 'withdraw' }),
+  transactional.adjustEntity(Entity.WALLET, walletId, { balance: -5000 }, { condition: 'withdraw' }),
 ]);
 ```
 
@@ -520,7 +553,7 @@ const tx = transactional;
 
 await coreService.transaction([
   tx.createEntity(Entity.ORDER, { customerId: '...', total: 5000 }),
-  tx.adjustEntity(Entity.WALLET, walletId, { balance: -5000, $condition: 'withdraw' }),
+  tx.adjustEntity(Entity.WALLET, walletId, { balance: -5000 }, { condition: 'withdraw' }),
   tx.updateEntity(Entity.POST, postId, { status: 'published', $condition: 'publish' }),
   tx.deleteEntity(Entity.PRODUCT, productId),
 ]);
@@ -538,7 +571,13 @@ await coreService.transaction([
 | `updateMutual` | Patch a link's mutual data, validated the same way as the standalone `editMutual` |
 | `deleteMutual` | Unlink two entities |
 
-**Conditions**: `adjustEntity` and `updateEntity` support the `condition` field, referencing `adjustmentConditions` or `updateConditions` defined in the entity config.
+**Conditions**: `adjustEntity` and `updateEntity` support the `condition` field, referencing `adjustmentConditions` or `updateConditions` defined in the entity config. `tx.updateEntity` takes it as `$condition` in the payload, and `tx.adjustEntity` in its options, since every key among the amounts is a number. Either takes the name, or `{ name, args }` for a condition that declares args:
+
+```ts
+tx.adjustEntity(Entity.EVENT, eventId, { seatsTaken: 1 }, {
+  condition: { name: 'takeSeat', args: { version } },
+});
+```
 
 **Mutuals in a transaction**: `createMutual`, `updateMutual` and `deleteMutual` take the same arguments, in the same order, as the standalone `createMutual`, `editMutual` and `deleteMutual` ([Mutual actions](#mutual-actions)). They let a link change commit together with an entity change — for example, removing a member while keeping a counter that must never drop below one:
 
@@ -547,7 +586,7 @@ import { executeTransaction, transactional as tx } from 'monorise/react';
 
 // adjustmentConditions: { leave: { memberCount: { $gte: 2 } } }
 await executeTransaction([
-  tx.adjustEntity(Entity.TEAM, teamId, { memberCount: -1, $condition: 'leave' }),
+  tx.adjustEntity(Entity.TEAM, teamId, { memberCount: -1 }, { condition: 'leave' }),
   tx.deleteMutual(Entity.USER, Entity.TEAM, userId, teamId),
 ]);
 ```
@@ -568,9 +607,9 @@ Each transaction call gets a unique request key by default, including when its o
 
 For reactive transaction state, use [`useExecuteTransaction`](#mutation-hooks). The hook observes a stable transaction key while each HTTP call remains unique by default.
 
-**DynamoDB limits**: Maximum 100 items per transaction. Each `createEntity` uses 2+ items (main record + list index + unique fields). `createMutual`, `updateMutual` and `deleteMutual` use 3 items each (plus the projection's items for an `asEntity` mutual). Other operations use 1 item each. A transaction can't touch the same record twice, so one link can only be created, updated or deleted once per transaction. A `createMutual` reads both entities before the commit, so it can't link to an entity created in the same transaction.
+**DynamoDB limits**: Maximum 100 items per transaction. Each `createEntity` uses 2+ items (main record + list index + unique fields). `createMutual`, `updateMutual` and `deleteMutual` use 3 items each (plus the projection's items for an `asEntity` mutual). `deleteEntity` uses 1 item plus one per unique value the entity holds. Other operations use 1 item each. A transaction can't touch the same record twice, so one link can only be created, updated or deleted once per transaction, and an entity can't be deleted in the transaction that creates another with one of its unique values (`400 TRANSACTION_VALIDATION_ERROR`): make the delete a separate call first. A `createMutual` reads both entities before the commit, so it can't link to an entity created in the same transaction.
 
-**Atomicity**: If any operation fails (condition violation, duplicate unique field, missing entity for delete), the entire transaction is rolled back — no partial writes. A `createMutual` for an already-linked pair fails with `409 MUTUAL_EXISTS`, and an `updateMutual` or `deleteMutual` for an unlinked pair with `404 MUTUAL_NOT_FOUND`. A `createMutual` can link to an entity that a `createEntity` in the same transaction creates, as long as that operation sets the `entityId`.
+**Atomicity**: If any operation fails (condition violation, duplicate unique field, missing entity for delete), the entire transaction is rolled back — no partial writes. A `createEntity` whose unique field's value another entity holds fails with `409 UNIQUE_VALUE_EXISTS`, naming the field as a standalone create does. Any other failed condition fails with `409 TRANSACTION_FAILED`. A transaction that meets another write to one of its items at the same moment is run again, up to twice, and fails with `409 TRANSACTION_CONFLICT` only if the conflict outlasts that. A `createMutual` for an already-linked pair fails with `409 MUTUAL_EXISTS`, and an `updateMutual` or `deleteMutual` for an unlinked pair with `404 MUTUAL_NOT_FOUND`. A `createMutual` can link to an entity that a `createEntity` in the same transaction creates, as long as that operation sets the `entityId`.
 
 **Events**: Events (`ENTITY_CREATED`, `ENTITY_UPDATED`, `ENTITY_DELETED`, and the same mutual events the standalone `createMutual`/`editMutual`/`deleteMutual` publish) are published only after the transaction commits successfully. Replication, tag, and mutual processors work normally.
 
