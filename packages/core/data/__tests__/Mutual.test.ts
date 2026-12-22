@@ -287,15 +287,25 @@ describe('Mutual Repository', () => {
       { data: updatedProductData },
     );
 
-    await replicateData(streamHandler, replicationHandler);
-
-    // Get the mutual and verify it has the updated product data
-    const updatedMutual = await mutualRepository.getMutual(
-      createdUser.entityType,
-      createdUser.entityId as string,
-      createdProduct.entityType,
-      createdProduct.entityId as string,
-    );
+    // The update's stream record can take a moment to appear, and one read of
+    // the stream then replicates nothing. So replicate until the relationship
+    // shows the new data, for up to 10 seconds.
+    const readMutual = () =>
+      mutualRepository.getMutual(
+        createdUser.entityType,
+        createdUser.entityId as string,
+        createdProduct.entityType,
+        createdProduct.entityId as string,
+      );
+    const deadline = Date.now() + 10_000;
+    let updatedMutual = await readMutual();
+    while (updatedMutual.data.price !== 15 && Date.now() < deadline) {
+      await replicateData(streamHandler, replicationHandler);
+      updatedMutual = await readMutual();
+      if (updatedMutual.data.price !== 15) {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+    }
 
     expect(updatedMutual.data).toEqual(updatedProductData);
     expect(updatedMutual.data.price).toBe(15);
@@ -398,5 +408,53 @@ describe('Mutual Repository — updateMutual', () => {
       'prod-1',
     );
     expect(updated.mutualData).toEqual({ unit: 3, note: 'gift' });
+  });
+
+  // What updateMutual does with a kept relationship's mutualData, once the
+  // processor's result has passed the field's schema (see the processor
+  // tests): merged one level deep, with no way to remove a key.
+  it('replaces a returned key whole, stores null, and fails on undefined', async () => {
+    await repository.createMutual(
+      user,
+      'user-2',
+      { name: 'Bea' },
+      product,
+      'prod-2',
+      { name: 'Product B' },
+      { role: 'auditor', prefs: { email: true, sms: true }, note: 'gift' },
+    );
+    const stored = async () =>
+      (await repository.getMutual(user, 'user-2', product, 'prod-2'))
+        .mutualData;
+
+    await repository.updateMutual(user, 'user-2', product, 'prod-2', {
+      mutualData: { role: 'assistant', prefs: { email: false } },
+    });
+    // `prefs` is replaced, not merged: `sms` is gone. `note` is kept.
+    expect(await stored()).toEqual({
+      role: 'assistant',
+      prefs: { email: false },
+      note: 'gift',
+    });
+
+    await repository.updateMutual(user, 'user-2', product, 'prod-2', {
+      mutualData: { note: null },
+    });
+    expect(await stored()).toEqual({
+      role: 'assistant',
+      prefs: { email: false },
+      note: null,
+    });
+
+    await expect(
+      repository.updateMutual(user, 'user-2', product, 'prod-2', {
+        mutualData: { note: undefined },
+      }),
+    ).rejects.toThrow(/removeUndefinedValues/);
+    expect(await stored()).toEqual({
+      role: 'assistant',
+      prefs: { email: false },
+      note: null,
+    });
   });
 });

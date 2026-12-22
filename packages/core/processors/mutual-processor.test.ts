@@ -573,6 +573,51 @@ describe('mutual-processor handler — links the update keeps', () => {
       ]),
     );
 
+  // A kept link's result is parsed with the field's mutualDataSchema before
+  // updateMutual merges it: undeclared keys are dropped and defaults filled in.
+  it("parses a kept link's result with the mutualDataSchema before writing it", async () => {
+    const withDefault = createMutualConfig({
+      entities: [
+        TestEntity.STUDENT as unknown as EntityType,
+        TestEntity.COURSE as unknown as EntityType,
+      ],
+      mutualDataSchema: z.object({
+        role: z.enum(['student', 'auditor', 'assistant']).default('student'),
+        invitedBy: z.string().optional(),
+      }),
+    });
+    const { container, mutualRepository } = buildContainer(withDefault, {
+      mutualDataProcessor: () => ({ invitedBy: 'teacher-2', extra: 'x' }),
+      listEntitiesByEntity: listed(),
+    });
+
+    const result = await handler(container)(
+      buildEvent({ mutualIds: ['a', 'c'] }),
+    );
+
+    expect(result.batchItemFailures).toEqual([]);
+    // `extra` is dropped, and the default fills `role`, replacing what's stored.
+    expect(updatedData(mutualRepository.updateMutual)).toEqual({
+      a: { role: 'student', invitedBy: 'teacher-2' },
+      c: { role: 'student', invitedBy: 'teacher-2' },
+    });
+  });
+
+  it('writes nothing, and fails the event, when the mutualDataSchema refuses a result', async () => {
+    const { container, mutualRepository } = buildContainer(roles, {
+      // `role` is required, so leaving it out isn't "keep what's stored".
+      mutualDataProcessor: () => ({ invitedBy: 'teacher-2' }),
+      listEntitiesByEntity: listed(),
+    });
+
+    const result = await handler(container)(
+      buildEvent({ mutualIds: ['a', 'c'] }),
+    );
+
+    expect(result.batchItemFailures).toHaveLength(1);
+    expect(mutualRepository.updateMutual).not.toHaveBeenCalled();
+  });
+
   it('gives the processor each kept link as stored, so it can keep its data', async () => {
     const mutualDataProcessor = vi.fn(
       (_ids: string[], current: { mutualData?: { role?: string } }) =>
