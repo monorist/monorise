@@ -19,6 +19,10 @@ import {
   writeSearchManifest,
 } from './search-manifest';
 
+// The one generator for monorise's .monorise files: the shipped CLI
+// (cli.ts) and the commands use it, so a check or a generated type can't
+// exist in one and not the other.
+
 function kebabToCamel(str: string): string {
   return str.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
 }
@@ -28,50 +32,6 @@ function kebabToPascal(kebab: string): string {
     .split('-')
     .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
     .join('');
-}
-
-function generateMutualDataMappingDeclarations(
-  mutualPairs: {
-    byEnumKey: string;
-    entityEnumKey: string;
-    variableName: string;
-    fieldKey: string;
-  }[],
-): string {
-  if (mutualPairs.length === 0) return '';
-
-  // Group by byEnumKey → { entityEnumKey: schemaPath }
-  const grouped = new Map<string, string[]>();
-  for (const pair of mutualPairs) {
-    const schemaPath = `z.infer<(typeof ${pair.variableName})['mutual']['mutualFields']['${pair.fieldKey}']['mutual']['mutualDataSchema']>`;
-    const entry = `[Entity.${pair.entityEnumKey}]: ${schemaPath};`;
-    if (!grouped.has(pair.byEnumKey)) {
-      grouped.set(pair.byEnumKey, []);
-    }
-    grouped.get(pair.byEnumKey)!.push(entry);
-  }
-
-  const mappingEntries = Array.from(grouped.entries())
-    .map(
-      ([enumKey, entries]) =>
-        `    [Entity.${enumKey}]: {\n      ${entries.join('\n      ')}\n    };`,
-    )
-    .join('\n');
-
-  const block = `
-  export interface MutualDataMapping {
-${mappingEntries}
-  }`;
-
-  return `
-declare module '@monorise/react' {
-${block}
-}
-
-declare module 'monorise/react' {
-${block}
-}
-`;
 }
 
 export async function generateConfigFile(
@@ -84,8 +44,13 @@ export async function generateConfigFile(
   const configOutputPath = path.join(monoriseOutputDir, 'config.ts');
   const initialConfigContent = `
 export enum Entity {}
+export default {};
 `;
   fs.writeFileSync(configOutputPath, initialConfigContent);
+  fs.writeFileSync(
+    path.join(monoriseOutputDir, 'index.ts'),
+    `export * from './config';\nexport { default } from './config';\n`,
+  );
 
   const files = listConfigFiles(
     configDir,
@@ -109,16 +74,6 @@ export enum Entity {}
     [];
   const searchConfigs: { name: string; search?: unknown }[] = [];
 
-  // Track mutual pairs for MutualDataMapping codegen and duplicate detection
-  // Each entry: { byEnumKey, entityEnumKey, variableName, fieldKey, mutualRef }
-  const mutualPairs: {
-    byEnumKey: string;
-    entityEnumKey: string;
-    variableName: string;
-    fieldKey: string;
-    mutualRef: any;
-    file: string;
-  }[] = [];
   // Map of normalized pair key → first seen mutualRef for duplicate detection
   const seenMutualPairs = new Map<string, { mutualRef: any; file: string; fieldKey: string }>();
 
@@ -182,7 +137,7 @@ export enum Entity {}
       entityWithEmailAuthEntries.push(`Entity.${enumKey}`);
     }
 
-    // Collect mutual pairs for codegen and duplicate detection
+    // Check each mutual config, and the pairs they're wired for
     if (config.mutual?.mutualFields) {
       for (const [fieldKey, fieldConfig] of Object.entries(config.mutual.mutualFields) as [string, any][]) {
         // Entered whenever there's something to validate: either a `mutualDataSchema` (the
@@ -190,20 +145,18 @@ export enum Entity {}
         // createMutualConfig — always implies a derived `mutualDataSchema` too, but a hand-rolled
         // config bypassing the factory could set `asEntity` alone). Gating on `mutualDataSchema`
         // alone (as before) let exactly that hand-rolled shape — `asEntity` set,
-        // `mutualDataSchema` entirely omitted — skip this whole block silently: no build-time
-        // error, and no `mutualPairs.push` below either (so no `MutualDataMapping` codegen for
-        // that mutual). The check immediately below closes that gap.
+        // `mutualDataSchema` entirely omitted — skip this whole block silently, with no
+        // build-time error. The check immediately below closes that gap.
         if (fieldConfig.mutual?.mutualDataSchema || fieldConfig.mutual?.asEntity) {
           const targetName = fieldConfig.entityType as string;
-          const entityEnumKey = targetName.toUpperCase().replace(/-/g, '_');
 
           // A hand-rolled `MutualConfig` object (bypassing `createMutualConfig`) can set
           // `asEntity` while leaving `mutualDataSchema` out entirely — not merely mismatched,
           // just absent. `createMutualConfig` itself always derives and populates
           // `mutualDataSchema` from `asEntity.finalSchema` when `asEntity` is set, so a config
           // reaching here with `asEntity` but no `mutualDataSchema` could only have been built by
-          // hand. Every check below (and `mutualPairs.push`) assumes `mutualDataSchema` exists,
-          // so this must fire before any of them run.
+          // hand. Every check below assumes `mutualDataSchema` exists, so this must fire before
+          // any of them run.
           if (fieldConfig.mutual.asEntity && !fieldConfig.mutual.mutualDataSchema) {
             throw new Error(
               `Mutual config has 'asEntity' set but 'mutualDataSchema' is missing in ${file} ` +
@@ -264,19 +217,33 @@ export enum Entity {}
             );
           }
           seenMutualPairs.set(pairKey, { mutualRef: fieldConfig.mutual, file, fieldKey });
-
-          mutualPairs.push({
-            byEnumKey: enumKey,
-            entityEnumKey,
-            variableName,
-            fieldKey,
-            mutualRef: fieldConfig.mutual,
-            file,
-          });
         }
       }
     }
   }
+
+  // Detect whether the consumer uses the combined 'monorise' package or scoped '@monorise/*' packages
+  const usesCombinedPackage = detectCombinedPackage(projectRoot);
+
+  // Build module augmentation block
+  const augmentationBlock = (moduleName: string) => `
+declare module '${moduleName}' {
+  export enum Entity {
+    ${enumEntries.join(',\n    ')}
+  }
+
+  ${typeEntries.join('\n  ')}
+
+  export interface EntitySchemaMap {
+    ${schemaMapEntries.join('\n    ')}
+  }
+${apiKeyTypeDeclarations(apiKeyTypeEntities)}
+}`;
+
+  // Augment the correct module based on which package is installed
+  const moduleAugmentations = usesCombinedPackage
+    ? augmentationBlock('monorise/base')
+    : augmentationBlock('@monorise/base');
 
   const configOutputContent = `
 import type { z } from 'zod';
@@ -325,33 +292,7 @@ const config = {
 };
 
 export default config;
-
-declare module '@monorise/base' {
-  export enum Entity {
-    ${enumEntries.join(',\n    ')}
-  }
-
-  ${typeEntries.join('\n  ')}
-
-  export interface EntitySchemaMap {
-    ${schemaMapEntries.join('\n    ')}
-  }
-${apiKeyTypeDeclarations(apiKeyTypeEntities)}
-}
-
-declare module 'monorise/base' {
-  export enum Entity {
-    ${enumEntries.join(',\n    ')}
-  }
-
-  ${typeEntries.join('\n  ')}
-
-  export interface EntitySchemaMap {
-    ${schemaMapEntries.join('\n    ')}
-  }
-${apiKeyTypeDeclarations(apiKeyTypeEntities)}
-}
-${generateMutualDataMappingDeclarations(mutualPairs)}
+${moduleAugmentations}
 `;
 
   fs.writeFileSync(configOutputPath, configOutputContent);
@@ -363,10 +304,21 @@ ${generateMutualDataMappingDeclarations(mutualPairs)}
     searchDefaults,
   );
   console.log('Successfully generated config.ts!');
+
+  // Also generate index.ts re-exporting everything from config.ts, so consumers
+  // can import from '#/monorise' directly instead of '#/monorise/config'.
+  // config.ts keeps being generated for backward compatibility.
+  const indexOutputPath = path.join(monoriseOutputDir, 'index.ts');
+  fs.writeFileSync(
+    indexOutputPath,
+    `export * from './config';\nexport { default } from './config';\n`,
+  );
+  console.log('Successfully generated index.ts!');
+
   return configOutputPath;
 }
 
-async function generateHandleFile(
+export async function generateHandleFile(
   monoriseConfig: { customRoutes?: string; configDir: string },
   projectRoot: string,
   monoriseOutputDir: string,
@@ -375,52 +327,41 @@ async function generateHandleFile(
   const handleOutputPath = path.join(monoriseOutputDir, 'handle.ts');
   const customRoutesPath = monoriseConfig.customRoutes;
 
-  if (!customRoutesPath) {
-    throw new Error(
-      "monorise.config.ts must define 'customRoutes' (e.g., './src/app') for handle.ts generation.",
+  let routesImportLine = '';
+  let appHandlerPayload = '{}'; // Default to an empty object for appHandler if no custom routes
+
+  if (customRoutesPath) {
+    const absoluteCustomRoutesPath = path.resolve(
+      projectRoot,
+      customRoutesPath,
     );
-  }
 
-  const absoluteCustomRoutesPath = path.resolve(projectRoot, customRoutesPath);
+    if (
+      !fs.existsSync(absoluteCustomRoutesPath) &&
+      !fs.existsSync(`${absoluteCustomRoutesPath}.ts`) &&
+      !fs.existsSync(`${absoluteCustomRoutesPath}.js`)
+    ) {
+      throw new Error(
+        `Custom routes file not found: '${absoluteCustomRoutesPath}'. Please ensure 'customRoutes' in monorise.config.ts points to a valid file.`,
+      );
+    }
 
-  if (
-    !fs.existsSync(absoluteCustomRoutesPath) &&
-    !fs.existsSync(`${absoluteCustomRoutesPath}.ts`) &&
-    !fs.existsSync(`${absoluteCustomRoutesPath}.js`)
-  ) {
-    throw new Error(
-      `Custom routes file not found: '${absoluteCustomRoutesPath}'. Please ensure 'customRoutes' in monorise.config.ts points to a valid file.`,
+    let relativePathToRoutes = path.relative(
+      monoriseOutputDir,
+      absoluteCustomRoutesPath,
     );
-  }
-
-  let routesModule;
-  try {
-    routesModule = await import(absoluteCustomRoutesPath);
-  } catch (e: any) {
-    throw new Error(
-      `Failed to load custom routes file at '${absoluteCustomRoutesPath}'. Ensure it's a valid JavaScript/TypeScript module. Error: ${e.message}`,
+    relativePathToRoutes = relativePathToRoutes.replace(
+      /\.(ts|js|mjs|cjs)$/,
+      '',
     );
+
+    // If custom routes are provided, include the import statement and pass 'routes' to appHandler
+    routesImportLine = `import routes from '${relativePathToRoutes}';`;
+    appHandlerPayload = '{ routes }';
   }
+  // If customRoutesPath is not provided, routesImportLine remains empty and appHandlerPayload remains `{}`
 
-  const routesExport = routesModule.default;
-
-  if (
-    !routesExport ||
-    (typeof routesExport !== 'function' && typeof routesExport !== 'object') ||
-    routesExport === null ||
-    !('get' in routesExport && 'post' in routesExport && 'use' in routesExport)
-  ) {
-    throw new Error(
-      `Custom routes file at '${absoluteCustomRoutesPath}' must default export an instance of Hono (or an object with .get, .post, .use methods).`,
-    );
-  }
-
-  let relativePathToRoutes = path.relative(
-    monoriseOutputDir,
-    absoluteCustomRoutesPath,
-  );
-  relativePathToRoutes = relativePathToRoutes.replace(/\.(ts|js|mjs|cjs)$/, '');
-
+  // Detect whether the consumer uses the combined 'monorise' package or scoped '@monorise/*' packages
   const usesCombinedPackage = detectCombinedPackage(projectRoot);
   const coreImportPath = usesCombinedPackage ? 'monorise/core' : '@monorise/core';
   const apiKeyPolicies = apiKeyPoliciesHandleParts(
@@ -432,10 +373,7 @@ async function generateHandleFile(
 import CoreFactory, { analyticsMaterializationProcessor, analyticsModelProcessor, analyticsQueryHandler as createAnalyticsQueryHandler, analyticsViewProcessor } from '${coreImportPath}';
 import config from './config';
 import analyticsManifest from './analytics-manifest.json';
-import routes from '${relativePathToRoutes}';
-${apiKeyPolicies.importLine}
-
-const coreFactory = new CoreFactory(${apiKeyPolicies.coreFactoryArg});
+${routesImportLine ? `${routesImportLine}\n` : ''}${apiKeyPolicies.importLine ? `${apiKeyPolicies.importLine}\n` : ''}const coreFactory = new CoreFactory(${apiKeyPolicies.coreFactoryArg});
 
 export const replicationHandler = coreFactory.replicationProcessor;
 export const searchReindexHandler = coreFactory.searchReindexProcessor;
@@ -448,7 +386,7 @@ export const analyticsViewHandler = analyticsViewProcessor;
 export const mutualHandler = coreFactory.mutualProcessor;
 export const tagHandler = coreFactory.tagProcessor;
 export const treeHandler = coreFactory.prejoinProcessor;
-export const appHandler = coreFactory.appHandler({ routes });
+export const appHandler = coreFactory.appHandler(${appHandlerPayload});
 
 // WebSocket handlers (wrapped with DependencyContainer for SST to resolve)
 export const wsConnect = coreFactory.wsConnect;
@@ -464,9 +402,9 @@ export const wsBroadcast = coreFactory.wsBroadcast;
 
 // What `monorise dev` watches: the entity configs, and the policy file,
 // which lives outside them.
-type GeneratedFrom = { configDir: string; apiKeysFile?: string };
+export type GeneratedFrom = { configDir: string; apiKeysFile?: string };
 
-async function generateFiles(rootPath?: string): Promise<GeneratedFrom> {
+export async function generateFiles(rootPath?: string): Promise<GeneratedFrom> {
   const baseDir = rootPath ? path.resolve(rootPath) : process.cwd();
   const configFilePathTS = path.join(baseDir, 'monorise.config.ts');
   const configFilePathJS = path.join(baseDir, 'monorise.config.js');
@@ -486,7 +424,7 @@ async function generateFiles(rootPath?: string): Promise<GeneratedFrom> {
   const monoriseConfigModule = await import(configFilePath);
   const monoriseConfig = monoriseConfigModule.default;
 
-  const configDir = path.resolve(monoriseConfig.configDir);
+  const configDir = path.resolve(projectRoot, monoriseConfig.configDir);
   const monoriseOutputDir = path.join(projectRoot, '.monorise');
 
   fs.mkdirSync(monoriseOutputDir, { recursive: true });
@@ -511,7 +449,9 @@ async function generateFiles(rootPath?: string): Promise<GeneratedFrom> {
     );
     fs.appendFileSync(
       configOutputPath,
-      routePermissionDeclarations(policies, ['@monorise/base', 'monorise/base']),
+      routePermissionDeclarations(policies, [
+        detectCombinedPackage(projectRoot) ? 'monorise/base' : '@monorise/base',
+      ]),
     );
   }
   await generateHandleFile(

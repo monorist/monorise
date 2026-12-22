@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { generateConfigFile } from './generate';
+import { detectCombinedPackage } from './detect-package';
+import { generateConfigFile, generateFiles } from './generate';
 
 const dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -261,6 +262,168 @@ test('generateConfigFile explains that a shared module in a subdirectory is load
       () => generateConfigFile(configDir, outDir),
       /payment\/schemas\.ts must default export an entity config\. .*keep shared modules outside configDir/,
     );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// `generateFiles` is what `monorise dev` and `monorise build` run (cli.ts
+// imports it), so the mutual checks reach the shipped CLI, not only
+// `generateConfigFile` called directly.
+function makeProject(files: Record<string, string>) {
+  const { root, configDir } = makeFixtureDirs();
+  fs.writeFileSync(
+    path.join(root, 'monorise.config.ts'),
+    `export default { configDir: './config' };\n`,
+  );
+  for (const [name, content] of Object.entries(files)) {
+    const fullPath = path.join(configDir, name);
+    fs.mkdirSync(path.dirname(fullPath), { recursive: true });
+    fs.writeFileSync(fullPath, content);
+  }
+  return root;
+}
+
+test('generateFiles, as the CLI runs it, refuses conflicting mutual configs for one pair', async () => {
+  const root = makeProject({
+    'student.ts': `
+      import { z } from 'zod';
+      const studentSide = { entities: ['student', 'course'], mutualDataSchema: z.object({ role: z.string() }) };
+      export default {
+        name: 'student',
+        displayName: 'Student',
+        baseSchema: z.object({ name: z.string() }).partial(),
+        mutual: {
+          mutualSchema: z.object({ courseIds: z.string().array() }).partial(),
+          mutualFields: { courseIds: { entityType: 'course', mutual: studentSide } },
+        },
+      };
+    `,
+    // In a subdirectory, so the error names the file by its path in configDir.
+    'catalog/course.ts': `
+      import { z } from 'zod';
+      const courseSide = { entities: ['course', 'student'], mutualDataSchema: z.object({ role: z.string() }) };
+      export default {
+        name: 'course',
+        displayName: 'Course',
+        baseSchema: z.object({ title: z.string() }).partial(),
+        mutual: {
+          mutualSchema: z.object({ studentIds: z.string().array() }).partial(),
+          mutualFields: { studentIds: { entityType: 'student', mutual: courseSide } },
+        },
+      };
+    `,
+  });
+
+  try {
+    await assert.rejects(
+      generateFiles(root),
+      /Conflicting mutual configs for entity pair \[student, course\]: found in student\.ts \(field: courseIds\) and catalog\/course\.ts \(field: studentIds\)\. Use the same createMutualConfig instance for both sides\./,
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('generateFiles, as the CLI runs it, refuses a mutual whose declared entities differ from its wiring', async () => {
+  const root = makeProject({
+    'student.ts': `
+      import { z } from 'zod';
+      const tutoring = { entities: ['student', 'teacher'], mutualDataSchema: z.object({ role: z.string() }) };
+      export default {
+        name: 'student',
+        displayName: 'Student',
+        baseSchema: z.object({ name: z.string() }).partial(),
+        mutual: {
+          mutualSchema: z.object({ courseIds: z.string().array() }).partial(),
+          mutualFields: { courseIds: { entityType: 'course', mutual: tutoring } },
+        },
+      };
+    `,
+    'course.ts': `
+      import { z } from 'zod';
+      export default {
+        name: 'course',
+        displayName: 'Course',
+        baseSchema: z.object({ title: z.string() }).partial(),
+      };
+    `,
+  });
+
+  try {
+    await assert.rejects(
+      generateFiles(root),
+      /Mutual config entities mismatch in student\.ts \(field: courseIds\): declared entities \[student, teacher\] but wired as \[student, course\]/,
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// The generated config.ts augments only the base package the project
+// installs: it declares nothing for a React package, which a backend-only
+// program that type-checks config.ts may not load or have installed.
+test('generateFiles, as the CLI runs it, builds a mutual shared by both sides and augments only the installed base package', async () => {
+  const root = makeProject({
+    'student.ts': `
+      import { createEntityConfig } from '@monorise/base';
+      import { z } from 'zod';
+      import enrollment from '../mutuals/enrollment';
+      export default createEntityConfig({
+        name: 'student',
+        displayName: 'Student',
+        baseSchema: z.object({ name: z.string() }).partial(),
+        mutual: {
+          mutualSchema: z.object({ courseIds: z.string().array() }).partial(),
+          mutualFields: { courseIds: { entityType: 'course', mutual: enrollment } },
+        },
+      });
+    `,
+    'course.ts': `
+      import { createEntityConfig } from '@monorise/base';
+      import { z } from 'zod';
+      import enrollment from '../mutuals/enrollment';
+      export default createEntityConfig({
+        name: 'course',
+        displayName: 'Course',
+        baseSchema: z.object({ title: z.string() }).partial(),
+        mutual: {
+          mutualSchema: z.object({ studentIds: z.string().array() }).partial(),
+          mutualFields: { studentIds: { entityType: 'student', mutual: enrollment } },
+        },
+      });
+    `,
+  });
+
+  try {
+    // Outside configDir, which loads every .ts file as an entity config.
+    fs.mkdirSync(path.join(root, 'mutuals'));
+    fs.writeFileSync(
+      path.join(root, 'mutuals', 'enrollment.ts'),
+      `
+      import { createMutualConfig } from '@monorise/base';
+      import { z } from 'zod';
+      export default createMutualConfig({
+        entities: ['student', 'course'],
+        mutualDataSchema: z.object({ role: z.string() }),
+      });
+    `,
+    );
+
+    await generateFiles(root);
+    const output = fs.readFileSync(
+      path.join(root, '.monorise', 'config.ts'),
+      'utf-8',
+    );
+    const base = detectCombinedPackage(root) ? 'monorise/base' : '@monorise/base';
+    const declared = [...output.matchAll(/declare module '([^']+)'/g)].map(
+      ([, name]) => name,
+    );
+    assert.deepEqual(declared, [base]);
+    assert.match(output, /STUDENT = 'student'/);
+    assert.match(output, /COURSE = 'course'/);
+    assert.ok(fs.existsSync(path.join(root, '.monorise', 'index.ts')));
+    assert.ok(fs.existsSync(path.join(root, '.monorise', 'handle.ts')));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
