@@ -338,7 +338,7 @@ An explicit key changes HTTP deduplication only; the hook continues to expose st
 
 `createMutual` hook state is target-specific. If you manually observe it with `getMutualRequestKey`, include the target ID: `getMutualRequestKey('create', byType, entityType, byId, entityId)`. The previous four-argument key remains active for backwards compatibility, but it observes every create from that source rather than one target.
 
-Transactions have the same interface. Operations are bound when the hook is created:
+Transactions have the same interface. Operations can be bound when the hook is created:
 
 ```tsx
 import { transactional as tx, useExecuteTransaction } from 'monorise/react';
@@ -351,7 +351,23 @@ const transaction = useExecuteTransaction([
 await transaction.mutate();
 ```
 
-While it runs, `transaction.isLoading` is true and each contained operation also activates its matching entity or mutual mutation hook.
+Or given to `mutate`, so a handler can build them from what it was just given:
+
+```tsx
+const transaction = useExecuteTransaction();
+
+const onSubmit = async ({ productId, quantity }: OrderForm) => {
+  await transaction.mutate(
+    [
+      tx.createEntity(Entity.ORDER, { productId, quantity }),
+      tx.adjustEntity(Entity.PRODUCT, productId, { stock: -quantity }),
+    ],
+    { feedback: { success: 'Order placed' } },
+  );
+};
+```
+
+`mutate(opts)` still sends the operations given to the hook. Either way, while a call runs, `transaction.isLoading` is true, its failure shows in `transaction.error`, and each contained operation also activates its matching entity or mutual mutation hook. A hook created without operations keys its state by a key of its own (`transaction.requestKey`), so two such hooks don't share it, and an error stored under that key is dropped when the hook unmounts, as is one from a call that fails after. The same operations make the same request, so a retry that builds them again sends the same transaction.
 
 ### Utility hooks
 
