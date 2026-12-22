@@ -474,8 +474,7 @@ describe('POST /transaction', () => {
   // Like the standalone adjust, which answers INVALID_CONDITION: a condition
   // the entity doesn't define can't be checked, so it must not be dropped and
   // the adjustment applied unchecked.
-  it("refuses a condition on an entity with no adjustmentConditions, rather than adjusting unchecked", async () => {
-    const PRODUCT = MockEntityType.PRODUCT as unknown as EntityType;
+  it('refuses a condition on an entity with no adjustmentConditions, rather than adjusting unchecked', async () => {
     const product = await entityRepository.createEntity(PRODUCT, {
       name: 'tx-unknown-condition',
       description: 'test',
@@ -507,6 +506,47 @@ describe('POST /transaction', () => {
     // Without a condition, it adjusts as before.
     expect((await adjust()).status).toBe(200);
     expect(await price()).toBe(105);
+  });
+
+  it('writes and publishes nothing when one operation sends a condition its entity lacks', async () => {
+    const wallet = await entityRepository.createEntity(WALLET, {
+      balance: 100,
+      minBalance: 0,
+    });
+    const product = await entityRepository.createEntity(PRODUCT, {
+      name: 'tx-unknown-condition-batch',
+      description: 'test',
+      price: 100,
+    });
+    mockPublishEvent.mockClear();
+
+    const { status, data } = await post({
+      operations: [
+        {
+          operation: 'adjustEntity',
+          entityType: MockEntityType.WALLET,
+          entityId: wallet.entityId,
+          adjustments: { balance: 50 },
+          condition: 'deposit',
+        },
+        {
+          operation: 'adjustEntity',
+          entityType: MockEntityType.PRODUCT,
+          entityId: product.entityId,
+          adjustments: { price: 5 },
+          condition: 'hasStock',
+        },
+      ],
+    });
+
+    expect(status).toBe(400);
+    expect(data.code).toBe('INVALID_CONDITION');
+    const stored = await entityRepository.getEntity(
+      WALLET,
+      wallet.entityId as string,
+    );
+    expect(stored.data.balance).toBe(100);
+    expect(mockPublishEvent).not.toHaveBeenCalled();
   });
 
   it('should resolve updateConditions in transaction', async () => {
