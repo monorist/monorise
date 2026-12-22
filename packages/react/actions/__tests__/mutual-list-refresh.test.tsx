@@ -143,6 +143,21 @@ describe('mutual list refresh', () => {
     expect(h.ids()).toEqual(['t1', 't3']);
   });
 
+  // refetchMutuals is how a live feed refills a list on connect: the same
+  // read as refetch, so a just-added link survives it too.
+  it('refetchMutuals replaces the list as refetch does, keeping a link just added', async () => {
+    const h = makeHarness({ ids: ['t1', 't2'] }, { ids: ['t1'] });
+    await h.loaded();
+    h.mutualService.createMutual.mockResolvedValue({ data: link('t3') });
+    await h.actions.createMutual(USER, TEAM, 'u1', 't3');
+
+    await act(async () => {
+      await h.actions.refetchMutuals(USER, TEAM, 'u1');
+    });
+
+    expect(h.ids()).toEqual(['t1', 't3']);
+  });
+
   it('keeps out a link this client just removed when the read lags it', async () => {
     const h = makeHarness({ ids: ['t1', 't2'] }, { ids: ['t1', 't2'] });
     await h.loaded();

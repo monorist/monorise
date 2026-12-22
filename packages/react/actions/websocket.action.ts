@@ -2,7 +2,7 @@ import type { CreatedEntity, Entity } from '@monorise/base';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { produce } from 'immer';
 import { removeFromSearchResults, updateSearchResult } from '../lib/search';
-import { parseMutualStateKey } from '../lib/utils';
+import { getMutualStateKey, parseMutualStateKey } from '../lib/utils';
 import type { MonoriseStore } from '../store/monorise.store';
 import type {
   ConnectionState,
@@ -37,12 +37,32 @@ export interface UseEntityFeedOptions {
   entityType: Entity;
   entityId: string;
   ticketEndpoint?: string;
+  /**
+   * Called each time the feed connects, after it has started refilling the
+   * relationship lists it follows. The server doesn't replay broadcasts, so
+   * use it to refetch anything else you show that the feed updates, such as
+   * a `useEntities` list. `isReconnect` is false on the first connect.
+   */
+  onConnected?: (info: { isReconnect: boolean }) => void;
 }
 
 export interface UseEntityFeedReturn {
   isConnected: boolean;
   error: { code: string; message: string } | null;
+  /**
+   * Try to connect again now, with a fresh ticket and a fresh count of
+   * attempts, for example from a "Retry" button after `RECONNECT_GAVE_UP`.
+   * Does nothing while connected or connecting.
+   */
+  reconnect: () => void;
 }
+
+// A feed's reconnects in a row before it gives up, and how long a connection
+// must stay up to count as recovered.
+const MAX_RECONNECTS = 5;
+const STABLE_AFTER_MS = 5000;
+// How long a feed whose socket is still open waits to renew its ticket again.
+const RENEW_RETRY_MS = 60_000;
 
 let globalWsManager: WebSocketManager | null = null;
 let wsEndpoint: string | undefined;
@@ -77,6 +97,15 @@ export const initWebSocketActions = (
       entityType: T,
       params?: { limit?: number; lastKey?: string },
     ) => Promise<{ data: CreatedEntity<T>[]; lastKey?: string }>;
+    /**
+     * A forced page-one read of a relationship list, as `useMutuals`' own
+     * `refetch` does. The feed refills the lists it follows with it.
+     */
+    refetchMutuals?: <B extends Entity, T extends Entity>(
+      byEntityType: B,
+      entityType: T,
+      byEntityId: string,
+    ) => Promise<unknown>;
     listEntitiesByEntity: <B extends Entity, T extends Entity>(
       byEntityType: B,
       byEntityId: string,
@@ -510,58 +539,91 @@ export const initWebSocketActions = (
     const refreshTimerRef = useRef<NodeJS.Timeout | null>(null);
     const hasConnectedOnceRef = useRef(false);
 
+    // The entity types the ticket's feed follows, as the ticket answered.
+    const feedTypesRef = useRef<string[] | undefined>(undefined);
+    const onConnectedRef = useRef(opts.onConnected);
+    onConnectedRef.current = opts.onConnected;
+
     /**
-     * Refill the mutual lists this feed's subject already has loaded.
+     * Refill the loaded relationship lists this feed updates.
      *
-     * Deliberately only refetches slices that were fetched before
-     * (`isFirstFetched`): a reconnect should close gaps in what the caller is
-     * already showing, not start pulling lists nobody asked for. Single-mutual
-     * entries (those with a trailing entityId) are skipped -- they are one row,
-     * not a paginated list.
+     * The server doesn't replay broadcasts, so a change made before the socket
+     * opened, or while it was down, is only seen by reading again. A list is
+     * refilled when it was fetched before (`isFirstFetched`) and the feed can
+     * update it: it's keyed by the feed's own entity, or it lists a type the
+     * ticket's feed follows (`feedTypes`), so a change to a linked record
+     * reaches it. Only plain lists are refilled, single links, chain queries
+     * and lists under a custom key aren't. Each refill is the same forced
+     * page-one read as `useMutuals`' `refetch`.
      */
     const resyncFromHttp = async () => {
-      if (!httpActions) return;
+      const refetchMutuals = httpActions?.refetchMutuals;
+      if (!refetchMutuals) return;
       const snapshot = monoriseStore.getState();
-      const keys = Object.keys(snapshot.mutual ?? {});
+      const feedTypes = feedTypesRef.current;
+      const refills: Promise<unknown>[] = [];
 
-      for (const key of keys) {
+      for (const key of Object.keys(snapshot.mutual ?? {})) {
         const parsed = parseMutualStateKey(key);
-        if (parsed.entityId) continue;
-        if (parsed.byEntityId !== entityId) continue;
-        if (!snapshot.mutual[key]?.isFirstFetched) continue;
-
-        try {
-          const result = await httpActions.listEntitiesByEntity(
-            parsed.byEntity,
-            parsed.byEntityId as string,
-            parsed.entity,
-          );
-          if (!isMountedRef.current) return;
-          monoriseStore.setState(
-            produce((draft) => {
-              const slice = draft.mutual[key];
-              if (!slice) return;
-              slice.dataMap.clear();
-              for (const mutual of result.entities as {
-                entityId: string;
-              }[]) {
-                slice.dataMap.set(mutual.entityId, mutual);
-              }
-              slice.lastKey = result.lastKey;
-            }),
-          );
-        } catch {
-          // A failed refill leaves the existing rows in place, which is the
-          // safer of the two wrong answers.
+        if (parsed.entityId || parsed.chainEntityQuery) continue;
+        if (!parsed.byEntityId || !snapshot.mutual[key]?.isFirstFetched) continue;
+        if (
+          getMutualStateKey(parsed.byEntity, parsed.byEntityId, parsed.entity) !==
+          key
+        ) {
+          continue;
         }
+        const followed =
+          parsed.byEntityId === entityId ||
+          (feedTypes ?? []).includes(parsed.entity as unknown as string);
+        if (!followed) continue;
+
+        refills.push(
+          refetchMutuals(parsed.byEntity, parsed.entity, parsed.byEntityId).catch(
+            () => {
+              // A failed refill leaves the existing rows in place, which is
+              // the safer of the two wrong answers.
+            },
+          ),
+        );
       }
+      await Promise.all(refills);
     };
     const wsManagerRef = useRef<WebSocketManager | null>(null);
     const isMountedRef = useRef(true);
     const connectingRef = useRef(false);
     const reconnectCountRef = useRef(0);
     const connectRef = useRef<() => void>(() => {});
-    const lastConnectedAtRef = useRef(0);
+    // Resets the reconnect count once a connection has stayed up.
+    const stableTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    const isOpen = () => wsManagerRef.current?.getState() === 'connected';
+    const retryIn = (ms: number) => {
+      if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = setTimeout(() => {
+        retryTimerRef.current = null;
+        // Something else (coming back online, waking up) may have connected.
+        if (isMountedRef.current && !connectingRef.current && !isOpen()) {
+          connectRef.current();
+        }
+      }, ms);
+    };
+    // One failed attempt to connect: a ticket that couldn't be fetched, or a
+    // socket that dropped or never opened. Try again after 2, 4, 8, 16 and 32
+    // seconds, then stop and say so, so the app can tell the user live updates
+    // have paused.
+    const retryOrGiveUp = (reason?: string) => {
+      if (reconnectCountRef.current < MAX_RECONNECTS) {
+        reconnectCountRef.current++;
+        retryIn(2000 * 2 ** (reconnectCountRef.current - 1));
+        return;
+      }
+      setError({
+        code: 'RECONNECT_GAVE_UP',
+        message: `Live updates stopped after ${MAX_RECONNECTS} reconnect attempts${reason ? ` (last: ${reason})` : ''}`,
+      });
+    };
 
     const fetchTicket = useCallback(async () => {
       try {
@@ -589,7 +651,14 @@ export const initWebSocketActions = (
         }
 
         const data = await response.json();
-        return { data: data as { ticket: string; wsUrl: string; expiresIn: number } };
+        return {
+          data: data as {
+            ticket: string;
+            wsUrl: string;
+            expiresIn: number;
+            feedTypes?: string[];
+          },
+        };
       } catch (err) {
         return { error: { code: 'TICKET_FAILED', message: (err as Error).message } };
       }
@@ -599,44 +668,45 @@ export const initWebSocketActions = (
       if (connectingRef.current) return;
       connectingRef.current = true;
 
-      // Retry ticket fetch with backoff
-      let result: Awaited<ReturnType<typeof fetchTicket>> | null = null;
-      const maxRetries = 3;
-      for (let attempt = 0; attempt <= maxRetries; attempt++) {
-        result = await fetchTicket();
-
-        if (!isMountedRef.current) {
-          connectingRef.current = false;
-          return;
-        }
-
-        if (!result.error) break;
-
-        // Don't retry auth errors
-        if (result.error.code === 'TICKET_UNAUTHORIZED') break;
-
-        if (attempt < maxRetries) {
-          await new Promise((r) => setTimeout(r, 1000 * Math.pow(2, attempt)));
-          if (!isMountedRef.current) {
-            connectingRef.current = false;
-            return;
-          }
-        }
-      }
-
-      if (result!.error) {
-        setError(result!.error);
-        setIsConnected(false);
+      const result = await fetchTicket();
+      if (!isMountedRef.current) {
         connectingRef.current = false;
         return;
       }
 
-      setError(null);
-      const { ticket, wsUrl, expiresIn } = result!.data!;
-      // Disconnect existing connection
-      if (wsManagerRef.current) {
-        wsManagerRef.current.disconnect();
+      if (result.error) {
+        connectingRef.current = false;
+        if (result.error.code === 'TICKET_UNAUTHORIZED') {
+          // Retrying won't help: the app has to sign the user in again. An
+          // open socket keeps delivering until it closes, so isConnected
+          // stays as it is.
+          setError(result.error);
+          if (!isOpen()) setIsConnected(false);
+          return;
+        }
+        if (isOpen()) {
+          // A ticket renewal failed, but the socket still delivers: renew
+          // again later, as the renewal timer does, without counting it
+          // toward giving up.
+          if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
+          refreshTimerRef.current = setTimeout(() => {
+            if (isMountedRef.current) connectRef.current();
+          }, RENEW_RETRY_MS);
+          return;
+        }
+        retryOrGiveUp(result.error.message);
+        return;
       }
+
+      setError(null);
+      const { ticket, wsUrl, expiresIn, feedTypes } = result.data;
+      feedTypesRef.current = feedTypes;
+      // Replace the existing connection. The ref is cleared first, so the old
+      // manager's `disconnected` reads as its own stale event, not a drop to
+      // recover from.
+      const previous = wsManagerRef.current;
+      wsManagerRef.current = null;
+      previous?.disconnect();
 
       const { WebSocketManager: WsManagerClass } = await import('../websocket');
 
@@ -659,42 +729,32 @@ export const initWebSocketActions = (
 
         if (state === 'connected') {
           connectingRef.current = false;
-          reconnectCountRef.current = 0;
-          lastConnectedAtRef.current = Date.now();
           setIsConnected(true);
           setError(null);
+          // A connection counts as recovered once it stays up; resetting the
+          // count on connect would let one that keeps dropping retry forever.
+          if (stableTimerRef.current) clearTimeout(stableTimerRef.current);
+          stableTimerRef.current = setTimeout(() => {
+            reconnectCountRef.current = 0;
+          }, STABLE_AFTER_MS);
 
-          // Broadcasts sent while the socket was down are gone -- the server
-          // does not replay them -- so a reconnect has to refill from HTTP or
-          // the stores silently keep stale rows. Skipped on the FIRST connect,
-          // where whatever loaded the list has already fetched it.
-          if (hasConnectedOnceRef.current) {
-            void resyncFromHttp();
-          }
+          // Broadcasts sent before the socket opened, or while it was down,
+          // are gone -- the server doesn't replay them -- so every connect,
+          // the first included, refills the lists the feed updates.
+          const isReconnect = hasConnectedOnceRef.current;
           hasConnectedOnceRef.current = true;
+          void resyncFromHttp();
+          onConnectedRef.current?.({ isReconnect });
         } else if (state === 'disconnected') {
           connectingRef.current = false;
           setIsConnected(false);
-
-          // Only auto-reconnect if we were connected for >5s (stable connection)
-          // and haven't exceeded max reconnect attempts
-          // `hasConnectedOnceRef` is load-bearing here, not belt-and-braces:
-          // `lastConnectedAtRef` starts at 0, so `Date.now() - 0` is ~1.8e12
-          // and the >5s test passes for a socket that never opened -- burning
-          // all five reconnect attempts on exactly the first-connect failure
-          // this guard exists to suppress.
-          const wasStable =
-            hasConnectedOnceRef.current &&
-            Date.now() - lastConnectedAtRef.current > 5000;
-          if (wasStable && reconnectCountRef.current < 5) {
-            reconnectCountRef.current++;
-            const delay = 2000 * Math.pow(2, reconnectCountRef.current - 1);
-            setTimeout(() => {
-              if (isMountedRef.current && !connectingRef.current) {
-                connectRef.current();
-              }
-            }, delay);
+          if (stableTimerRef.current) {
+            clearTimeout(stableTimerRef.current);
+            stableTimerRef.current = null;
           }
+
+          // Whether or not the connection ever opened.
+          retryOrGiveUp();
         }
       });
 
@@ -787,6 +847,17 @@ export const initWebSocketActions = (
 
     connectRef.current = connectWithTicket;
 
+    const reconnect = useCallback(() => {
+      if (!isMountedRef.current || connectingRef.current || isOpen()) return;
+      if (retryTimerRef.current) {
+        clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
+      reconnectCountRef.current = 0;
+      setError(null);
+      connectRef.current();
+    }, []);
+
     useEffect(() => {
       isMountedRef.current = true;
 
@@ -802,8 +873,10 @@ export const initWebSocketActions = (
         lastCheckTime = now;
 
         if (elapsed > 30000 && wsManagerRef.current) {
-          wsManagerRef.current.disconnect();
+          // Cleared first, so its `disconnected` isn't taken for a drop.
+          const asleep = wsManagerRef.current;
           wsManagerRef.current = null;
+          asleep.disconnect();
           connectingRef.current = false;
           reconnectCountRef.current = 0;
           connectRef.current();
@@ -827,6 +900,12 @@ export const initWebSocketActions = (
         if (refreshTimerRef.current) {
           clearTimeout(refreshTimerRef.current);
         }
+        if (stableTimerRef.current) {
+          clearTimeout(stableTimerRef.current);
+        }
+        if (retryTimerRef.current) {
+          clearTimeout(retryTimerRef.current);
+        }
         if (wsManagerRef.current) {
           wsManagerRef.current.disconnect();
           wsManagerRef.current = null;
@@ -834,7 +913,7 @@ export const initWebSocketActions = (
       };
     }, [entityType, entityId]);
 
-    return { isConnected, error };
+    return { isConnected, error, reconnect };
   };
 
   return {

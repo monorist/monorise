@@ -156,7 +156,8 @@ The feed hook:
 - Connects to WebSocket with the ticket
 - Routes all broadcast events into the entity and mutual stores
 - Refreshes the ticket before expiry
-- Resyncs via HTTP on reconnect
+- Refills the lists it updates via HTTP on every connect, the first included (see [Catching up](#catching-up))
+- Reconnects after a drop, and says when it gives up (see [Connection status](#connection-status))
 
 ::: tip
 `useEntityFeed` doesn't replace `useEntities` or `useMutuals` — it supplements them. Your existing hooks continue to work exactly as before. The feed just keeps their stores updated in real-time.
@@ -173,7 +174,23 @@ The entity feed deserves a deeper explanation since it's the primary way to add 
 3. The ticket carries the entity identity and allowed feed types
 4. The hook connects to WebSocket with the ticket
 5. The `$connect` handler validates the ticket and creates a feed subscription
-6. When any change happens in the mutual graph of that entity, the broadcast handler resolves affected feed subscribers and pushes the event
+6. When a change reaches that entity's feed (see [What a feed receives](#what-a-feed-receives)), the broadcast handler pushes the event
+
+### What a feed receives
+
+A feed follows one entity, its ticket's `entityType` and `entityId`, and the entity types in its ticket's `feedTypes`. A change to a record B, of a type the feed follows, reaches the feed only when B is the feed's entity or is directly linked to it:
+
+- **A change to B itself** (`entity.created`, `entity.updated`, `entity.deleted`) reaches feeds whose entity is B, or is linked to B.
+- **A change to a link from A to B** (`mutual.created`, `mutual.updated`, `mutual.deleted`, carrying B's data) reaches feeds whose entity is A, or is linked to A. It updates the `A/B` relationship list in the store.
+
+Nothing travels further than one link. Take a workspace feed with `feedTypes: [channel, message]`, where the workspace is linked to its channels and each channel to its messages:
+
+- A new message M in channel C arrives as `mutual.created` on the `channel/C/message` list, because the workspace is linked to C. Its own `entity.created` doesn't arrive, because the workspace isn't linked to M.
+- An edit to M arrives the same way. Replication updates the copy of M stored on the channel-to-message link, and that change reaches the workspace feed as `mutual.updated` on `channel/C/message`.
+
+Broadcasts come from the table's change stream, which keeps order only within one partition key. Records under different keys, even ones written in the same transaction (a link from a channel to a reply and a link from a member to the same message, say), can arrive in either order, and not together. Don't assume a transaction's records arrive at once or in the order they were written.
+
+So show what a feed updates from the lists it updates. Read a channel's messages with `useMutuals(Entity.CHANNEL, Entity.MESSAGE, channelId)`, not each message with `useEntity`. A record more than one link from the feed's entity gets no live updates from that feed: open a feed closer to it, or refetch it.
 
 ### Default vs custom ticket endpoint
 
@@ -266,14 +283,37 @@ await closeWebSocketConnections({ subscriberId: user.id }); // → { closed: 2 }
 
 This calls `DELETE /core/ws/subscriber/:subscriberId/connections`, which takes a `full` key like the ticket route. Each connection's records are removed first, so it gets no further broadcast and may subscribe to nothing, then API Gateway closes it. Tickets issued to the subscriber before the call no longer connect. Stop issuing them new tickets too, or their client reconnects with one.
 
+### Catching up
+
+The server doesn't replay broadcasts. A change made before the socket opens, such as while the ticket is fetched just after a page loaded its lists, or while it's down, is only seen by reading again. So on every connect, the first included, the feed refills the relationship lists it updates that were already loaded:
+
+- lists keyed by the feed's own entity;
+- lists of a type in the ticket's `feedTypes`, which the ticket response returns, such as `channel/C/message` for a feed that follows messages.
+
+Each is the same read as `useMutuals`' `refetch`, which `refetchMutuals(byEntityType, entityType, byEntityId)` also does. Links this client changed a moment ago are kept as it left them. Single relationships, chain queries and entity lists (`useEntities`) aren't refilled. For those, and anything else you show that the feed updates, use `onConnected`:
+
+```ts
+useEntityFeed({
+  entityType: Entity.WORKSPACE,
+  entityId: workspaceId,
+  onConnected: ({ isReconnect }) => {
+    // e.g. refetch a useEntities list the feed updates
+  },
+});
+```
+
 ### Connection status
 
 ```ts
-const { isConnected, error } = useEntityFeed({ ... });
+const { isConnected, error, reconnect } = useEntityFeed({ ... });
 
 // isConnected: true when WebSocket is open
-// error?.code: 'TICKET_UNAUTHORIZED' | 'TICKET_FAILED' | 'CONNECTION_FAILED'
+// error?.code: 'TICKET_UNAUTHORIZED' | 'RECONNECT_GAVE_UP'
 ```
+
+A failed attempt to connect, whether the ticket route failed, the socket dropped or it never opened, is retried with a fresh ticket after 2, 4, 8, 16 and 32 seconds. A connection that stays up for 5 seconds starts the count again. After five failed attempts in a row the hook stops and sets `error.code` to `'RECONNECT_GAVE_UP'`, with the last failure in `error.message`, so you can tell the user live updates have paused. Call `reconnect()` to try again from a fresh count, for example from a "Retry" button. The hook also tries again when the browser comes back online or wakes from sleep, and clears the error once connected.
+
+A ticket route that answers 401 or 403 sets `'TICKET_UNAUTHORIZED'` and isn't retried: sign the user in again. If renewing the ticket fails while the socket is still open, the socket keeps delivering and `isConnected` stays `true`; the hook tries to renew again a minute later.
 
 ### Ticket refresh
 

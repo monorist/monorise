@@ -202,6 +202,18 @@ describe('WebSocket tickets, connections and feeds', () => {
   });
 
   describe('ticket requests', () => {
+    it('answers with the feed types the ticket follows', async () => {
+      const given = await issueTicket('workspace', 'w-types', {
+        feedTypes: ['channel', 'message'],
+      });
+      expect(given.status).toBe(200);
+      expect(given.data).toMatchObject({ feedTypes: ['channel', 'message'] });
+
+      // None given: the types the config reaches, here none.
+      const resolved = await issueTicket('workspace', 'w-types');
+      expect(resolved.data).toMatchObject({ feedTypes: [] });
+    });
+
     it('refuses grants that name an unknown entity type', async () => {
       const { status } = await issueTicket('workspace', 'w1', {
         grants: { entityTypes: ['invoice'] },

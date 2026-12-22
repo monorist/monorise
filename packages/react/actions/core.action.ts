@@ -3046,8 +3046,23 @@ const initCoreActions = (
     );
   };
 
+  /**
+   * Read a relationship list's first page again and replace the list with it,
+   * as `useMutuals`' own `refetch` does: links this client changed a moment
+   * ago are kept as it left them, and a newer copy of an entity is kept.
+   */
+  const refetchMutuals = <B extends Entity, T extends Entity>(
+    byEntityType: B,
+    entityType: T,
+    byEntityId: string,
+  ) =>
+    listEntitiesByEntity(byEntityType, entityType, byEntityId, {
+      forceFetch: true,
+    });
+
   return {
     listMoreEntities,
+    refetchMutuals,
     createEntity,
     upsertEntity,
     getEntity,

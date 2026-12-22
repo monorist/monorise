@@ -71,6 +71,8 @@ const initMonorise = () => {
   // (byEntityType, byEntityId, entityType). They are adapted here rather than
   // passed straight through.
   const websocketActions = initWebSocketActions(store, {
+    // The feed refills the lists it follows with the same read as `refetch`.
+    refetchMutuals: coreActions.refetchMutuals,
     listEntities: async (entityType, params) => {
       const { data } = await coreService
         .makeEntityService(entityType)
@@ -150,6 +152,7 @@ const {
   useErrorStore,
   useModalStore,
   listMoreEntities,
+  refetchMutuals,
   createEntity,
   upsertEntity,
   editEntity,
@@ -209,6 +212,7 @@ export {
   useErrorStore,
   useModalStore,
   listMoreEntities,
+  refetchMutuals,
   createEntity,
   upsertEntity,
   editEntity,
