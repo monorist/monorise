@@ -217,7 +217,7 @@ export default {
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `configDir` | `string` | Yes | Path to directory containing entity config `.ts` files |
+| `configDir` | `string` | Yes | Path to directory containing entity config `.ts` files, in it or its subdirectories |
 | `customRoutes` | `string` | No | Path to a Hono app module for custom routes |
 | `apiKeys` | `string` | No | Path to a module that default-exports `defineApiKeyPolicies(...)`. See [API Keys](/api-keys) |
 | `search` | `{ maxWords?, ignoreWords? }` | No | Defaults for entities that use [`search`](/concepts/entities#search). An entity's own setting replaces these |
@@ -236,6 +236,26 @@ monorise/configs/
   organisation.ts
   order.ts
 ```
+
+As the number of entities grows, group related ones in subdirectories. The CLI loads config files at any depth:
+
+```
+monorise/configs/
+  user.ts
+  payment/
+    order.ts
+    cart.ts
+    refund.ts
+    instalment.ts
+```
+
+The entity is identified by its `name`, not its file path, so two files in different directories can share a file name (`payment/item.ts` and `cart/item.ts`) as long as their entity names differ. Files named `index.ts` and anything whose name starts with `.` are skipped. Every other `.ts` file is loaded as an entity config and must default export one, so keep shared schemas and helpers outside `configDir`; the build fails on a file that doesn't, and names it.
+
+::: warning Upgrading
+Before subdirectories were supported, only the files directly in `configDir` were loaded, so a subdirectory could hold shared modules. Move any such modules outside `configDir` before upgrading.
+:::
+
+Mutual configs aren't scanned. Entity configs import them, so you can organise `monorise/mutuals/` however you like, for example `monorise/mutuals/payment/order-items.ts`.
 
 ### Custom routes
 
