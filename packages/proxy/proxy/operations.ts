@@ -93,7 +93,12 @@ export type EntityOperation<
     RelationshipOperation,
     'byEntityType' | 'byEntityId' | 'entityType' | 'entityId'
   >;
-  /** The search term of a `list`, as Core receives it. */
+  /**
+   * A `list`'s query, as Core reads it: the search term of an entity listing,
+   * trimmed as Core trims it, or the sort value a tag listing matches. A tag
+   * listing has none when it sends `start` or `end`, since Core then ignores
+   * it.
+   */
   query?: string;
   /** The field and value of a get by unique field. */
   unique?: { field: string; value: string };
@@ -104,6 +109,18 @@ export type EntityOperation<
   /** The range a `list` reads: Core's `start` and `end` query parameters. */
   start?: string;
   end?: string;
+  /**
+   * The most a `list` returns: Core's `limit`, as the number Core reads.
+   * Absent when the client sent none or 0, which Core doesn't enforce, or
+   * when Core ignores it, as for a search (`query` on an entity listing).
+   */
+  limit?: number;
+  /**
+   * Where a `list` continues from: Core's `lastKey`, the key the previous page
+   * ended on. DynamoDB refuses one from outside the read, so it can't move a
+   * read to another tag, group or range. Absent when Core ignores it.
+   */
+  lastKey?: string;
   /** Position in a transaction's `operations`. */
   operationIndex?: number;
 };
@@ -125,6 +142,17 @@ export type RelationshipOperation<
   /** Absent when listing, and for the relationships an update's new list removes. */
   entityId?: string;
   payload?: MutualDataPayload<By, To>;
+  /**
+   * The most a listing returns: Core's `limit`, as the number Core reads.
+   * Absent when the client sent none or 0, and then Core returns every
+   * relationship, and on chain queries, which Core reads in full.
+   */
+  limit?: number;
+  /**
+   * Where a listing continues from: Core's `lastKey`. DynamoDB refuses one
+   * from another `byEntityId` or entity type. Absent on chain queries.
+   */
+  lastKey?: string;
   operationIndex?: number;
 };
 
@@ -483,7 +511,8 @@ export const parseOperations = ({
     ok: true,
     operations: [operation],
   });
-  // Present query parameters only, so operations stay comparable.
+  // Present query parameters only, so operations stay comparable. Like
+  // Core's router, `get` takes the first of a repeated parameter.
   const params = (...names: ('query' | 'group' | 'start' | 'end')[]) =>
     Object.fromEntries(
       names.flatMap((name) => {
@@ -491,15 +520,33 @@ export const parseOperations = ({
         return value ? [[name, value]] : [];
       }),
     );
+  // The page a listing reads. `Number`, as Core reads `limit`: a value that
+  // isn't a number comes through as NaN, which fails any comparison. Core
+  // caps nothing at 0 (a relationship listing then returns every match), so
+  // 0, like an empty or missing limit, is absent.
+  const page = (): { limit?: number; lastKey?: string } => {
+    const limit = Number(searchParams.get('limit') ?? '');
+    const lastKey = searchParams.get('lastKey');
+    return {
+      ...(limit !== 0 ? { limit } : {}),
+      ...(lastKey ? { lastKey } : {}),
+    };
+  };
 
   if (root === 'entity') {
     const [entityType, second, third, fourth] = rest;
     if (rest.length === 1 && verb === 'GET') {
+      // ListEntitiesController trims the query and searches when it's
+      // non-empty, so a blank one lists. A search returns every match: no
+      // page.
+      const query = searchParams.get('query')?.trim();
       return one({
         kind: 'entity',
         action: 'list',
         entityType,
-        ...params('query', 'start', 'end'),
+        ...(query ? { query } : {}),
+        ...params('start', 'end'),
+        ...(query ? {} : page()),
       });
     }
     if (rest.length === 1 && verb === 'POST') {
@@ -602,6 +649,8 @@ export const parseOperations = ({
             byEntityType: types[hop],
             ...(hop === 0 ? { byEntityId } : {}),
             entityType: to,
+            // A chain query reads every hop in full.
+            ...(chain ? {} : page()),
           }),
         ),
       };
@@ -652,7 +701,11 @@ export const parseOperations = ({
       action: 'list',
       entityType: rest[0],
       tag: rest[1],
-      ...params('group', 'start', 'end'),
+      // TagRepository.listTags reads `query` only without `start` and `end`.
+      ...(searchParams.get('start') || searchParams.get('end')
+        ? params('group', 'start', 'end')
+        : params('group', 'query')),
+      ...page(),
     });
   }
 
