@@ -76,6 +76,11 @@ type PendingTagCreate = { expiresAt: number; indexedLists: Set<string> };
 // up. A later refresh must still be able to drop an entity that never appears.
 const TAG_CREATE_GRACE_MS = 30_000;
 
+// A mutual list read straight after this client adds or removes a link can
+// lag the change: keep it as this client left it for this long.
+const LINK_CHANGE_GRACE_MS = 30_000;
+type LinkChange = { linked: boolean; expiresAt: number };
+
 const tagSortKey = (
   entityType: Entity | string,
   entityId: string,
@@ -313,6 +318,60 @@ const initCoreActions = (
       if (entry.expiresAt <= now) pending.delete(id);
     }
     return pending;
+  };
+
+  // By mutual list key, the links this client added (`linked`) or removed a
+  // moment ago. A page-one read replaces a list, and could otherwise drop a
+  // link just added, or bring back one just removed, while it lags.
+  const linkChanges = new Map<string, Map<string, LinkChange>>();
+  const getLinkChanges = (listKey: string) => {
+    const changes = linkChanges.get(listKey);
+    if (!changes) return;
+
+    const now = Date.now();
+    for (const [id, change] of changes) {
+      if (change.expiresAt <= now) changes.delete(id);
+    }
+    if (!changes.size) linkChanges.delete(listKey);
+    return changes.size ? changes : undefined;
+  };
+  let linkChangesSweptAt = 0;
+  const rememberListChange = (
+    listKey: string,
+    entityId: string,
+    linked: boolean,
+  ) => {
+    // A list that isn't read again would keep its changes: drop the ones
+    // that have expired, at most once per grace period.
+    if (Date.now() - linkChangesSweptAt >= LINK_CHANGE_GRACE_MS) {
+      linkChangesSweptAt = Date.now();
+      for (const key of linkChanges.keys()) getLinkChanges(key);
+    }
+    const changes = getLinkChanges(listKey) ?? new Map<string, LinkChange>();
+    changes.set(entityId, {
+      linked,
+      expiresAt: Date.now() + LINK_CHANGE_GRACE_MS,
+    });
+    linkChanges.set(listKey, changes);
+  };
+  // Both lists a link is in.
+  const rememberLinkChange = (
+    byEntityType: Entity,
+    byEntityId: string,
+    entityType: Entity,
+    entityId: string,
+    linked: boolean,
+  ) => {
+    rememberListChange(
+      getMutualStateKey(byEntityType, byEntityId, entityType),
+      entityId,
+      linked,
+    );
+    rememberListChange(
+      getMutualStateKey(entityType, entityId, byEntityType),
+      byEntityId,
+      linked,
+    );
   };
 
   const rememberTagCreate = (entityType: Entity, entityId: string) => {
@@ -623,6 +682,8 @@ const initCoreActions = (
       for (const byEntityId of ids) {
         const mutualKey = getMutualStateKey(byEntityType, byEntityId, entityType);
         if (state.mutual[mutualKey] && state.mutual[mutualKey].isFirstFetched) {
+          // The mutual processor links it a moment after the create.
+          rememberListChange(mutualKey, data.entityId, true);
           state.mutual[mutualKey].dataMap.set(data.entityId, {
             entityId: data.entityId,
             entityType,
@@ -890,6 +951,9 @@ const initCoreActions = (
     for (const key of Object.keys(state.mutual)) {
       const { entity: mutualEntityType } = parseMutualStateKey(key);
       if (mutualEntityType === entityType) {
+        if (state.mutual[key].dataMap.has(entityId)) {
+          rememberListChange(key, entityId, false);
+        }
         state.mutual[key].dataMap.delete(entityId);
       }
     }
@@ -1136,6 +1200,13 @@ const initCoreActions = (
                 byEntityType,
               );
 
+              rememberLinkChange(
+                byEntityType,
+                byEntityId,
+                entityType,
+                entityId,
+                entry.operation !== 'deleteMutual',
+              );
               if (entry.operation === 'deleteMutual') {
                 state.mutual[bySide]?.dataMap.delete(entityId);
                 state.mutual[side]?.dataMap.delete(byEntityId);
@@ -1295,7 +1366,7 @@ const initCoreActions = (
     }
   };
 
-  const listEntitiesByEntity = async <B extends Entity, T extends Entity>(
+  const readEntitiesByEntity = async <B extends Entity, T extends Entity>(
     byEntityType: B,
     entityType: T,
     id: string,
@@ -1367,34 +1438,59 @@ const initCoreActions = (
         newEntityDataMap.set(entities[i].entityId, entities[i]);
       }
 
+      // A read from page one replaces the list, so a link that has gone
+      // drops out. A later page (`lastKey`) extends it.
+      const cursor = opts.params?.lastKey;
+      const changes = getLinkChanges(selfKey);
+      const listed = new Set<string>(
+        entities.map((entity: { entityId: string }) => entity.entityId),
+      );
+
       monoriseStore.setState(
         produce((state) => {
           for (const [key, value] of newEntityDataMap) {
             state.entity[entityType]?.dataMap.set(key, value);
           }
 
-          // prepare or extend the mutual entry
           const existing = state.mutual[selfKey];
-          if (existing) {
-            // extend the existing map
-            const incoming = convertToMap(entities, 'entityId');
-            for (const [k, v] of incoming) {
-              existing.dataMap.set(k, v);
-            }
-            existing.isFirstFetched = true;
-            existing.lastKey = lastKey;
-          } else {
-            // first time: create it
-            state.mutual[selfKey] = {
-              dataMap: convertToMap(entities, 'entityId'),
-              isFirstFetched: true,
-              lastKey,
-            };
+          const dataMap =
+            cursor && existing ? new Map(existing.dataMap) : new Map();
+          for (const [id, record] of newEntityDataMap) {
+            // Removed here a moment ago: the read lags the removal.
+            if (changes?.get(id)?.linked === false) continue;
+            dataMap.set(id, record);
           }
+          if (!cursor && existing) {
+            // Added here a moment ago: the read lags the link.
+            for (const [id, change] of changes ?? []) {
+              const kept = existing.dataMap.get(id);
+              if (change.linked && kept && !dataMap.has(id)) {
+                dataMap.set(id, kept);
+              }
+            }
+          }
+          state.mutual[selfKey] = {
+            ...existing,
+            dataMap,
+            isFirstFetched: true,
+            lastKey,
+          };
         }),
         undefined,
         `mr/mutual/list/${selfKey}`,
       );
+
+      // Once the server's list shows a change, it needn't be kept. A removal
+      // shows only in a whole list: page one with no page after it.
+      for (const [id, change] of changes ?? []) {
+        if (
+          change.linked
+            ? listed.has(id)
+            : !cursor && !lastKey && !listed.has(id)
+        ) {
+          changes?.delete(id);
+        }
+      }
 
       return { data: { ...data, entities } };
     } catch (err) {
@@ -1402,6 +1498,67 @@ const initCoreActions = (
 
       return { error };
     }
+  };
+
+  // The forced read of each mutual list in flight, by request key, and the
+  // page it asked for.
+  const mutualListRequests = new Map<
+    string,
+    { cursor?: string; promise: ReturnType<typeof readEntitiesByEntity> }
+  >();
+
+  const listEntitiesByEntity = async <B extends Entity, T extends Entity>(
+    byEntityType: B,
+    entityType: T,
+    id: string,
+    opts: CommonOptions = {},
+    chainEntityQuery?: string,
+  ) => {
+    if (!opts.forceFetch) {
+      return readEntitiesByEntity(
+        byEntityType,
+        entityType,
+        id,
+        opts,
+        chainEntityQuery,
+      );
+    }
+
+    // Every page of a list shares one request key, so the HTTP layer hands a
+    // read made while another is in flight that read's response. A refresh
+    // needs its own first page: it waits for a later page to land, and for a
+    // read this module didn't send (useMutualSocket's), whose page it can't
+    // tell.
+    const requestKey = getMutualRequestKey(
+      'list',
+      byEntityType,
+      entityType,
+      id,
+      undefined,
+      chainEntityQuery,
+    );
+    const cursor = opts.params?.lastKey;
+    let active = mutualListRequests.get(requestKey);
+    while (!cursor && !(active && !active.cursor)) {
+      const pending =
+        active?.promise ??
+        monoriseStore.getState().app.ongoingRequests.get(requestKey);
+      if (!pending) break;
+      // Only another reader's request can reject.
+      await pending.catch(() => undefined);
+      active = mutualListRequests.get(requestKey);
+    }
+    if (active) return active.promise;
+
+    const promise = readEntitiesByEntity(
+      byEntityType,
+      entityType,
+      id,
+      opts,
+      chainEntityQuery,
+    ).finally(() => mutualListRequests.delete(requestKey));
+    mutualListRequests.set(requestKey, { cursor, promise });
+    return promise;
   };
 
   // todo: list more mutuals by entity
@@ -1567,6 +1724,7 @@ const initCoreActions = (
         undefined,
         `mr/mutual/create/${getMutualStateKey(byEntityType, byEntityId, entityType, entityId)}`,
       );
+      rememberLinkChange(byEntityType, byEntityId, entityType, entityId, true);
       return { data: mutual };
     } catch (err) {
       const error = toRequestError(err);
@@ -1624,6 +1782,7 @@ const initCoreActions = (
       undefined,
       `mr/mutual/create/${getMutualStateKey(byEntityType, byEntityId, entityType, entityId)}`,
     );
+    rememberLinkChange(byEntityType, byEntityId, entityType, entityId, true);
   };
 
   const updateLocalEntity = async <T extends Entity>(
@@ -1696,6 +1855,7 @@ const initCoreActions = (
       undefined,
       `mr/mutual/local-update/${getMutualStateKey(byEntityType, byEntityId, entityType, entityId)}`,
     );
+    rememberLinkChange(byEntityType, byEntityId, entityType, entityId, true);
   };
 
   const editMutual = async <B extends Entity, T extends Entity>(
@@ -1795,6 +1955,7 @@ const initCoreActions = (
         undefined,
         `mr/mutual/delete/${getMutualStateKey(byEntityType, byEntityId, entityType, entityId)}`,
       );
+      rememberLinkChange(byEntityType, byEntityId, entityType, entityId, false);
       return { data };
     } catch (err) {
       const error = toRequestError(err);
@@ -1828,6 +1989,7 @@ const initCoreActions = (
       undefined,
       `mr/mutual/local-delete/${getMutualStateKey(byEntityType, byEntityId, entityType, entityId)}`,
     );
+    rememberLinkChange(byEntityType, byEntityId, entityType, entityId, false);
   };
 
   const deleteLocalMutualsByEntity = <T extends Entity>(
@@ -1853,7 +2015,8 @@ const initCoreActions = (
           mutual.byEntityType,
         );
         const dataMap = new Map(store.mutual[side]?.dataMap); // Use optional chaining
-        dataMap.delete(id);
+        // A read straight after can lag the delete.
+        if (dataMap.delete(id)) rememberListChange(side, id, false);
         acc[side] = {
           ...store.mutual[side],
           dataMap,
