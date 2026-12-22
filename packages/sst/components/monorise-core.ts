@@ -5,6 +5,7 @@ import { createFunctionWidgets } from './dashboard';
 import { Analytics, type AnalyticsArgs } from './analytics';
 import { QFunction } from './q-function';
 import { SingleTable } from './single-table';
+import { checkWebSocketEntityTypes } from './websocket-entity-types';
 
 type CloudWatchLogRetention = NonNullable<
   Extract<sst.aws.FunctionArgs['logging'], { retention?: unknown }>['retention']
@@ -399,11 +400,8 @@ export class MonoriseCore {
         }),
       };
       const broadcastTypes = args.webSocket.entityTypes;
-      if (broadcastTypes && !broadcastTypes.length) {
-        throw new Error(
-          'webSocket.entityTypes is empty, so nothing would be broadcast. List the entity types to broadcast, or leave it out to broadcast them all.',
-        );
-      }
+      const { warning } = checkWebSocketEntityTypes(id, broadcastTypes);
+      if (warning) console.warn(warning);
       // An entity's record has PK `{type}#{id}` and SK `#METADATA#`; a
       // relationship's has PK `{type}#{id}` and SK `{otherType}#{otherId}`.
       const typePrefixes = broadcastTypes?.map((type) => ({
