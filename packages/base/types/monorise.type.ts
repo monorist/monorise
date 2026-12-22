@@ -316,7 +316,7 @@ export interface MonoriseEntityConfig<
          *
          * `currentMutual` is the mutual being written: for one the update keeps, the stored mutual with its current `mutualData`; for a new one, `mutualData` is `{}`.
          *
-         * @returns the `mutualData` to store. Must be an object. For a new mutual it becomes the whole `mutualData`. For one the update keeps, it's merged one level deep: each top-level key it returns replaces that key's stored value whole (a nested object under it isn't merged), and keys it leaves out are kept. A key can't be removed this way: `null` is stored as `null`, and a key set to `undefined` makes the write fail, so leave a key out to keep it.
+         * @returns the `mutualData` to store. Must be an object. If the field's `mutual` config has a `mutualDataSchema` (every `createMutualConfig` does) or `asEntity`, the result is parsed by it first: keys it doesn't declare are dropped, its defaults are filled in, and a value it refuses (a required key left out, or `null` where a key isn't nullable) fails the update on every retry, until the event reaches the dead-letter queue. For a new mutual, the parsed result becomes the whole `mutualData`. For one the update keeps, it's merged one level deep: each top-level key replaces that key's stored value whole (a nested object isn't merged), and a key left out is kept, if the schema lets it be left out and gives it no default. A key can't be removed: `null` is stored as `null` where the schema allows it, and a key set to `undefined` fails the update the same way unless the schema drops it or fills a default. To keep a value, return it from `currentMutual.mutualData`.
          */
         mutualDataProcessor?: (
           mutualIds: string[],
