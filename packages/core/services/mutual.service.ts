@@ -11,7 +11,10 @@ import type { DbUtils } from '../data/DbUtils';
 import { Entity, type EntityRepository } from '../data/Entity';
 import { Mutual, type MutualRepository } from '../data/Mutual';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
-import type { publishEvent as publishEventType } from '../helpers/event';
+import {
+  ignoreEventNotSent,
+  type publishEvent as publishEventType,
+} from '../helpers/event';
 import { EVENT } from '../types/event';
 import type { EntityServiceLifeCycle } from './entity-service-lifecycle';
 import { debugLog } from '../helpers/debug';
@@ -345,12 +348,19 @@ export class MutualService {
     // are deliberately storage-narrowed above. The hook parses what it's given with
     // `effectiveMutualSchema` to wire the synthetic entity's OWN further `mutualFields`, so the
     // narrowed value would silently drop that wiring.
-    if (entity) {
-      await this.entityServiceLifeCycle.afterCreateEntityHook(
-        entity,
-        mutualPayload,
-      );
-    }
+    //
+    // The mutual is saved, so MUTUAL_CREATED is sent even when the hook fails
+    // (say, a relationship event of the projection wasn't sent). An event that
+    // wasn't sent is logged and counted, not answered as a failure; any other
+    // failure of the hook is thrown after MUTUAL_CREATED.
+    const [afterCreate] = await Promise.allSettled([
+      entity
+        ? this.entityServiceLifeCycle.afterCreateEntityHook(
+            entity,
+            mutualPayload,
+          )
+        : undefined,
+    ]);
 
     const eventPayload = {
       byEntityType,
@@ -368,7 +378,8 @@ export class MutualService {
       }),
     ];
 
-    await Promise.all(eventPromises);
+    await Promise.all(eventPromises).catch(ignoreEventNotSent);
+    if (afterCreate.status === 'rejected') ignoreEventNotSent(afterCreate.reason);
     debugLog('[MONORISE_DEBUG] createMutual service complete');
 
     return { mutual, eventPayload };
@@ -536,7 +547,7 @@ export class MutualService {
         entityId,
         parsedMutualPayload,
       },
-    });
+    }).catch(ignoreEventNotSent);
     debugLog('[MONORISE_DEBUG] updateMutual service complete');
 
     return mutual;
@@ -599,15 +610,17 @@ export class MutualService {
       entityId,
     );
 
+    // Its own event: sent as MUTUAL_UPDATED, a delete could be told apart
+    // from an update only by its missing parsedMutualPayload.
     await this.publishEvent({
-      event: EVENT.CORE.MUTUAL_UPDATED(byEntityType, entityType),
+      event: EVENT.CORE.MUTUAL_DELETED(byEntityType, entityType),
       payload: {
         byEntityType,
         byEntityId,
         entityType,
         entityId,
       },
-    });
+    }).catch(ignoreEventNotSent);
 
     return mutual;
   };

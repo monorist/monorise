@@ -1,6 +1,7 @@
 import type { CreatedEntity, DraftEntity, Entity } from '@monorise/base';
 import type { AxiosRequestConfig } from 'axios';
 import {
+  type NamedCondition,
   type TransactionOperation,
   type TransactionResult,
   createTransactionCallRequestKey,
@@ -63,6 +64,19 @@ export type CommonOptions = Partial<AxiosRequestConfig> & {
   requestKey?: string;
   onError?: (error: ApplicationRequestError | Error) => void;
   entityId?: string;
+};
+
+export type GetEntityOptions = CommonOptions & {
+  /**
+   * Read the latest write: a strongly consistent read, at twice the read
+   * capacity. A plain read can lag a write by a moment, so use it when the
+   * answer must include writes this client hasn't seen, such as after a lost
+   * response or a conflict. `getEntity` then reads from the server, skipping
+   * the cache, unless `forceFetch: false` is passed. On `useEntity` it sets
+   * how the read is made; pass `forceFetch: true` to read again on mount.
+   * With `customUrl`, it's sent to that endpoint as `?latest=true`.
+   */
+  latest?: boolean;
 };
 
 const initCoreService = (
@@ -151,20 +165,28 @@ const initCoreService = (
   const getEntity = <T extends Entity>(
     entityType: T,
     id: string,
-    opts: CommonOptions = {},
+    opts: GetEntityOptions = {},
   ) => {
     const { entityApiBaseUrl = ENTITY_API_BASE_URL } = options;
     const stateKey = getEntityRequestKey('get', entityType, id);
+    // A custom endpoint's response can differ from the entity API's, and a
+    // plain read can lag a write that a `latest` one sees, so neither is
+    // shared with a plain fetch in flight. The get key still reports loading
+    // and errors.
+    const variant = [
+      opts.customUrl && `customUrl=${encodeURIComponent(opts.customUrl)}`,
+      opts.latest && 'latest',
+    ]
+      .filter(Boolean)
+      .join('&');
     return axios.get<CreatedEntity<T>>(
       opts.customUrl || `${entityApiBaseUrl}/${entityType}/${id}`,
       {
-        // A custom endpoint's response can differ from the entity API's, so
-        // a fetch from one isn't shared with a plain fetch in flight. The get
-        // key still reports loading and errors.
-        requestKey: opts.customUrl
-          ? `${stateKey}?customUrl=${encodeURIComponent(opts.customUrl)}`
-          : stateKey,
-        ...(opts.customUrl && { stateKeys: [stateKey] }),
+        requestKey: variant ? `${stateKey}?${variant}` : stateKey,
+        ...(variant && { stateKeys: [stateKey] }),
+        // Only the flag: as for a plain fetch, other `params` aren't sent,
+        // and the request key wouldn't tell fetches that differ in them apart.
+        ...(opts.latest && { params: { latest: true } }),
         isInterruptive: opts.isInterruptive,
         feedback: {
           loading: `Retrieving ${entityType}`,
@@ -245,7 +267,7 @@ const initCoreService = (
   const editEntity = <T extends Entity>(
     entityType: T,
     id: string,
-    values: Partial<DraftEntity<T>> & { $condition?: string },
+    values: Partial<DraftEntity<T>> & { $condition?: NamedCondition },
     opts: CommonOptions = {},
   ) => {
     const { entityApiBaseUrl = ENTITY_API_BASE_URL } = options;
@@ -270,7 +292,7 @@ const initCoreService = (
     entityType: T,
     id: string,
     adjustments: Record<string, number>,
-    opts: CommonOptions & { condition?: string } = {},
+    opts: CommonOptions & { condition?: NamedCondition } = {},
   ) => {
     const { entityApiBaseUrl = ENTITY_API_BASE_URL } = options;
     const entityConfig = monoriseStore.getState().config;
@@ -509,7 +531,7 @@ const initCoreService = (
       searchEntities(entityType, query, opts),
     listEntitiesByTag: (tagName: string, opts: CommonOptions = {}) =>
       listEntitiesByTag(entityType, tagName, opts),
-    getEntity: (id: string, opts: CommonOptions = {}) =>
+    getEntity: (id: string, opts: GetEntityOptions = {}) =>
       getEntity(entityType, id, opts),
     getEntityByUniqueField: (
       fieldName: string,
@@ -525,7 +547,7 @@ const initCoreService = (
     ) => upsertEntity(entityType, id, values, opts),
     editEntity: (
       id: string,
-      values: Partial<DraftEntity<T>> & { $condition?: string },
+      values: Partial<DraftEntity<T>> & { $condition?: NamedCondition },
       opts: CommonOptions = {},
     ) => editEntity(entityType, id, values, opts),
     updateEntity: (
@@ -536,7 +558,7 @@ const initCoreService = (
     adjustEntity: (
       id: string,
       adjustments: Record<string, number>,
-      opts: CommonOptions = {},
+      opts: CommonOptions & { condition?: NamedCondition } = {},
     ) => adjustEntity(entityType, id, adjustments, opts),
     deleteEntity: (id: string, opts: CommonOptions = {}) =>
       deleteEntity(entityType, id, opts),

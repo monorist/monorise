@@ -113,6 +113,7 @@ export const createMockEntityConfig = () => ({
         creditLimit: z.number(),
         score: z.number(),
         status: z.string(),
+        version: z.number(),
       })
       .partial(),
     adjustmentConditions: {
@@ -124,10 +125,32 @@ export const createMockEntityConfig = () => ({
       deposit: (data, adjustments) => ({
         balance: { $lte: 10000 - (adjustments.balance ?? 0) },
       }),
+      // Takes args: spends credits only up to the limit, and only while the
+      // wallet is still at the version the client saw (has none, when
+      // `version` is absent).
+      spend: {
+        args: z.object({ version: z.number().int().min(0).optional() }),
+        where: (data, adjustments, { version }) => ({
+          credits: {
+            $lte: (data.creditLimit ?? 0) - (adjustments.credits ?? 0),
+          },
+          version:
+            version === undefined ? { $exists: false } : { $eq: version },
+        }),
+      },
     },
     updateConditions: {
       publish: { status: { $eq: 'draft' } },
       archive: (_data) => ({ status: { $ne: 'archived' } }),
+      // Takes args, and branches on the saved data: a missing score fails
+      // `<=`, so it needs the score still to be absent.
+      scoreWithin: {
+        args: z.object({ max: z.number().int().min(0) }),
+        where: (data, { max }) =>
+          data.score === undefined
+            ? { score: { $exists: false } }
+            : { score: { $lte: max } },
+      },
     },
     // Opted in so the legacy $where test suite can still exercise its mechanics.
     allowLegacyWhere: true,

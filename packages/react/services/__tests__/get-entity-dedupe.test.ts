@@ -74,3 +74,63 @@ it('shares a plain fetch with another plain fetch in flight', async () => {
   h.responses[0](h.ok({ entityId: 't1', data: { name: 'Falcons' } }));
   expect(await second).toBe(await first);
 });
+
+it('reads the latest write with `latest`, apart from a plain fetch in flight', async () => {
+  const h = makeHarness();
+  const plain = h.entityService.getEntity('t1');
+  // A plain read can lag a write that a latest one sees, so it isn't shared.
+  const latest = h.entityService.getEntity('t1', { latest: true });
+
+  expect(h.adapter).toHaveBeenCalledTimes(2);
+  expect(h.adapter.mock.calls[0][0].params).toBeUndefined();
+  expect(h.adapter.mock.calls[1][0].params).toEqual({ latest: true });
+  const getKey = getEntityRequestKey('get', TEAM, 't1');
+  expect(h.monoriseStore.getState().app.loadStack.get(getKey)).toBe(2);
+
+  h.responses[0](h.ok({ entityId: 't1', data: { name: 'Kestrels' } }));
+  h.responses[1](h.ok({ entityId: 't1', data: { name: 'Falcons' } }));
+  expect((await plain).data.data).toEqual({ name: 'Kestrels' });
+  expect((await latest).data.data).toEqual({ name: 'Falcons' });
+});
+
+it('shares a latest fetch with another latest fetch in flight', async () => {
+  const h = makeHarness();
+  const first = h.entityService.getEntity('t1', { latest: true });
+  const second = h.entityService.getEntity('t1', { latest: true });
+
+  expect(h.adapter).toHaveBeenCalledTimes(1);
+  h.responses[0](h.ok({ entityId: 't1', data: { name: 'Falcons' } }));
+  expect(await second).toBe(await first);
+});
+
+it('sends only the `latest` flag, as a plain fetch sends no params', async () => {
+  const h = makeHarness();
+  h.entityService.getEntity('t1', {
+    latest: true,
+    params: { fields: 'name' },
+  });
+
+  expect(h.adapter.mock.calls[0][0].params).toEqual({ latest: true });
+});
+
+it('sends `latest` to a custom endpoint, apart from a custom fetch without it', async () => {
+  const h = makeHarness();
+  const custom = h.entityService.getEntity('t1', {
+    customUrl: '/public/team/t1',
+  });
+  const latest = h.entityService.getEntity('t1', {
+    customUrl: '/public/team/t1',
+    latest: true,
+  });
+
+  expect(h.adapter).toHaveBeenCalledTimes(2);
+  expect(h.adapter.mock.calls[1][0].url).toBe('/public/team/t1');
+  expect(h.adapter.mock.calls[1][0].params).toEqual({ latest: true });
+  const getKey = getEntityRequestKey('get', TEAM, 't1');
+  expect(h.monoriseStore.getState().app.loadStack.get(getKey)).toBe(2);
+
+  h.responses[0](h.ok({ entityId: 't1', data: { name: 'Kestrels' } }));
+  h.responses[1](h.ok({ entityId: 't1', data: { name: 'Falcons' } }));
+  expect((await custom).data.data).toEqual({ name: 'Kestrels' });
+  expect((await latest).data.data).toEqual({ name: 'Falcons' });
+});

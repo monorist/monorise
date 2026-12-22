@@ -27,7 +27,7 @@ const repositoryWith = (transactWriteItems: ReturnType<typeof vi.fn>) =>
   );
 
 describe('cancelled transactions', () => {
-  it('reports a create that lost a race for the same item as TRANSACTION_CONFLICT', async () => {
+  it('reports a create still in conflict after its retries as TRANSACTION_CONFLICT', async () => {
     const transactWriteItems = vi
       .fn()
       .mockRejectedValue(cancelled('None', 'None', 'TransactionConflict'));
@@ -37,9 +37,27 @@ describe('cancelled transactions', () => {
         email: 'a@b.co',
       } as never),
     ).rejects.toMatchObject({ code: StandardErrorCode.TRANSACTION_CONFLICT });
+    // Tried three times in all.
+    expect(transactWriteItems).toHaveBeenCalledTimes(3);
   });
 
-  it('still reports a taken unique value as UNIQUE_VALUE_EXISTS', async () => {
+  it('runs a create again after a conflict, which wrote nothing', async () => {
+    const transactWriteItems = vi
+      .fn()
+      .mockRejectedValueOnce(cancelled('None', 'None', 'TransactionConflict'))
+      .mockResolvedValueOnce({});
+
+    const entity = await repositoryWith(transactWriteItems).createEntity(
+      user,
+      { email: 'a@b.co' } as never,
+      'u1',
+    );
+
+    expect(entity.entityId).toBe('u1');
+    expect(transactWriteItems).toHaveBeenCalledTimes(2);
+  });
+
+  it('still reports a taken unique value as UNIQUE_VALUE_EXISTS, without a retry', async () => {
     const transactWriteItems = vi
       .fn()
       .mockRejectedValue(cancelled('None', 'None', 'ConditionalCheckFailed'));
@@ -49,6 +67,7 @@ describe('cancelled transactions', () => {
         email: 'a@b.co',
       } as never),
     ).rejects.toMatchObject({ code: StandardErrorCode.UNIQUE_VALUE_EXISTS });
+    expect(transactWriteItems).toHaveBeenCalledTimes(1);
   });
 
   it('reports a conflict in executeTransactWrite as TRANSACTION_CONFLICT', async () => {

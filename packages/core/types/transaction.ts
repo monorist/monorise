@@ -1,4 +1,8 @@
-import type { EntitySchemaMap, Entity as EntityType } from '@monorise/base';
+import type {
+  EntitySchemaMap,
+  Entity as EntityType,
+  NamedCondition,
+} from '@monorise/base';
 
 export type TransactionCreateEntity<T extends EntityType = EntityType> = {
   operation: 'createEntity';
@@ -12,7 +16,8 @@ export type TransactionUpdateEntity<T extends EntityType = EntityType> = {
   entityType: T;
   entityId: string;
   payload: Partial<EntitySchemaMap[T]>;
-  condition?: string;
+  /** A named update condition: its name, or `{ name, args }`. */
+  condition?: NamedCondition;
 };
 
 export type TransactionAdjustEntity<T extends EntityType = EntityType> = {
@@ -20,7 +25,8 @@ export type TransactionAdjustEntity<T extends EntityType = EntityType> = {
   entityType: T;
   entityId: string;
   adjustments: Record<string, number>;
-  condition?: string;
+  /** A named adjustment condition: its name, or `{ name, args }`. */
+  condition?: NamedCondition;
 };
 
 export type TransactionDeleteEntity<T extends EntityType = EntityType> = {

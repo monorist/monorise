@@ -122,6 +122,67 @@ export const { GET, POST } = proxy;
 
 createProxyHandler({ config, apiKey: 'admin-key', rules: { '*': allow } });
 
+// A condition's args are typed from its schema, beside the saved data.
+createEntityConfig({
+  name: 'order',
+  displayName: 'Order',
+  baseSchema: z.object({ total: z.number(), status: z.string() }).partial(),
+  updateConditions: {
+    unpaid: { status: { $ne: 'paid' } },
+    open: (data) => ({ status: data.status ?? 'new' }),
+    totalWithin: {
+      args: z.object({ max: z.number().int() }),
+      where: (data, { max }) => ({
+        total: { $lte: Math.max(max, data.total ?? 0) },
+      }),
+    },
+  },
+  adjustmentConditions: {
+    statusUnchanged: {
+      args: z.object({ status: z.string().optional() }),
+      where: (data, adjustments, { status }) => ({
+        status: status ?? data.status ?? 'new',
+        total: { $gte: -(adjustments.total ?? 0) },
+      }),
+    },
+  },
+});
+createEntityConfig({
+  name: 'order',
+  displayName: 'Order',
+  baseSchema: z.object({ total: z.number() }).partial(),
+  updateConditions: {
+    totalWithin: {
+      args: z.object({ max: z.number() }),
+      // @ts-expect-error max is a number, from the args schema
+      where: (_data, { max }) => ({ total: max.toUpperCase() }),
+    },
+  },
+});
+createEntityConfig({
+  name: 'order',
+  displayName: 'Order',
+  baseSchema: z.object({ total: z.number() }).partial(),
+  updateConditions: {
+    totalWithin: {
+      args: z.object({ max: z.number() }),
+      // @ts-expect-error data is the saved data, which has no status
+      where: (data, { max }) => ({ total: { $lte: max }, status: data.status }),
+    },
+  },
+});
+
+// A rule sees a condition's name, and the args the client sent with it.
+const capped: ProxyRules<Session> = {
+  [Entity.ORDER]: {
+    update: (op) => {
+      const name: string | undefined = op.condition;
+      const args: unknown = op.conditionArgs;
+      return name !== 'totalWithin' || (args as { max?: unknown })?.max === 0;
+    },
+  },
+};
+
 // @ts-expect-error a misspelled entity type
 const r1: ProxyRules<Session> = { ordr: allow };
 // @ts-expect-error a misspelled payload field
