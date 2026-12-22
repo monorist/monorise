@@ -67,6 +67,9 @@ Every error answers JSON with a `code`, so a client can branch on it:
 - `403 FORBIDDEN`: the key's policy doesn't grant the request (see [API keys](/api-keys))
 - `404 NOT_FOUND`: no route matches the path, or the entity or entity type doesn't exist
 - `500 INTERNAL_SERVER_EXCEPTION`: an unexpected error. The response's `id` is logged with the error, so it can be found in the app handler's logs
+- `500 EVENT_NOT_SENT`: answered only by a custom route that calls `publishEvent` itself and lets the error through. Core's own routes don't answer it: see below
+
+When a write is saved but an event that follows it can't be sent, even after Core retries it, the request still answers success: the write isn't lost, and failing would only tempt a client to send it again (an adjust would apply twice, a create would make a second entity). The work that event drives (relationships, denormalized copies, tags) doesn't run until the event is sent again. Core logs it as `[monorise] EVENT_NOT_SENT`, with its type and payload, whichever route or processor sent it, and counts it in the `EventsNotSent` CloudWatch metric (namespace `Monorise`, dimension `EventBus`). With `alarms` on, `MonoriseCore` alarms on that metric. Processors that send events still fail the message, so the queue retries it.
 
 ### Entity endpoints
 
@@ -119,12 +122,23 @@ Define named `updateConditions` in the entity config, then send the permitted co
 
 `$condition` is optional for entity updates, but required for adjustments when the entity defines `adjustmentConditions`. A failed condition returns `409 CONFLICT`. See [Entities: Conditional writes](/concepts/entities#conditional-writes) for configuration examples.
 
+A condition declared with `args` takes values with its name. A transaction entry's `condition` takes the same two forms:
+
+```json
+{
+  "capacity": 20,
+  "$condition": { "name": "withinCapacity", "args": { "max": 20 } }
+}
+```
+
+Args that don't match the condition's schema, and args sent to a condition that declares none, return `400 INVALID_CONDITION`.
+
 Response behavior for `PATCH`:
 
 - `200 OK`: update applied
 - `409 CONFLICT`: condition failed (`CONDITIONAL_CHECK_FAILED`); a static condition on a missing entity also lands here
 - `409 CONFLICT`: a unique field's value is taken (`UNIQUE_VALUE_EXISTS`), as on create and in transactions
-- `409 CONFLICT`: another request wrote the same data at the same time (`TRANSACTION_CONFLICT`); retrying is safe
+- `409 CONFLICT`: another request wrote the same data at the same time (`TRANSACTION_CONFLICT`). Core has already run the write again twice, with a short backoff, so this is rare; retrying is safe
 - `404 NOT_FOUND`: entity missing without a condition or while resolving a function condition
 - `400 BAD_REQUEST`: validation errors, or an unknown/undefined condition name
 

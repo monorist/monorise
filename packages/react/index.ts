@@ -270,6 +270,7 @@ export type {
   NumericFields,
 } from '@monorise/base';
 export type {
+  NamedCondition,
   TransactionOperation,
   TransactionResult,
   TransactionResultEntry,

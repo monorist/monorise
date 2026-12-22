@@ -340,3 +340,63 @@ describe('Mutual Repository', () => {
     ).rejects.toThrow('Mutual item empty');
   });
 });
+
+// The mutual processor stamps a relationship a field update keeps with
+// `mutualData: {}` and the event's mutualUpdatedAt when the field has no
+// mutualDataProcessor, and a processor's result is written over what's stored.
+// Both rely on updateMutual writing only the mutualData keys it's given.
+describe('Mutual Repository — updateMutual', () => {
+  const tableName = getTableName();
+  const repository = new MutualRepository(
+    tableName,
+    dynamodbClient,
+    new DbUtils(dynamodbClient),
+  );
+  const user = MockEntityType.USER as unknown as EntityType;
+  const product = MockEntityType.PRODUCT as unknown as EntityType;
+
+  beforeAll(async () => {
+    await createTestTable(tableName, dynamodbClient);
+  }, 60000);
+
+  afterAll(async () => {
+    await deleteTestTable(tableName, dynamodbClient);
+  }, 60000);
+
+  it('writes only the mutualData keys it is given', async () => {
+    await repository.createMutual(
+      user,
+      'user-1',
+      { name: 'Alice' },
+      product,
+      'prod-1',
+      { name: 'Product A' },
+      { unit: 2, note: 'gift' },
+    );
+
+    const mutualUpdatedAt = '2030-01-01T00:00:00.000Z';
+    await repository.updateMutual(user, 'user-1', product, 'prod-1', {
+      mutualData: {},
+      mutualUpdatedAt,
+    });
+    const stamped = await repository.getMutual(
+      user,
+      'user-1',
+      product,
+      'prod-1',
+    );
+    expect(stamped.mutualData).toEqual({ unit: 2, note: 'gift' });
+    expect(stamped.mutualUpdatedAt).toBe(mutualUpdatedAt);
+
+    await repository.updateMutual(user, 'user-1', product, 'prod-1', {
+      mutualData: { unit: 3 },
+    });
+    const updated = await repository.getMutual(
+      user,
+      'user-1',
+      product,
+      'prod-1',
+    );
+    expect(updated.mutualData).toEqual({ unit: 3, note: 'gift' });
+  });
+});

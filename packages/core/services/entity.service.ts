@@ -2,6 +2,7 @@ import type {
   AdjustmentCondition,
   EntitySchemaMap,
   Entity as EntityType,
+  NamedCondition,
   UpdateCondition,
   WhereConditions,
   createEntityConfig,
@@ -12,7 +13,10 @@ import { z } from 'zod';
 import type { EntityRepository } from '../data/Entity';
 import { buildConditionExpression } from '../data/utils/build-condition-expression';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
-import type { publishEvent as publishEventType } from '../helpers/event';
+import {
+  ignoreEventNotSent,
+  type publishEvent as publishEventType,
+} from '../helpers/event';
 import { toPartialUpdateSchema } from '../helpers/update-schema';
 import type { EventDetailBody as MutualProcessorEventDetailBody } from '../processors/mutual-processor';
 import { EVENT } from '../types/event';
@@ -96,10 +100,11 @@ export class EntityService {
       },
     );
 
-    await this.entityServiceLifeCycle.afterCreateEntityHook(
-      entity,
-      entityPayload,
-    );
+    // The entity is saved: an event that wasn't sent is logged and counted,
+    // not answered as a failure.
+    await this.entityServiceLifeCycle
+      .afterCreateEntityHook(entity, entityPayload)
+      .catch(ignoreEventNotSent);
 
     return entity;
   };
@@ -113,7 +118,7 @@ export class EntityService {
     entityType: T;
     entityId: string;
     adjustments: Record<string, number>;
-    condition?: string;
+    condition?: NamedCondition;
   }) => {
     const entityConfig = this.EntityConfig[entityType];
     const adjustmentConditions = entityConfig?.adjustmentConditions as
@@ -138,7 +143,7 @@ export class EntityService {
         );
       }
       opts = await resolveAdjustmentCondition({
-        conditionName: condition,
+        condition,
         conditions: adjustmentConditions,
         adjustments,
         getEntityData: async () => {
@@ -194,7 +199,7 @@ export class EntityService {
         data: entity.data,
         publishedAt: entity.updatedAt || new Date().toISOString(),
       },
-    });
+    }).catch(ignoreEventNotSent);
 
     return entity;
   };
@@ -209,7 +214,7 @@ export class EntityService {
     entityType: T;
     entityId: string;
     entityPayload: Partial<EntitySchemaMap[T]>;
-    condition?: string;
+    condition?: NamedCondition;
     /** @deprecated Use `condition` (named condition) instead of raw `where`. */
     where?: WhereConditions;
   }) => {
@@ -266,7 +271,7 @@ export class EntityService {
           );
         }
         opts = await resolveUpdateCondition({
-          conditionName: condition,
+          condition,
           conditions: updateConditions,
           getEntityData: async () => {
             const entity = await this.entityRepository.getEntity(entityType, entityId);
@@ -337,6 +342,8 @@ export class EntityService {
       );
       errorContext.entity = entity;
 
+      // The entity is saved. Every event is sent, and one that wasn't is
+      // logged and counted by publishEvent, not answered as a failure.
       if (parsedMutualPayload) {
         const byEntityType = entityType;
         const byEntityId = entityId;
@@ -368,7 +375,9 @@ export class EntityService {
             }),
           );
         }
-        await Promise.allSettled(publishEventPromises);
+        for (const result of await Promise.allSettled(publishEventPromises)) {
+          if (result.status === 'rejected') ignoreEventNotSent(result.reason);
+        }
       }
 
       await this.publishEvent({
@@ -379,7 +388,7 @@ export class EntityService {
           data: entity.data,
           publishedAt: entity.updatedAt || new Date().toISOString(),
         },
-      });
+      }).catch(ignoreEventNotSent);
 
       return entity;
     } catch (error) {
@@ -442,6 +451,6 @@ export class EntityService {
         entityType,
         entityId,
       },
-    });
+    }).catch(ignoreEventNotSent);
   };
 }

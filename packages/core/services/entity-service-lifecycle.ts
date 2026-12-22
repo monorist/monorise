@@ -1,7 +1,10 @@
 import type { Entity as EntityType } from '@monorise/base';
 import type { Entity } from '../data/Entity';
 import type { EventUtils } from '../data/EventUtils';
-import type { publishEvent as publishEventType } from '../helpers/event';
+import {
+  isEventNotSent,
+  type publishEvent as publishEventType,
+} from '../helpers/event';
 import { EVENT } from '../types/event';
 
 export class EntityServiceLifeCycle {
@@ -27,21 +30,39 @@ export class EntityServiceLifeCycle {
     const mutualSchema = config?.effectiveMutualSchema ?? config?.mutual?.mutualSchema;
     const parsedMutualPayload = mutualSchema?.parse(entityPayload);
 
+    // A lost relationship event doesn't stop ENTITY_CREATED: it's thrown
+    // once that has been sent too.
+    let mutualEventsFailure: unknown;
     if (parsedMutualPayload) {
-      await this.eventUtils.publishCreateMutualsEvent({
-        entity,
-        mutualPayload: parsedMutualPayload,
-      });
+      try {
+        await this.eventUtils.publishCreateMutualsEvent({
+          entity,
+          mutualPayload: parsedMutualPayload,
+        });
+      } catch (error) {
+        mutualEventsFailure = error;
+      }
     }
 
-    await this.publishEvent({
-      event: EVENT.CORE.ENTITY_CREATED,
-      payload: {
-        entityType: entity.entityType,
-        entityId: entity.entityId,
-        data: entity.data,
-        publishedAt: entity.updatedAt || new Date().toISOString(),
-      },
-    });
+    try {
+      await this.publishEvent({
+        event: EVENT.CORE.ENTITY_CREATED,
+        payload: {
+          entityType: entity.entityType,
+          entityId: entity.entityId,
+          data: entity.data,
+          publishedAt: entity.updatedAt || new Date().toISOString(),
+        },
+      });
+    } catch (error) {
+      // When both fail, a failure that isn't a lost event (a toMutualIds that
+      // threw, say) is the one thrown, so a caller that ignores lost events
+      // doesn't hide it.
+      throw mutualEventsFailure && !isEventNotSent(mutualEventsFailure)
+        ? mutualEventsFailure
+        : error;
+    }
+
+    if (mutualEventsFailure) throw mutualEventsFailure;
   }
 }

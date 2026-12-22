@@ -72,10 +72,17 @@ export type EntityOperation<
   /** The fields a `create` or `update` sets. */
   payload?: A extends 'adjust' ? never : EntityPayload<T>;
   /**
-   * The named condition an `update` or `adjust` must meet: the body's
-   * `$condition`, or a transaction entry's `condition`.
+   * The name of the condition an `update` or `adjust` must meet: the body's
+   * `$condition`, or a transaction entry's `condition`, whether sent as the
+   * name or as `{ name, args }`.
    */
   condition?: string;
+  /**
+   * The values sent with the condition, from `{ name, args }`. Core checks
+   * them against the condition's `args` schema after the rules run, so a rule
+   * sees them as the client sent them.
+   */
+  conditionArgs?: unknown;
   /** The amount an `adjust` adds to each numeric field. */
   adjustments?: 'adjust' extends A ? EntityAdjustments<T> : never;
   /**
@@ -86,7 +93,12 @@ export type EntityOperation<
     RelationshipOperation,
     'byEntityType' | 'byEntityId' | 'entityType' | 'entityId'
   >;
-  /** The search term of a `list`, as Core receives it. */
+  /**
+   * A `list`'s query, as Core reads it: the search term of an entity listing,
+   * trimmed as Core trims it, or the sort value a tag listing matches. A tag
+   * listing has none when it sends `start` or `end`, since Core then ignores
+   * it.
+   */
   query?: string;
   /** The field and value of a get by unique field. */
   unique?: { field: string; value: string };
@@ -102,6 +114,18 @@ export type EntityOperation<
   /** The range a `list` reads: Core's `start` and `end` query parameters. */
   start?: string;
   end?: string;
+  /**
+   * The most a `list` returns: Core's `limit`, as the number Core reads.
+   * Absent when the client sent none or 0, which Core doesn't enforce, or
+   * when Core ignores it, as for a search (`query` on an entity listing).
+   */
+  limit?: number;
+  /**
+   * Where a `list` continues from: Core's `lastKey`, the key the previous page
+   * ended on. DynamoDB refuses one from outside the read, so it can't move a
+   * read to another tag, group or range. Absent when Core ignores it.
+   */
+  lastKey?: string;
   /** Position in a transaction's `operations`. */
   operationIndex?: number;
 };
@@ -123,6 +147,17 @@ export type RelationshipOperation<
   /** Absent when listing, and for the relationships an update's new list removes. */
   entityId?: string;
   payload?: MutualDataPayload<By, To>;
+  /**
+   * The most a listing returns: Core's `limit`, as the number Core reads.
+   * Absent when the client sent none or 0, and then Core returns every
+   * relationship, and on chain queries, which Core reads in full.
+   */
+  limit?: number;
+  /**
+   * Where a listing continues from: Core's `lastKey`. DynamoDB refuses one
+   * from another `byEntityId` or entity type. Absent on chain queries.
+   */
+  lastKey?: string;
   operationIndex?: number;
 };
 
@@ -167,6 +202,29 @@ const hasOwn = (object: object, key: string) =>
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
+
+type ConditionFields = Pick<EntityOperation, 'condition' | 'conditionArgs'>;
+
+// A name as Core's isNamedCondition accepts it: a string that isn't blank.
+const isConditionName = (value: unknown): value is string =>
+  typeof value === 'string' && value.trim().length > 0;
+
+/**
+ * A `$condition` or transaction `condition`, as the name or `{ name, args }`.
+ * One without a name, or with a blank one, gives no condition: Core refuses
+ * it (a transaction entry's empty string reads as none), so a rule never sees
+ * a condition Core won't run.
+ */
+const conditionFields = (value: unknown): ConditionFields => {
+  if (isConditionName(value)) return { condition: value };
+  if (isRecord(value) && isConditionName(value.name)) {
+    return {
+      condition: value.name,
+      ...(value.args === undefined ? {} : { conditionArgs: value.args }),
+    };
+  }
+  return {};
+};
 
 const notFound = (message: string): ParseResult => ({
   ok: false,
@@ -288,7 +346,7 @@ const entityWrite = (
   entityId: string | undefined,
   payload: Record<string, unknown> | undefined,
   operationIndex?: number,
-  condition?: string,
+  condition: ConditionFields = {},
 ): ProxyOperation[] => {
   const index = operationIndex === undefined ? {} : { operationIndex };
   return [
@@ -299,7 +357,7 @@ const entityWrite = (
         entityType,
         ...(entityId === undefined ? {} : { entityId }),
         ...(payload === undefined ? {} : { payload }),
-        ...(condition === undefined ? {} : { condition }),
+        ...condition,
         ...index,
       }),
     ),
@@ -333,8 +391,7 @@ const transactionOperations = (
     const entityId =
       typeof entry.entityId === 'string' ? entry.entityId : undefined;
     const payload = isRecord(entry.payload) ? entry.payload : undefined;
-    const condition =
-      typeof entry.condition === 'string' ? entry.condition : undefined;
+    const condition = conditionFields(entry.condition);
 
     switch (entry.operation) {
       case 'createEntity':
@@ -347,7 +404,8 @@ const transactionOperations = (
             entityId,
             payload,
             operationIndex,
-            condition,
+            // Core runs no condition on a create, so it carries none.
+            entry.operation === 'updateEntity' ? condition : {},
           ),
         );
         break;
@@ -360,7 +418,7 @@ const transactionOperations = (
           ...(isRecord(entry.adjustments)
             ? { adjustments: entry.adjustments as Record<string, number> }
             : {}),
-          ...(condition === undefined ? {} : { condition }),
+          ...condition,
           operationIndex,
         });
         break;
@@ -458,7 +516,8 @@ export const parseOperations = ({
     ok: true,
     operations: [operation],
   });
-  // Present query parameters only, so operations stay comparable.
+  // Present query parameters only, so operations stay comparable. Like
+  // Core's router, `get` takes the first of a repeated parameter.
   const params = (...names: ('query' | 'group' | 'start' | 'end')[]) =>
     Object.fromEntries(
       names.flatMap((name) => {
@@ -466,15 +525,33 @@ export const parseOperations = ({
         return value ? [[name, value]] : [];
       }),
     );
+  // The page a listing reads. `Number`, as Core reads `limit`: a value that
+  // isn't a number comes through as NaN, which fails any comparison. Core
+  // caps nothing at 0 (a relationship listing then returns every match), so
+  // 0, like an empty or missing limit, is absent.
+  const page = (): { limit?: number; lastKey?: string } => {
+    const limit = Number(searchParams.get('limit') ?? '');
+    const lastKey = searchParams.get('lastKey');
+    return {
+      ...(limit !== 0 ? { limit } : {}),
+      ...(lastKey ? { lastKey } : {}),
+    };
+  };
 
   if (root === 'entity') {
     const [entityType, second, third, fourth] = rest;
     if (rest.length === 1 && verb === 'GET') {
+      // ListEntitiesController trims the query and searches when it's
+      // non-empty, so a blank one lists. A search returns every match: no
+      // page.
+      const query = searchParams.get('query')?.trim();
       return one({
         kind: 'entity',
         action: 'list',
         entityType,
-        ...params('query', 'start', 'end'),
+        ...(query ? { query } : {}),
+        ...params('start', 'end'),
+        ...(query ? {} : page()),
       });
     }
     if (rest.length === 1 && verb === 'POST') {
@@ -510,14 +587,14 @@ export const parseOperations = ({
         ...(payload === undefined
           ? {}
           : { adjustments: adjustments as Record<string, number> }),
-        ...(typeof condition === 'string' ? { condition } : {}),
+        ...conditionFields(condition),
       });
     }
     if (rest.length === 2) {
       const write = (
         actions: ('create' | 'update')[],
         data = payload,
-        condition?: string,
+        condition?: ConditionFields,
       ): ParseResult => ({
         ok: true,
         operations: entityWrite(
@@ -545,11 +622,7 @@ export const parseOperations = ({
         // As UpdateEntityController reads the body: these aren't data.
         if (payload === undefined) return write(['update']);
         const { $condition: condition, $where: _, ...data } = payload;
-        return write(
-          ['update'],
-          data,
-          typeof condition === 'string' ? condition : undefined,
-        );
+        return write(['update'], data, conditionFields(condition));
       }
       if (verb === 'DELETE') {
         return one({
@@ -583,6 +656,8 @@ export const parseOperations = ({
             byEntityType: types[hop],
             ...(hop === 0 ? { byEntityId } : {}),
             entityType: to,
+            // A chain query reads every hop in full.
+            ...(chain ? {} : page()),
           }),
         ),
       };
@@ -633,7 +708,11 @@ export const parseOperations = ({
       action: 'list',
       entityType: rest[0],
       tag: rest[1],
-      ...params('group', 'start', 'end'),
+      // TagRepository.listTags reads `query` only without `start` and `end`.
+      ...(searchParams.get('start') || searchParams.get('end')
+        ? params('group', 'start', 'end')
+        : params('group', 'query')),
+      ...page(),
     });
   }
 

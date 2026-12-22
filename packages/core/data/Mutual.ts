@@ -848,18 +848,44 @@ export class MutualRepository extends Repository {
     }
   }
 
+  /**
+   * Takes the lock on a by-entity's relationships of one type, for the
+   * mutual-field event published at `version`, and returns an owner token to
+   * pass to `deleteMutualLock` or `expireMutualLock`. The lock item stays
+   * after release, keeping the last version taken, so older events are
+   * skipped.
+   *
+   * - Free (never taken, or released) and older than `version`: taken.
+   * - Expired, held or released: taken for `version` or a newer one. A holder
+   *   that stopped without releasing it (a crash or a timeout) can't block
+   *   later events, and its own event, retried with the same version, takes
+   *   it back.
+   * - Held and live, at `version` or older: retried a couple of times, then
+   *   RETRYABLE_MUTUAL_LOCK_CONFLICT, so the event is retried later.
+   * - Already taken for a newer version: MUTUAL_LOCK_CONFLICT, and the event
+   *   is skipped as stale.
+   * - Released for this version, and not yet expired: MUTUAL_LOCK_CONFLICT,
+   *   and the event is skipped as a duplicate. A run that fails after taking
+   *   the lock expires it instead (`expireMutualLock`), so its retry takes it.
+   */
   async createMutualLock<B extends Entity, T extends Entity>({
     byEntityType,
     byEntityId,
     entityType,
     version,
+    expiresInSeconds = 15 * 60,
   }: {
     byEntityType: B;
     byEntityId: string;
     entityType: T;
     version: string;
-  }): Promise<void> {
+    // Must outlast the holder: once it expires, another worker can take it.
+    // The default is Lambda's longest timeout. Counted from this call, so a
+    // lock taken on a retry below still expires when the caller asked.
+    expiresInSeconds?: number;
+  }): Promise<string> {
     let retryCount = 2;
+    const expiresAt = Math.floor(Date.now() / 1000) + expiresInSeconds;
 
     const itemKey = {
       PK: {
@@ -869,43 +895,58 @@ export class MutualRepository extends Repository {
     };
 
     do {
+      const now = Math.floor(Date.now() / 1000);
+      const owner = ulid();
       try {
-        const fiveMinsLater = Math.floor(new Date().getTime() / 1000 + 5 * 60);
-
         await this.dynamodbClient.putItem({
           TableName: this.TABLE_NAME,
           Item: {
             ...itemKey,
             version: { S: version },
             status: { S: 'LOCK' },
-            expiresAt: {
-              // auto release lock in case the mutual logic gone wrong to prevent dead lock
-              N: `${fiveMinsLater}`,
-            },
+            owner: { S: owner },
+            // Also lets DynamoDB's TTL delete a lock nobody released.
+            expiresAt: { N: `${expiresAt}` },
           },
           ConditionExpression:
-            'attribute_not_exists(PK) OR version < :version AND #status <> :status',
-          ExpressionAttributeNames: { '#status': 'status' },
+            'attribute_not_exists(PK)' +
+            ' OR (attribute_not_exists(#status) AND #version < :version)' +
+            ' OR (#expiresAt < :now AND #version <= :version)',
+          ExpressionAttributeNames: {
+            '#status': 'status',
+            '#version': 'version',
+            '#expiresAt': 'expiresAt',
+          },
           ExpressionAttributeValues: {
             ':version': { S: version },
-            ':status': { S: 'LOCK' },
+            ':now': { N: `${now}` },
           },
         });
 
-        return;
+        return owner;
       } catch (err) {
         console.log('=====CATCHED_MUTUAL_LOCK_CONFLICT=====');
 
         const lock = await this.dynamodbClient.getItem({
           TableName: this.TABLE_NAME,
           Key: itemKey,
+          ConsistentRead: true,
         });
 
-        // if version is lower, throw not retryable error to skip
+        // This try's put landed, but its response was lost and the SDK's
+        // retry of it failed: the lock is this call's.
+        if (lock.Item?.owner?.S === owner) {
+          return owner;
+        }
+
         const existingVersion = lock.Item?.version?.S ?? '';
-        const isExistingVersionGreaterThanNewVersion =
-          existingVersion >= version;
-        if (isExistingVersionGreaterThanNewVersion) {
+        const released = !lock.Item?.status;
+        // A newer event took it, or this one ran and released it: skip.
+        if (
+          lock.Item &&
+          (existingVersion > version ||
+            (existingVersion === version && released))
+        ) {
           throw new StandardError(
             StandardErrorCode.MUTUAL_LOCK_CONFLICT,
             'Lock conflict',
@@ -914,10 +955,7 @@ export class MutualRepository extends Repository {
           );
         }
 
-        // default behaviour
-        // if version is higher, retry
-        // if lock not found, retry
-
+        // Held by a live worker, or gone since: try again shortly.
         await sleep(2000);
         console.log('=====RETRY_MUTUAL_LOCK=====');
       }
@@ -930,14 +968,63 @@ export class MutualRepository extends Repository {
     );
   }
 
-  async deleteMutualLock<B extends Entity, T extends Entity>({
+  /**
+   * Gives up a lock after a run that failed: marks it expired instead of
+   * releasing it, so the failed event's retry, which carries the same version,
+   * can take it. A released lock at that version would skip the retry as a
+   * duplicate of an event that ran. Only while `owner` still holds it.
+   */
+  async expireMutualLock<B extends Entity, T extends Entity>({
     byEntityType,
     byEntityId,
     entityType,
+    owner,
   }: {
     byEntityType: B;
     byEntityId: string;
     entityType: T;
+    owner: string;
+  }): Promise<void> {
+    try {
+      await this.dynamodbClient.updateItem({
+        TableName: this.TABLE_NAME,
+        Key: {
+          PK: {
+            S: `MUTUAL#${byEntityType}#${byEntityId}#${entityType}`,
+          },
+          SK: { S: '#LOCK#' },
+        },
+        UpdateExpression: 'SET #expiresAt = :expired',
+        ConditionExpression: '#owner = :owner',
+        ExpressionAttributeNames: {
+          '#expiresAt': 'expiresAt',
+          '#owner': 'owner',
+        },
+        ExpressionAttributeValues: {
+          ':expired': { N: `${Math.floor(Date.now() / 1000) - 1}` },
+          ':owner': { S: owner },
+        },
+      });
+    } catch (error) {
+      // if the lock is not found, or another worker holds it now, it's okay
+    }
+  }
+
+  /**
+   * Releases the lock, keeping its version. With `owner`, only while that
+   * owner still holds it: a holder whose lock expired and was taken over must
+   * not release the next holder's lock.
+   */
+  async deleteMutualLock<B extends Entity, T extends Entity>({
+    byEntityType,
+    byEntityId,
+    entityType,
+    owner,
+  }: {
+    byEntityType: B;
+    byEntityId: string;
+    entityType: T;
+    owner?: string;
   }): Promise<void> {
     try {
       await this.dynamodbClient.updateItem({
@@ -949,12 +1036,19 @@ export class MutualRepository extends Repository {
           SK: { S: '#LOCK#' },
         },
         UpdateExpression: 'REMOVE #status',
-        ExpressionAttributeNames: { '#status': 'status' },
+        ExpressionAttributeNames: {
+          '#status': 'status',
+          ...(owner && { '#owner': 'owner' }),
+        },
+        ...(owner && {
+          ConditionExpression: '#owner = :owner',
+          ExpressionAttributeValues: { ':owner': { S: owner } },
+        }),
       });
 
       return;
     } catch (error) {
-      // if lock is not found, it's okay
+      // if the lock is not found, or another worker holds it now, it's okay
     }
   }
 }

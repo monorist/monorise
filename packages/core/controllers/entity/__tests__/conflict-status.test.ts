@@ -6,6 +6,7 @@ import {
 } from '../../../errors/standard-error';
 import { CreateMutualController } from '../../mutual/create-mutual.controller';
 import { CreateEntityController } from '../create-entity.controller';
+import { DeleteEntityController } from '../delete-entity.controller';
 import { UpdateEntityController } from '../update-entity.controller';
 
 // Both a taken unique value and a lost race answer 409, as a transaction's
@@ -22,6 +23,10 @@ const app = (service: Record<string, unknown>) => {
   hono.patch(
     '/entity/:entityType/:entityId',
     new UpdateEntityController(service as never).controller,
+  );
+  hono.delete(
+    '/entity/:entityType/:entityId',
+    new DeleteEntityController(service as never).controller,
   );
   hono.post(
     '/mutual/:byEntityType/:byEntityId/:entityType/:entityId',
@@ -55,6 +60,21 @@ describe('conflict status', () => {
       expect(res.status).toBe(409);
       expect((await res.json()).code).toBe(code);
     }
+  });
+
+  it('answers 409 for a delete that lost a race freeing a unique value', async () => {
+    const res = await send(
+      app({
+        deleteEntity: failingWith(StandardErrorCode.TRANSACTION_CONFLICT),
+      }),
+      'DELETE',
+      '/entity/user/u1',
+    );
+
+    expect(res.status).toBe(409);
+    expect((await res.json()).code).toBe(
+      StandardErrorCode.TRANSACTION_CONFLICT,
+    );
   });
 
   it('answers 409 for a relationship write that lost a race', async () => {

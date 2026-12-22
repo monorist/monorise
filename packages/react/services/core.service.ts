@@ -1,6 +1,7 @@
 import type { CreatedEntity, DraftEntity, Entity } from '@monorise/base';
 import type { AxiosRequestConfig } from 'axios';
 import {
+  type NamedCondition,
   type TransactionOperation,
   type TransactionResult,
   createTransactionCallRequestKey,
@@ -266,7 +267,7 @@ const initCoreService = (
   const editEntity = <T extends Entity>(
     entityType: T,
     id: string,
-    values: Partial<DraftEntity<T>> & { $condition?: string },
+    values: Partial<DraftEntity<T>> & { $condition?: NamedCondition },
     opts: CommonOptions = {},
   ) => {
     const { entityApiBaseUrl = ENTITY_API_BASE_URL } = options;
@@ -291,7 +292,7 @@ const initCoreService = (
     entityType: T,
     id: string,
     adjustments: Record<string, number>,
-    opts: CommonOptions & { condition?: string } = {},
+    opts: CommonOptions & { condition?: NamedCondition } = {},
   ) => {
     const { entityApiBaseUrl = ENTITY_API_BASE_URL } = options;
     const entityConfig = monoriseStore.getState().config;
@@ -546,7 +547,7 @@ const initCoreService = (
     ) => upsertEntity(entityType, id, values, opts),
     editEntity: (
       id: string,
-      values: Partial<DraftEntity<T>> & { $condition?: string },
+      values: Partial<DraftEntity<T>> & { $condition?: NamedCondition },
       opts: CommonOptions = {},
     ) => editEntity(entityType, id, values, opts),
     updateEntity: (
@@ -557,7 +558,7 @@ const initCoreService = (
     adjustEntity: (
       id: string,
       adjustments: Record<string, number>,
-      opts: CommonOptions = {},
+      opts: CommonOptions & { condition?: NamedCondition } = {},
     ) => adjustEntity(entityType, id, adjustments, opts),
     deleteEntity: (id: string, opts: CommonOptions = {}) =>
       deleteEntity(entityType, id, opts),

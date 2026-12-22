@@ -44,11 +44,15 @@ export const handler =
           JSON.stringify({ errorContext }, null, 2),
         );
 
+        // Not retried: an invalid entity type fails again, and EVENT_NOT_SENT
+        // means the entity was saved and publishEvent logged the lost event,
+        // so a retry would create the entity a second time.
         if (
           err instanceof StandardError &&
-          err.code === StandardErrorCode.INVALID_ENTITY_TYPE
+          (err.code === StandardErrorCode.INVALID_ENTITY_TYPE ||
+            err.code === StandardErrorCode.EVENT_NOT_SENT)
         ) {
-          continue; // do not retry
+          continue;
         }
 
         batchItemFailures.push({ itemIdentifier: record.messageId });
