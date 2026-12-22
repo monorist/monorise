@@ -141,6 +141,9 @@ export class CreateTicketController {
       ticket,
       wsUrl: wsEndpoint,
       expiresIn: TICKET_TTL_SECONDS,
+      // What the feed follows, as given or resolved, so a client can tell
+      // which lists the feed updates and refill them on connect.
+      feedTypes,
     });
   });
 }

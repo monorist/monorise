@@ -37,6 +37,8 @@ interface TicketResponse {
   ticket: string;
   wsUrl: string;
   expiresIn: number;
+  /** The entity types the feed follows, as given or resolved by Core. */
+  feedTypes: string[];
 }
 
 const getApiBaseUrl = (): string => {
