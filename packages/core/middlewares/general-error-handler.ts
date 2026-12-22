@@ -1,5 +1,6 @@
 import type { ErrorHandler } from 'hono';
 import { HTTPException } from 'hono/http-exception';
+import { StandardError, StandardErrorCode } from '../errors/standard-error';
 import { getDependencies } from '../helpers/dependencies';
 
 /**
@@ -31,6 +32,24 @@ const generalErrorHandler =
       lastErrorMessage: error?.lastError?.message,
       context: error?.context,
     });
+
+    // The write committed, but an event that follows it was lost, so work
+    // that depends on it (relationships, copies, tags) may not run. Its own
+    // code tells a client that the write wasn't lost.
+    if (
+      err instanceof StandardError &&
+      err.code === StandardErrorCode.EVENT_NOT_SENT
+    ) {
+      return c.json(
+        {
+          code: StandardErrorCode.EVENT_NOT_SENT,
+          message:
+            "The write was saved, but an event that follows it wasn't sent, so its relationships, copies or tags may not update. Sending an update or upsert again sends its events again.",
+          id: errorId,
+        },
+        500,
+      );
+    }
 
     return c.json({ code: 'INTERNAL_SERVER_EXCEPTION', id: errorId }, 500);
   };

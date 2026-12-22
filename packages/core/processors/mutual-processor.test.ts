@@ -1,8 +1,17 @@
 import type { SQSEvent } from 'aws-lambda';
-import { describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { createEntityConfig, createMutualConfig } from '../../base';
 import type { Entity as EntityType } from '../../base';
+import type { DbUtils } from '../data/DbUtils';
+import { MutualRepository } from '../data/Mutual';
+import { StandardError, StandardErrorCode } from '../errors/standard-error';
+import {
+  createDynamoDbClient,
+  createTestTable,
+  deleteTestTable,
+  getTableName,
+} from '../helpers/test/test-utils';
 import type { DependencyContainer } from '../services/DependencyContainer';
 import { EVENT } from '../types/event';
 import { type EventDetailBody, handler } from './mutual-processor';
@@ -108,6 +117,8 @@ function buildContainer(
   mutualConfig: ReturnType<typeof createMutualConfig>,
   opts: {
     mutualDataProcessor?: (...args: any[]) => Record<string, unknown>;
+    // The field has no mutualDataProcessor at all.
+    noProcessor?: boolean;
     getEntity?: ReturnType<typeof vi.fn>;
     listEntitiesByEntity?: ReturnType<typeof vi.fn>;
     // The processor resolves `asEntity` from the mutual config itself and never reads
@@ -129,7 +140,12 @@ function buildContainer(
             mutual: mutualConfig,
             // Without a processor, mutualDataProcessor defaults to `() => ({})`, which would
             // fail every mutualDataSchema here (all of them require `role`).
-            mutualDataProcessor: opts.mutualDataProcessor ?? (() => ({ role: 'student' })),
+            ...(opts.noProcessor
+              ? {}
+              : {
+                  mutualDataProcessor:
+                    opts.mutualDataProcessor ?? (() => ({ role: 'student' })),
+                }),
           },
         },
       },
@@ -149,21 +165,26 @@ function buildContainer(
 
   const entityRepository = {
     getEntity: opts.getEntity ?? vi.fn().mockResolvedValue({ data: {} }),
-    createEntityTransactItems: vi.fn().mockReturnValue([
-      { Put: { TableName: 'test', Item: { tag: 'entity-1' } } },
-      { Put: { TableName: 'test', Item: { tag: 'entity-2' } } },
-    ]),
+    createEntityTransactItems: vi
+      .fn()
+      .mockReturnValue([
+        { Put: { TableName: 'test', Item: { tag: 'entity-1' } } },
+        { Put: { TableName: 'test', Item: { tag: 'entity-2' } } },
+      ]),
   };
   const mutualRepository = {
     createMutualLock: vi.fn().mockResolvedValue(undefined),
     deleteMutualLock: vi.fn().mockResolvedValue(undefined),
+    expireMutualLock: vi.fn().mockResolvedValue(undefined),
     listEntitiesByEntity:
       opts.listEntitiesByEntity ?? vi.fn().mockResolvedValue({ items: [] }),
-    createMutualTransactItems: vi.fn().mockReturnValue([
-      { Put: { TableName: 'test', Item: { tag: 'mutual-1' } } },
-      { Put: { TableName: 'test', Item: { tag: 'mutual-2' } } },
-      { Put: { TableName: 'test', Item: { tag: 'mutual-3' } } },
-    ]),
+    createMutualTransactItems: vi
+      .fn()
+      .mockReturnValue([
+        { Put: { TableName: 'test', Item: { tag: 'mutual-1' } } },
+        { Put: { TableName: 'test', Item: { tag: 'mutual-2' } } },
+        { Put: { TableName: 'test', Item: { tag: 'mutual-3' } } },
+      ]),
     createMutual: vi.fn().mockResolvedValue(undefined),
     updateMutual: vi.fn().mockResolvedValue(undefined),
   };
@@ -226,8 +247,13 @@ const createEntityEventCalls = (publishEvent: ReturnType<typeof vi.fn>) =>
 
 describe('mutual-processor handler — asEntity (declarative mutualFields path)', () => {
   it('creates the synthetic entity in the SAME transaction as the mutual and fires afterCreateEntityHook — never an async CREATE_ENTITY event', async () => {
-    const { container, mutualRepository, dynamodbClient, entityServiceLifeCycle, publishEvent } =
-      buildContainer(mutualWithAsEntity);
+    const {
+      container,
+      mutualRepository,
+      dynamodbClient,
+      entityServiceLifeCycle,
+      publishEvent,
+    } = buildContainer(mutualWithAsEntity);
 
     const result = await handler(container)(buildEvent());
 
@@ -236,13 +262,17 @@ describe('mutual-processor handler — asEntity (declarative mutualFields path)'
     expect(mutualRepository.createMutual).not.toHaveBeenCalled();
 
     expect(dynamodbClient.transactWriteItems).toHaveBeenCalledTimes(1);
-    const { TransactItems } = dynamodbClient.transactWriteItems.mock.calls[0][0];
+    const { TransactItems } =
+      dynamodbClient.transactWriteItems.mock.calls[0][0];
     // 3 mutual Put items + 2 entity Put items, merged into one transaction. Both land or
     // neither does — there is no state where the mutual exists without its projection.
     expect(TransactItems).toHaveLength(5);
 
-    expect(entityServiceLifeCycle.afterCreateEntityHook).toHaveBeenCalledTimes(1);
-    const [entityArg, payloadArg] = entityServiceLifeCycle.afterCreateEntityHook.mock.calls[0];
+    expect(entityServiceLifeCycle.afterCreateEntityHook).toHaveBeenCalledTimes(
+      1,
+    );
+    const [entityArg, payloadArg] =
+      entityServiceLifeCycle.afterCreateEntityHook.mock.calls[0];
     expect(entityArg.entityType).toBe(TestEntity.ENROLLMENT);
     expect(payloadArg).toMatchObject({ role: expect.any(String) });
 
@@ -250,8 +280,13 @@ describe('mutual-processor handler — asEntity (declarative mutualFields path)'
   });
 
   it('regression: a mutual config without asEntity uses the old mutualRepository.createMutual path, completely unchanged', async () => {
-    const { container, mutualRepository, dynamodbClient, entityServiceLifeCycle, publishEvent } =
-      buildContainer(mutualWithoutAsEntity);
+    const {
+      container,
+      mutualRepository,
+      dynamodbClient,
+      entityServiceLifeCycle,
+      publishEvent,
+    } = buildContainer(mutualWithoutAsEntity);
 
     const result = await handler(container)(buildEvent());
 
@@ -264,37 +299,51 @@ describe('mutual-processor handler — asEntity (declarative mutualFields path)'
   });
 
   it("storage narrowing: the target entity's own further-mutualFields keys (badgeIds) never get persisted as mutualData or entity data, but afterCreateEntityHook still receives them", async () => {
-    const { container, mutualRepository, entityRepository, entityServiceLifeCycle } =
-      buildContainer(mutualWithAsEntityAndFurtherMutualFields, {
-        // Simulates a mutualDataProcessor that (deliberately or not) returns data shaped like
-        // ENROLLMENT's OWN further mutualFields output, not just its own baseSchema/createSchema.
-        mutualDataProcessor: () => ({ role: 'student', badgeIds: ['badge-1'] }),
-      });
+    const {
+      container,
+      mutualRepository,
+      entityRepository,
+      entityServiceLifeCycle,
+    } = buildContainer(mutualWithAsEntityAndFurtherMutualFields, {
+      // Simulates a mutualDataProcessor that (deliberately or not) returns data shaped like
+      // ENROLLMENT's OWN further mutualFields output, not just its own baseSchema/createSchema.
+      mutualDataProcessor: () => ({ role: 'student', badgeIds: ['badge-1'] }),
+    });
 
     const result = await handler(container)(buildEvent());
 
     expect(result.batchItemFailures).toEqual([]);
 
-    const storedMutual = mutualRepository.createMutualTransactItems.mock.calls[0][0];
+    const storedMutual =
+      mutualRepository.createMutualTransactItems.mock.calls[0][0];
     expect(storedMutual.mutualData).toEqual({ role: 'student' });
     expect(storedMutual.mutualData).not.toHaveProperty('badgeIds');
 
-    const storedEntity = entityRepository.createEntityTransactItems.mock.calls[0][0];
+    const storedEntity =
+      entityRepository.createEntityTransactItems.mock.calls[0][0];
     expect(storedEntity.data).toEqual({ role: 'student' });
     expect(storedEntity.data).not.toHaveProperty('badgeIds');
 
     // The hook needs the FULLER shape to wire ENROLLMENT's own further mutualFields (badgeIds) —
     // narrowing storage must not narrow this.
-    const [, hookPayload] = entityServiceLifeCycle.afterCreateEntityHook.mock.calls[0];
-    expect(hookPayload).toMatchObject({ role: 'student', badgeIds: ['badge-1'] });
+    const [, hookPayload] =
+      entityServiceLifeCycle.afterCreateEntityHook.mock.calls[0];
+    expect(hookPayload).toMatchObject({
+      role: 'student',
+      badgeIds: ['badge-1'],
+    });
   });
 
   it("storage narrowing holds even when the narrowed key is REQUIRED by the target entity's createMutualSchema", async () => {
-    const { container, mutualRepository, entityRepository, entityServiceLifeCycle } =
-      buildContainer(mutualWithAsEntityAndRequiredMutualField, {
-        mutualDataProcessor: () => ({ role: 'student', badgeIds: ['badge-1'] }),
-        asEntityConfig: enrollmentWithRequiredBadgesConfig,
-      });
+    const {
+      container,
+      mutualRepository,
+      entityRepository,
+      entityServiceLifeCycle,
+    } = buildContainer(mutualWithAsEntityAndRequiredMutualField, {
+      mutualDataProcessor: () => ({ role: 'student', badgeIds: ['badge-1'] }),
+      asEntityConfig: enrollmentWithRequiredBadgesConfig,
+    });
 
     const result = await handler(container)(buildEvent());
 
@@ -302,14 +351,20 @@ describe('mutual-processor handler — asEntity (declarative mutualFields path)'
 
     // Required at create time, still never persisted — `badgeIds` is a relationship, and
     // relationship ids go stale the moment those relationships change.
-    const storedMutual = mutualRepository.createMutualTransactItems.mock.calls[0][0];
+    const storedMutual =
+      mutualRepository.createMutualTransactItems.mock.calls[0][0];
     expect(storedMutual.mutualData).toEqual({ role: 'student' });
-    const storedEntity = entityRepository.createEntityTransactItems.mock.calls[0][0];
+    const storedEntity =
+      entityRepository.createEntityTransactItems.mock.calls[0][0];
     expect(storedEntity.data).toEqual({ role: 'student' });
 
     // ...but the hook must still see it, or ENROLLMENT's own mutualFields never fire.
-    const [, hookPayload] = entityServiceLifeCycle.afterCreateEntityHook.mock.calls[0];
-    expect(hookPayload).toMatchObject({ role: 'student', badgeIds: ['badge-1'] });
+    const [, hookPayload] =
+      entityServiceLifeCycle.afterCreateEntityHook.mock.calls[0];
+    expect(hookPayload).toMatchObject({
+      role: 'student',
+      badgeIds: ['badge-1'],
+    });
   });
 
   it('an already-existing mutual (toUpdateEntityIds) updates in place — no entity probe, no CREATE_ENTITY event', async () => {
@@ -319,14 +374,14 @@ describe('mutual-processor handler — asEntity (declarative mutualFields path)'
       items: [{ entityId: 'course-1', mutualId: existingMutualId }],
     });
 
-    const { container, publishEvent, mutualRepository, dynamodbClient } = buildContainer(
-      mutualWithAsEntity,
-      { getEntity, listEntitiesByEntity },
-    );
+    const { container, publishEvent, mutualRepository, dynamodbClient } =
+      buildContainer(mutualWithAsEntity, { getEntity, listEntitiesByEntity });
 
     // `mutualIds: ['course-1']` matches the already-existing item above, so this lands in
     // `toUpdateEntityIds`, not `addedEntityIds`.
-    const result = await handler(container)(buildEvent({ mutualIds: ['course-1'] }));
+    const result = await handler(container)(
+      buildEvent({ mutualIds: ['course-1'] }),
+    );
 
     expect(result.batchItemFailures).toEqual([]);
     expect(mutualRepository.updateMutual).toHaveBeenCalledTimes(1);
@@ -340,5 +395,296 @@ describe('mutual-processor handler — asEntity (declarative mutualFields path)'
       existingMutualId,
     );
     expect(createEntityEventCalls(publishEvent)).toHaveLength(0);
+  });
+});
+
+describe('mutual-processor handler — its lock', () => {
+  it('lasts as long as the Lambda has left, and releases with its owner', async () => {
+    const { container, mutualRepository } = buildContainer(
+      mutualWithoutAsEntity,
+    );
+    mutualRepository.createMutualLock.mockResolvedValue('owner-1');
+
+    const result = await handler(container)(buildEvent(), {
+      getRemainingTimeInMillis: () => 30_000,
+    });
+
+    expect(result.batchItemFailures).toEqual([]);
+    expect(mutualRepository.createMutualLock).toHaveBeenCalledWith(
+      expect.objectContaining({ expiresInSeconds: 35 }),
+    );
+    expect(mutualRepository.deleteMutualLock).toHaveBeenCalledTimes(1);
+    expect(mutualRepository.deleteMutualLock).toHaveBeenCalledWith(
+      expect.objectContaining({ owner: 'owner-1' }),
+    );
+  });
+
+  it("releases nothing when it couldn't take the lock", async () => {
+    const { container, mutualRepository } = buildContainer(
+      mutualWithoutAsEntity,
+    );
+    mutualRepository.createMutualLock.mockRejectedValue(
+      new StandardError(
+        StandardErrorCode.RETRYABLE_MUTUAL_LOCK_CONFLICT,
+        'held',
+      ),
+    );
+
+    const result = await handler(container)(buildEvent());
+
+    // Retried later, and the holder's lock is left alone.
+    expect(result.batchItemFailures).toEqual([{ itemIdentifier: 'msg-1' }]);
+    expect(mutualRepository.deleteMutualLock).not.toHaveBeenCalled();
+    expect(mutualRepository.expireMutualLock).not.toHaveBeenCalled();
+  });
+
+  // A released lock keeps the event's version, so the event's retry, at the
+  // same version, would be skipped as a duplicate. Expired, it can take it.
+  it('expires its own lock, not releases it, when processing fails', async () => {
+    const { container, mutualRepository, entityRepository } = buildContainer(
+      mutualWithoutAsEntity,
+    );
+    mutualRepository.createMutualLock.mockResolvedValue('owner-2');
+    entityRepository.getEntity.mockRejectedValue(new Error('boom'));
+
+    const result = await handler(container)(buildEvent());
+
+    expect(result.batchItemFailures).toEqual([{ itemIdentifier: 'msg-1' }]);
+    expect(mutualRepository.expireMutualLock).toHaveBeenCalledWith(
+      expect.objectContaining({ owner: 'owner-2' }),
+    );
+    expect(mutualRepository.deleteMutualLock).not.toHaveBeenCalled();
+  });
+
+  it('expires its own lock when the processed event is not sent', async () => {
+    const { container, mutualRepository, publishEvent } = buildContainer(
+      mutualWithoutAsEntity,
+    );
+    mutualRepository.createMutualLock.mockResolvedValue('owner-3');
+    publishEvent.mockRejectedValue(new Error('not sent'));
+
+    const result = await handler(container)(buildEvent());
+
+    expect(result.batchItemFailures).toEqual([{ itemIdentifier: 'msg-1' }]);
+    expect(mutualRepository.expireMutualLock).toHaveBeenCalledWith(
+      expect.objectContaining({ owner: 'owner-3' }),
+    );
+    expect(mutualRepository.deleteMutualLock).not.toHaveBeenCalled();
+  });
+});
+
+// The processor against the real lock: a run that fails after taking it must
+// not leave its retry, at the same version, skipped as a duplicate.
+describe("mutual-processor handler — a failed run's retry, against the real lock", () => {
+  const TABLE_NAME = getTableName();
+  const lockClient = createDynamoDbClient();
+  // Locks read no DbUtils.
+  const lockRepo = new MutualRepository(TABLE_NAME, lockClient, {} as DbUtils);
+
+  beforeAll(async () => {
+    await createTestTable(TABLE_NAME, lockClient);
+  }, 60000);
+
+  afterAll(async () => {
+    await deleteTestTable(TABLE_NAME, lockClient);
+  }, 60000);
+
+  it('runs the retry of a run that failed after taking the lock, then skips a duplicate', async () => {
+    const getEntity = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('boom'))
+      .mockResolvedValue({ data: {} });
+    const { container, mutualRepository, publishEvent } = buildContainer(
+      mutualWithoutAsEntity,
+      { getEntity },
+    );
+    mutualRepository.createMutualLock.mockImplementation((args) =>
+      lockRepo.createMutualLock(args),
+    );
+    mutualRepository.expireMutualLock.mockImplementation((args) =>
+      lockRepo.expireMutualLock(args),
+    );
+    mutualRepository.deleteMutualLock.mockImplementation((args) =>
+      lockRepo.deleteMutualLock(args),
+    );
+    const run = handler(container);
+    const processedEvents = () =>
+      publishEvent.mock.calls.filter(
+        ([arg]) =>
+          arg.event?.DetailType ===
+          EVENT.CORE.ENTITY_MUTUAL_PROCESSED.DetailType,
+      );
+
+    // The first run fails after taking the lock, so SQS retries the event.
+    expect((await run(buildEvent())).batchItemFailures).toEqual([
+      { itemIdentifier: 'msg-1' },
+    ]);
+    expect(processedEvents()).toHaveLength(0);
+
+    // The retry, at the same version, takes the lock and runs.
+    expect((await run(buildEvent())).batchItemFailures).toEqual([]);
+    expect(processedEvents()).toHaveLength(1);
+
+    // A duplicate of the run that succeeded is skipped.
+    expect((await run(buildEvent())).batchItemFailures).toEqual([]);
+    expect(processedEvents()).toHaveLength(1);
+  });
+});
+
+// A field update keeps the links that are still in the list. Their stored
+// mutualData must survive: a processor gets each one as stored, and a field
+// without a processor only stamps them with the event's mutualUpdatedAt.
+describe('mutual-processor handler — links the update keeps', () => {
+  const roles = createMutualConfig({
+    entities: [
+      TestEntity.STUDENT as unknown as EntityType,
+      TestEntity.COURSE as unknown as EntityType,
+    ],
+    mutualDataSchema: z.object({
+      role: z.enum(['student', 'auditor', 'assistant']),
+      invitedBy: z.string().optional(),
+    }),
+  });
+  const stored = (entityId: string, mutualData: Record<string, unknown>) => ({
+    entityId,
+    mutualId: `m-${entityId}`,
+    data: { title: entityId },
+    mutualData,
+    createdAt: '2025-06-01T00:00:00.000Z',
+    updatedAt: '2025-07-01T00:00:00.000Z',
+    mutualUpdatedAt: '2025-08-01T00:00:00.000Z',
+  });
+  const listed = () =>
+    vi.fn().mockResolvedValue({
+      items: [
+        stored('a', { role: 'assistant' }),
+        stored('c', { role: 'auditor', invitedBy: 'teacher-1' }),
+      ],
+    });
+  const updates = (updateMutual: ReturnType<typeof vi.fn>) =>
+    Object.fromEntries(
+      updateMutual.mock.calls.map(([, , , id, toUpdate]) => [id, toUpdate]),
+    );
+  const updatedData = (updateMutual: ReturnType<typeof vi.fn>) =>
+    Object.fromEntries(
+      updateMutual.mock.calls.map(([, , , id, { mutualData }]) => [
+        id,
+        mutualData,
+      ]),
+    );
+
+  it('gives the processor each kept link as stored, so it can keep its data', async () => {
+    const mutualDataProcessor = vi.fn(
+      (_ids: string[], current: { mutualData?: { role?: string } }) =>
+        current.mutualData?.role ? current.mutualData : { role: 'student' },
+    );
+    const { container, mutualRepository } = buildContainer(roles, {
+      mutualDataProcessor,
+      listEntitiesByEntity: listed(),
+    });
+
+    const result = await handler(container)(
+      buildEvent({ mutualIds: ['a', 'c', 'd'] }),
+    );
+
+    expect(result.batchItemFailures).toEqual([]);
+    expect(updatedData(mutualRepository.updateMutual)).toEqual({
+      a: { role: 'assistant' },
+      c: { role: 'auditor', invitedBy: 'teacher-1' },
+    });
+    const keptCall = mutualDataProcessor.mock.calls.find(
+      ([, current]) => (current as { entityId: string }).entityId === 'c',
+    );
+    expect(keptCall?.[1]).toMatchObject({
+      entityId: 'c',
+      mutualId: 'm-c',
+      data: { title: 'c' },
+      mutualData: { role: 'auditor', invitedBy: 'teacher-1' },
+      createdAt: '2025-06-01T00:00:00.000Z',
+      updatedAt: '2025-07-01T00:00:00.000Z',
+      mutualUpdatedAt: '2025-08-01T00:00:00.000Z',
+    });
+    // The new link starts from nothing, as before.
+    expect(mutualRepository.createMutual).toHaveBeenCalledTimes(1);
+  });
+
+  it('still lets a processor that ignores the stored link recompute it', async () => {
+    const { container, mutualRepository } = buildContainer(roles, {
+      mutualDataProcessor: () => ({ role: 'student' }),
+      listEntitiesByEntity: listed(),
+    });
+
+    await handler(container)(buildEvent({ mutualIds: ['a', 'c'] }));
+
+    expect(updatedData(mutualRepository.updateMutual)).toEqual({
+      a: { role: 'student' },
+      c: { role: 'student' },
+    });
+  });
+
+  // Both schemas require `role`; the asEntity one through its createSchema.
+  it.each([
+    [
+      'a mutual',
+      createMutualConfig({
+        entities: [
+          TestEntity.STUDENT as unknown as EntityType,
+          TestEntity.COURSE as unknown as EntityType,
+        ],
+        mutualDataSchema: z.object({ role: z.string() }),
+      }),
+    ],
+    ['an asEntity mutual', mutualWithAsEntity],
+  ])(
+    'only stamps the kept links of %s when the field has no processor, even if the schema requires a field',
+    async (_name, mutualConfig) => {
+      const { container, mutualRepository } = buildContainer(mutualConfig, {
+        noProcessor: true,
+        listEntitiesByEntity: listed(),
+      });
+
+      const result = await handler(container)(
+        buildEvent({ mutualIds: ['a', 'c'] }),
+      );
+
+      expect(result.batchItemFailures).toEqual([]);
+      // `{}` writes no mutualData keys, so each link keeps what it has. The
+      // stamp stops an older event that arrives late from deleting it.
+      expect(updates(mutualRepository.updateMutual)).toEqual({
+        a: { mutualData: {}, mutualUpdatedAt: '2026-01-01T00:00:00.000Z' },
+        c: { mutualData: {}, mutualUpdatedAt: '2026-01-01T00:00:00.000Z' },
+      });
+      // Like any update, the stamp lands only over an older mutualUpdatedAt.
+      for (const call of mutualRepository.updateMutual.mock.calls) {
+        expect(call[5]).toMatchObject({
+          ConditionExpression:
+            'attribute_exists(PK) AND #mutualUpdatedAt < :publishedAt',
+          ExpressionAttributeValues: {
+            ':publishedAt': { S: '2026-01-01T00:00:00.000Z' },
+          },
+        });
+      }
+    },
+  );
+
+  it('still creates a new link next to the kept ones when the field has no processor', async () => {
+    const { container, mutualRepository } = buildContainer(
+      createMutualConfig({
+        entities: [
+          TestEntity.STUDENT as unknown as EntityType,
+          TestEntity.COURSE as unknown as EntityType,
+        ],
+        mutualDataSchema: z.object({ role: z.string() }).partial(),
+      }),
+      { noProcessor: true, listEntitiesByEntity: listed() },
+    );
+
+    const result = await handler(container)(
+      buildEvent({ mutualIds: ['a', 'c', 'd'] }),
+    );
+
+    expect(result.batchItemFailures).toEqual([]);
+    expect(mutualRepository.updateMutual).toHaveBeenCalledTimes(2);
+    expect(mutualRepository.createMutual).toHaveBeenCalledTimes(1);
   });
 });

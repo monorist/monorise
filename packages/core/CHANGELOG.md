@@ -1,5 +1,34 @@
 # @monorise/core
 
+## 5.0.0-dev.10
+
+### Patch Changes
+
+- 914baec: The tag worker takes a lock that has expired but that DynamoDB hasn't deleted yet. A lock left behind by a crashed or timed-out worker no longer fails every later event for that entity until TTL removes it.
+
+  - The lock expires 5 seconds after the worker's Lambda deadline, so a timed-out worker's event finds it free on a later retry. Without a Lambda context it lasts 15 minutes, Lambda's longest timeout.
+  - `createLock` returns an owner token, and `deleteLock` given that token releases the lock only while that owner holds it.
+
+- 068a3c2: Transaction results for `updateEntity`, `adjustEntity` and `updateMutual` now read the committed item strongly consistently, so they no longer return the values from before the commit. `mutualService.getMutual` accepts `consistentRead`.
+
+## 5.0.0-dev.9
+
+### Patch Changes
+
+- The dev pre-releases now include main's core 4.11.1 unique field fixes:
+
+  - Upserting an existing entity checks a changed unique value for conflicts and moves its claim to the new value. A clash answers `409`, as on create and update.
+  - Changing an entity's unique value no longer releases a claim that another entity owns.
+  - An update or upsert that sends a unique field reads the entity strongly consistently.
+  - A create that clashes on a unique value names the right field when another unique field is missing from the payload.
+
+## 5.0.0-dev.8
+
+### Patch Changes
+
+- 7193fff: - A unique-field lookup preserves a newer cached entity when its replicated row is stale.
+  - The tag worker acknowledges events for entities that no longer exist and releases its lock after processing failures.
+
 ## 5.0.0-dev.7
 
 ### Minor Changes
@@ -152,6 +181,26 @@
   - **Unique-lookup fix.** Unique-field lookups matched entity types by prefix, so `GET /entity/user/unique/email/…` could return a `user-profile` entity, and creating a `user` was rejected when a `user-profile` already used the value. Both now match the type exactly.
   - **Dead check removed.** A check meant to let `/core/public/*` through without a key never matched: every route already required a key, and still does.
   - **`monorise init` template.** The Next.js proxy now reads its key from `MONORISE_API_KEY`, set from the `X_API_KEY` secret in `sst.config.ts`, so each additional app can pass its own key without editing the proxy.
+
+## 4.11.1
+
+### Patch Changes
+
+- 1107e7c: Fix three unique field bugs:
+
+  - Upserting an existing entity now checks a changed unique value for
+    conflicts and moves its claim to the new value. It used to skip the check
+    and leave the old value claimed. A conflict on upsert now returns 400
+    instead of 500.
+  - Changing an entity's unique value no longer releases a claim that another
+    entity owns. An entity that had the value before the field was made unique
+    used to delete the other entity's claim when it changed its value.
+  - An update or upsert that sends a unique field now reads the entity
+    strongly consistently. A stale read right after another change could
+    release the wrong value and leave the real one claimed for good, and an
+    upsert right after a create could fail on the entity's own value.
+  - A create that clashes on a unique value now names the right field when
+    another unique field is missing from the payload.
 
 ## 4.11.0
 

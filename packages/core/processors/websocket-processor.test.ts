@@ -1,15 +1,22 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { broadcast, broadcastToFeedSubscribers } from './websocket-processor';
+import {
+  broadcast,
+  broadcastToFeedSubscribers,
+  mayFollow,
+} from './websocket-processor';
 
 /**
  * Regression coverage for feed fan-out.
  *
  * The subject of a feed is always a candidate recipient of its own changes.
- * An earlier version returned as soon as `queryMutualConnections` came back
+ * An earlier version returned as soon as its relationship lookup came back
  * empty, which happened before the subject was added to the recipient set --
  * so a subscriber watching an entity with no mutual connections received
  * nothing at all, with no error anywhere to indicate it.
+ *
+ * Feed notes (`queryFeedEntityTypes`) say which feed entity types may follow
+ * the changed type; here every type the fixtures use is noted.
  */
 const message = { type: 'entity.updated' } as never;
 
@@ -19,19 +26,29 @@ function makeManagementApi() {
 
 function makeWsRepo(opts: {
   mutualConnections?: { entityType: string; entityId: string }[];
+  feedEntityTypes?: string[];
   feedSubs: Record<
     string,
     { connectionId: string; feedTypes?: string[] }[] | undefined
   >;
 }) {
   return {
-    queryMutualConnections: vi
+    queryFeedEntityTypes: vi
       .fn()
-      .mockResolvedValue(opts.mutualConnections ?? []),
+      .mockResolvedValue(opts.feedEntityTypes ?? ['course', 'student']),
+    queryMutualConnectionsOfType: vi
+      .fn()
+      .mockImplementation(
+        async (_byType: string, _byId: string, type: string) =>
+          (opts.mutualConnections ?? [])
+            .filter((c) => c.entityType === type)
+            .map((c) => c.entityId),
+      ),
     queryFeedSubscriptions: vi
       .fn()
-      .mockImplementation(async (entityType: string, entityId: string) =>
-        opts.feedSubs[`${entityType}:${entityId}`] ?? [],
+      .mockImplementation(
+        async (entityType: string, entityId: string) =>
+          opts.feedSubs[`${entityType}:${entityId}`] ?? [],
       ),
     deleteSubscription: vi.fn().mockResolvedValue(undefined),
   };
@@ -118,6 +135,107 @@ describe('broadcastToFeedSubscribers', () => {
 
     expect(managementApi.send).not.toHaveBeenCalled();
   });
+
+  it('reads nothing more when no live feed follows the changed type', async () => {
+    const managementApi = makeManagementApi();
+    const wsRepo = makeWsRepo({
+      feedEntityTypes: [],
+      mutualConnections: [{ entityType: 'student', entityId: 's1' }],
+      feedSubs: { 'student:s1': [{ connectionId: 'conn-4' }] },
+    });
+
+    await broadcastToFeedSubscribers(
+      managementApi as never,
+      wsRepo as never,
+      'course',
+      'c1',
+      'course',
+      message,
+    );
+
+    expect(wsRepo.queryMutualConnectionsOfType).not.toHaveBeenCalled();
+    expect(wsRepo.queryFeedSubscriptions).not.toHaveBeenCalled();
+    expect(managementApi.send).not.toHaveBeenCalled();
+  });
+
+  it('reads the feed notes once per changed type for a batch', async () => {
+    const wsRepo = makeWsRepo({ feedSubs: {} });
+    const notes = new Map<string, Promise<string[]>>();
+
+    for (const id of ['c1', 'c2']) {
+      await broadcastToFeedSubscribers(
+        makeManagementApi() as never,
+        wsRepo as never,
+        'course',
+        id,
+        'course',
+        message,
+        notes,
+      );
+    }
+
+    expect(wsRepo.queryFeedEntityTypes).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('mayFollow', () => {
+  afterEach(() => {
+    Reflect.deleteProperty(process.env, 'WEBSOCKET_ALLOW_UNVERIFIED_TOKENS');
+  });
+
+  const ticketed = {
+    connectionId: 'c',
+    subscriberId: 'u1',
+    entityType: 'workspace',
+    entityId: 'w1',
+    grants: {
+      entityTypes: ['channel'],
+      mutuals: [
+        { byEntityType: 'channel', byEntityId: 'c1', entityType: 'message' },
+      ],
+      channels: ['typing:c1', 'presence:*'],
+    },
+  };
+
+  it('allows only what a ticket grants', () => {
+    expect(mayFollow(ticketed, { entityType: 'channel' })).toBe(true);
+    expect(mayFollow(ticketed, { entityType: 'message' })).toBe(false);
+    expect(
+      mayFollow(ticketed, {
+        byEntityType: 'channel',
+        byEntityId: 'c1',
+        mutualEntityType: 'message',
+      }),
+    ).toBe(true);
+    expect(
+      mayFollow(ticketed, {
+        byEntityType: 'channel',
+        byEntityId: 'c9',
+        mutualEntityType: 'message',
+      }),
+    ).toBe(false);
+    expect(mayFollow(ticketed, { channel: 'typing:c1' })).toBe(true);
+    expect(mayFollow(ticketed, { channel: 'typing:c2' })).toBe(false);
+    expect(mayFollow(ticketed, { channel: 'presence:w1' })).toBe(true);
+  });
+
+  it('allows nothing beyond the feed without grants, or without a connection', () => {
+    const { grants: _, ...bare } = ticketed;
+    expect(mayFollow(bare, { entityType: 'channel' })).toBe(false);
+    expect(mayFollow(bare, { channel: 'typing:c1' })).toBe(false);
+    expect(mayFollow(undefined, { channel: 'typing:c1' })).toBe(false);
+  });
+
+  it('lets an unverified token connection follow anything only while allowed', () => {
+    const unverified = {
+      connectionId: 'c',
+      subscriberId: 'x',
+      unverified: true,
+    };
+    expect(mayFollow(unverified, { entityType: 'channel' })).toBe(false);
+    process.env.WEBSOCKET_ALLOW_UNVERIFIED_TOKENS = 'true';
+    expect(mayFollow(unverified, { entityType: 'channel' })).toBe(true);
+  });
 });
 
 /**
@@ -145,7 +263,8 @@ function makeBroadcastRecord(pk: string, sk: string) {
 function makeContainer(entityTypes: string[]) {
   const wsRepo = {
     querySubscriptionsByKey: vi.fn().mockResolvedValue([]),
-    queryMutualConnections: vi.fn().mockResolvedValue([]),
+    queryFeedEntityTypes: vi.fn().mockResolvedValue([]),
+    queryMutualConnectionsOfType: vi.fn().mockResolvedValue([]),
     queryFeedSubscriptions: vi.fn().mockResolvedValue([]),
     deleteSubscription: vi.fn().mockResolvedValue(undefined),
   };
@@ -163,7 +282,7 @@ describe('broadcast record filtering', () => {
       Records: [makeBroadcastRecord('EMAIL#alice@example.com', 'student#s1')],
     } as never);
 
-    expect(wsRepo.queryMutualConnections).not.toHaveBeenCalled();
+    expect(wsRepo.queryFeedEntityTypes).not.toHaveBeenCalled();
     expect(wsRepo.querySubscriptionsByKey).not.toHaveBeenCalled();
   });
 
@@ -177,7 +296,7 @@ describe('broadcast record filtering', () => {
       ],
     } as never);
 
-    expect(wsRepo.queryMutualConnections).not.toHaveBeenCalled();
+    expect(wsRepo.queryFeedEntityTypes).not.toHaveBeenCalled();
     expect(wsRepo.querySubscriptionsByKey).not.toHaveBeenCalled();
   });
 

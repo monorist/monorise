@@ -5,6 +5,7 @@ import type {
 } from '@aws-sdk/client-dynamodb';
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
 import type { EntitySchemaMap, Entity as EntityType } from '@monorise/base';
+import { ulid } from 'ulid';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
 import { fromLastKeyQuery } from '../helpers/fromLastKeyQuery';
 import { toLastKeyResponse } from '../helpers/toLastKeyResponse';
@@ -427,37 +428,56 @@ export class TagRepository extends Repository {
     };
   }
 
+  /**
+   * Takes the entity's tag lock and returns its owner token, to pass to
+   * `deleteLock`.
+   */
   async createLock({
     entityType,
     entityId,
+    expiresInSeconds = 15 * 60,
   }: {
     entityType: EntityType;
     entityId: string;
-  }): Promise<void> {
-    const oneMinuteLater = Math.floor(new Date().getTime() / 1000 + 1 * 60);
+    // Must outlast the holder: once it expires, another worker can take it.
+    // The default is Lambda's longest timeout.
+    expiresInSeconds?: number;
+  }): Promise<string> {
+    const now = Math.floor(Date.now() / 1000);
+    const owner = ulid();
 
     await this.dynamodbClient.putItem({
       TableName: this.TABLE_NAME,
       Item: {
         PK: { S: `TAG#${entityType}#${entityId}` },
         SK: { S: '#LOCK#' },
-        expiresAt: {
-          // auto delete lock after 1 minute
-          N: `${oneMinuteLater}`,
-        },
+        expiresAt: { N: `${now + expiresInSeconds}` },
+        owner: { S: owner },
       },
-      ConditionExpression: 'attribute_not_exists(PK)',
+      // An expired lock counts as free. DynamoDB's TTL can take days to
+      // delete it, and a lock left behind by a crashed or timed-out worker
+      // would otherwise fail every later event for this entity until then.
+      ConditionExpression: 'attribute_not_exists(PK) OR #expiresAt < :now',
+      ExpressionAttributeNames: { '#expiresAt': 'expiresAt' },
+      ExpressionAttributeValues: { ':now': { N: `${now}` } },
     });
 
-    return;
+    return owner;
   }
 
+  /**
+   * Releases the entity's tag lock. With `owner`, only while that owner
+   * still holds it: a holder whose lock expired and was taken over must not
+   * release the next holder's lock.
+   */
   async deleteLock({
     entityType,
     entityId,
+    owner,
   }: {
     entityType: EntityType;
     entityId: string;
+    owner?: string;
   }): Promise<void> {
     try {
       await this.dynamodbClient.deleteItem({
@@ -466,11 +486,16 @@ export class TagRepository extends Repository {
           PK: { S: `TAG#${entityType}#${entityId}` },
           SK: { S: '#LOCK#' },
         },
+        ...(owner && {
+          ConditionExpression: '#owner = :owner',
+          ExpressionAttributeNames: { '#owner': 'owner' },
+          ExpressionAttributeValues: { ':owner': { S: owner } },
+        }),
       });
 
       return;
     } catch (error) {
-      // if lock is not found, it's okay
+      // if the lock is not found, or another worker holds it now, it's okay
     }
   }
 }

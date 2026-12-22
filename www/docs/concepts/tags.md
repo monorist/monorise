@@ -191,9 +191,7 @@ if (lastKey) {
 }
 ```
 
-::: tip React hook limitation
-The raw API supports group, exact sort-value, and range queries. `useTaggedEntities` requires at least one `params` filter for its initial fetch, and its current `refetch` and `listMore` helpers require `params.group`. Use the raw API through a custom request when paginating an ungrouped range or exact-value query.
-:::
+`listMore()` appends the next page for group, exact-value, and range filters. `refetch()` reloads from the first page. Tag indexing runs asynchronously; React can show matching entities just created by the same client before they reach the index.
 
 ## Data layout
 

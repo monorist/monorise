@@ -23,16 +23,56 @@ This provisions:
 - A broadcast Lambda that subscribes to DynamoDB Streams and pushes changes to connected clients
 - Connection and subscription records in the existing single table
 
+List the entity types to broadcast with `entityTypes`. The broadcast Lambda then reads only those types' records from the table stream, so writes to other types never invoke it, and nothing about other types reaches a client:
+
+```ts
+webSocket: {
+  enabled: true,
+  entityTypes: [Entity.WORKSPACE, Entity.CHANNEL, Entity.MESSAGE],
+},
+```
+
+A relationship is broadcast when both its entity types are listed, since its record carries the other entity's data. Without `entityTypes`, every entity type is broadcast and every write in the table invokes the Lambda.
+
+## Connecting
+
+A client connects with a **ticket**: issued by your server, used once, and valid for 30 minutes. The ticket names:
+
+- **the subscriber**: who the connection belongs to, such as the signed-in user;
+- **the feed**: an entity and the entity types to follow around it;
+- **grants**: what else the connection may subscribe to. A connection may subscribe to nothing a ticket doesn't grant. That covers entity subscriptions, relationship subscriptions and ephemeral channels, for sending as well as receiving.
+
+A connection without a valid ticket is refused with a 401. So is `?token=`, which takes the token as the subscriber's ID without checking it. For local development only, `webSocket: { enabled: true, allowUnverifiedTokens: true }` accepts it again, and such a connection may subscribe to anything.
+
+::: warning Upgrading
+Connections with `?token=` (or an `Authorization` header) used to be accepted unchecked. They are now refused unless `allowUnverifiedTokens` is on. Connect the shared socket with a ticket instead: see [Subscription Types](#subscription-types).
+:::
+
 ## Subscription Types
 
 Monorise supports four subscription types, from low-level to high-level:
 
-| Type | Hook | Purpose |
-|------|------|---------|
-| Entity | `useEntitySocket` | All CRUD events for an entity type |
-| Mutual | `useMutualSocket` | Mutual changes for a specific entity pair |
-| Ephemeral | `useEphemeralSocket` | Non-persisted messages (typing indicators, presence) |
-| Feed | `useEntityFeed` | Graph-aware: all changes relevant to an entity |
+| Type | Hook | Purpose | Ticket |
+|------|------|---------|--------|
+| Entity | `useEntitySocket` | All CRUD events for an entity type | `grants.entityTypes` |
+| Mutual | `useMutualSocket` | Mutual changes for a specific entity pair | `grants.mutuals` |
+| Ephemeral | `useEphemeralSocket` | Non-persisted messages (typing indicators, presence) | `grants.channels` |
+| Feed | `useEntityFeed` | Graph-aware: all changes relevant to an entity | its feed |
+
+The first three share one socket. Start it with a function that fetches a fresh ticket from your server, since each connect and reconnect uses a new one:
+
+```ts
+import { initializeWebSocketManager, WebSocketManager } from 'monorise/react';
+
+initializeWebSocketManager(WebSocketManager, wsUrl, {
+  getTicket: async () => {
+    const res = await fetch('/api/ws/ticket', { method: 'POST' });
+    return (await res.json()).ticket;
+  },
+});
+```
+
+The ticket's grants say what these hooks may subscribe to. A subscription it doesn't grant gets an `error` message with code `NOT_ALLOWED`.
 
 ### Entity socket
 
@@ -126,7 +166,7 @@ This follows the same pattern as `customUrl` in `useEntities` and `useMutuals`:
 **Default (internal apps)** — `POST /api/core/ws/ticket/:entityType/:entityId`, the route `monorise init` generates, with no user-level auth (API key only). It answers 404 for an entity type your project doesn't have. The [proxy](/proxy#websocket-tickets) doesn't forward ticket requests, so this route sits next to it:
 
 ::: warning
-The default route issues tickets for any entity without user authentication. Use this only for local development and internal tooling. For client-facing apps, always use a custom `ticketEndpoint` with your own auth.
+The default route issues tickets for any entity without user authentication, and names the feed entity as the subscriber. Use this only for local development and internal tooling. For client-facing apps, always use a custom `ticketEndpoint` with your own auth.
 :::
 
 ```ts
@@ -165,16 +205,24 @@ export async function POST(req) {
   }
 
   const ticket = await generateWebSocketTicket({
+    subscriberId: session.userId, // from your session, never the request
     entityType,
     entityId,
     feedTypes: [Entity.CHANNEL, Entity.MESSAGE],
+    // Optional: what the connection may subscribe to beyond its feed.
+    grants: {
+      channels: [`workspace:${entityId}:typing`],
+    },
   });
 
   return Response.json(ticket);
 }
 ```
 
-`generateWebSocketTicket()` handles the monorise API call internally. You control auth and which feed types each app gets.
+`generateWebSocketTicket()` handles the monorise API call internally. You control auth, which feed types each app gets, and what each connection may subscribe to.
+
+- **`subscriberId`** is who the connection belongs to, and defaults to `entityId`, which suits a feed that follows the user themselves. Set it when the feed follows something shared, such as a workspace every staff member follows, so you can [close one person's connections](#closing-a-subscribers-connections).
+- **`grants`** take `entityTypes`, `mutuals` (`{ byEntityType, byEntityId, entityType }`) and `channels`. A channel ending in `*` grants every channel that starts with what comes before it, such as `typing:*`.
 
 ### Per-app feed control
 
@@ -189,6 +237,18 @@ feedTypes: [Entity.CHANNEL, Entity.MESSAGE, Entity.AUDIT_LOG, Entity.PAYMENT]
 ```
 
 The ticket carries the whitelist. The broadcast handler only pushes events for entity types in the whitelist.
+
+### Closing a subscriber's connections
+
+To cut someone off at once, such as a user you deactivate, close their connections from your server:
+
+```ts
+import { closeWebSocketConnections } from 'monorise/proxy';
+
+await closeWebSocketConnections({ subscriberId: user.id }); // → { closed: 2 }
+```
+
+This calls `DELETE /core/ws/subscriber/:subscriberId/connections`, which takes a `full` key like the ticket route. Each connection's records are removed first, so it gets no further broadcast and may subscribe to nothing, then API Gateway closes it. Tickets issued to the subscriber before the call no longer connect. Stop issuing them new tickets too, or their client reconnects with one.
 
 ### Connection status
 
@@ -217,8 +277,13 @@ All WebSocket records live in the same single table as entities and mutuals, usi
 | Mutual subscription | `SUB#MUTUAL#{byEntityType}#{byEntityId}#{entityType}` | `CONN#{connectionId}` |
 | Ephemeral subscription | `SUB#EPHEMERAL#{channel}` | `CONN#{connectionId}` |
 | Feed subscription | `SUB#FEED#{entityType}#{entityId}` | `CONN#{connectionId}` |
+| Subscriber's connection | `SUB#SUBSCRIBER#{subscriberId}` | `CONN#{connectionId}` |
+| Subscriber closed | `SUB#SUBSCRIBER#{subscriberId}` | `#CLOSED#` |
+| Feed note | `SUB#FEEDTYPE#{followedEntityType}` | `{feedEntityType}` |
 
 All subscription records set `R1PK = CONN#{connectionId}` for reverse lookup on disconnect. Tickets use DynamoDB TTL (`expiresAt`) for automatic cleanup.
+
+A feed note says that a live feed of `{feedEntityType}` follows `{followedEntityType}`. Each connect renews it for 2 hours and 5 minutes, longer than API Gateway keeps a connection open. A change to a type no live feed follows skips the feed fan-out. Otherwise the broadcast reads only the changed entity's relationships with the noted feed entity types, so a channel with thousands of messages costs one small query, not one per message.
 
 ## Connection Cleanup
 
@@ -252,7 +317,7 @@ useEntityFeed()
   │                        │
   │                        ├─ entity change? ──► query SUB#ENTITY# subscribers
   │                        ├─ mutual change? ──► query SUB#MUTUAL# subscribers
-  │                        └─ any change? ──► resolve SUB#FEED# via mutual graph
+  │                        └─ any change? ──► feed notes, then SUB#FEED# of related feed entities
   │
   ◄── { type: 'entity.created', payload: ... }
        (auto-updates zustand store)

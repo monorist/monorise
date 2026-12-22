@@ -1,24 +1,75 @@
 import { createMiddleware } from 'hono/factory';
+import httpStatus from 'http-status';
 import { ulid } from 'ulid';
+import { z } from 'zod';
 import type { DependencyContainer } from '../../services/DependencyContainer';
+import { TICKET_TTL_SECONDS } from '../../services/websocket.service';
 
-const TICKET_TTL_SECONDS = 30 * 60; // 30 minutes
+const ticketBodySchema = z.object({
+  /** The entity types this feed follows; defaults to every reachable one. */
+  feedTypes: z.array(z.string()).optional(),
+  /**
+   * Who the connection belongs to, such as the signed-in user. Defaults to
+   * the feed entity's ID. Closing a subscriber's connections goes by it.
+   */
+  subscriberId: z.string().min(1).optional(),
+  /** Subscriptions the connection may make beyond its feed. */
+  grants: z
+    .object({
+      entityTypes: z.array(z.string()).optional(),
+      mutuals: z
+        .array(
+          z.object({
+            byEntityType: z.string(),
+            byEntityId: z.string().min(1),
+            entityType: z.string(),
+          }),
+        )
+        .optional(),
+      channels: z.array(z.string().min(1)).optional(),
+    })
+    .optional(),
+});
 
 export class CreateTicketController {
   constructor(private container: DependencyContainer) {}
 
-  controller = createMiddleware(async (c) => {
+  controller = createMiddleware(async (c): Promise<Response> => {
     const { entityType, entityId } = c.req.param() as {
       entityType: string;
       entityId: string;
     };
 
-    let feedTypes: string[] | undefined;
+    let body: unknown = {};
     try {
-      const body = await c.req.json();
-      feedTypes = body.feedTypes;
+      body = await c.req.json();
     } catch {
-      // No body or invalid JSON — use default (all mutual types)
+      // No body or invalid JSON — use the defaults
+    }
+    const parsed = ticketBodySchema.safeParse(body ?? {});
+    if (!parsed.success) {
+      c.status(httpStatus.BAD_REQUEST);
+      return c.json({
+        code: 'API_VALIDATION_ERROR',
+        message: 'API validation failed',
+        details: parsed.error.flatten(),
+      });
+    }
+    const { subscriberId, grants } = parsed.data;
+    let feedTypes = parsed.data.feedTypes;
+
+    // A grant names entity types this project has, or it could never match.
+    const known = this.container.config.EntityConfig as Record<string, unknown>;
+    const unknownType = [
+      ...(grants?.entityTypes ?? []),
+      ...(grants?.mutuals ?? []).flatMap((m) => [m.byEntityType, m.entityType]),
+    ].find((type) => !(type in known));
+    if (unknownType) {
+      c.status(httpStatus.BAD_REQUEST);
+      return c.json({
+        code: 'API_VALIDATION_ERROR',
+        message: `Unknown entity type in grants: ${unknownType}`,
+      });
     }
 
     // If no feedTypes specified, resolve all reachable entity types from config
@@ -81,6 +132,7 @@ export class CreateTicketController {
       entityId,
       feedTypes,
       expiresAt,
+      { subscriberId, grants },
     );
 
     const wsEndpoint = process.env.WEBSOCKET_URL || '';

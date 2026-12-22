@@ -424,6 +424,7 @@ describe('setupCommonRoutes', () => {
       'GET /tag/:entityType/:tagName': 'entity:tag',
       'POST /transaction': 'transaction',
       'POST /ws/ticket/:entityType/:entityId': 'full',
+      'DELETE /ws/subscriber/:subscriberId/connections': 'full',
     });
   });
 });

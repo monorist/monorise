@@ -16,6 +16,7 @@ import { Entity, type EntityRepository } from '../data/Entity';
 import type { EventUtils } from '../data/EventUtils';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
 import type { publishEvent as publishEventType } from '../helpers/event';
+import { retryOnConflict } from '../helpers/retry-on-conflict';
 import { toPartialUpdateSchema } from '../helpers/update-schema';
 import type { EventDetail } from '../types/event';
 import { EVENT } from '../types/event';
@@ -73,7 +74,19 @@ export class TransactionService {
     private mutualService?: MutualService,
   ) {}
 
-  executeTransaction = async (
+  /**
+   * Runs the transaction. One that met another write to the same item at the
+   * same moment was cancelled by DynamoDB, writing nothing and sending no
+   * events, so it runs again, reads included, up to twice with jittered
+   * backoff. Two identical transactions racing for a unique value then end
+   * with one committed and the other told UNIQUE_VALUE_EXISTS.
+   */
+  executeTransaction = (
+    operations: TransactionOperation[],
+  ): Promise<TransactionResult> =>
+    retryOnConflict(() => this.executeTransactionOnce(operations));
+
+  private executeTransactionOnce = async (
     operations: TransactionOperation[],
   ): Promise<TransactionResult> => {
     if (!operations || operations.length === 0) {
@@ -120,7 +133,13 @@ export class TransactionService {
       }),
     );
     const afterCommits: (() => Promise<unknown>)[] = [];
-    for (const { items, events, afterCommit, resultEntry } of processed) {
+    // The operation each item came from, to name it in an error.
+    const itemOperations: number[] = [];
+    for (const [
+      index,
+      { items, events, afterCommit, resultEntry },
+    ] of processed.entries()) {
+      itemOperations.push(...items.map(() => index));
       allTransactItems.push(...items);
       pendingEvents.push(...events);
       if (afterCommit) afterCommits.push(afterCommit);
@@ -142,6 +161,39 @@ export class TransactionService {
       });
     } catch (err) {
       if (err instanceof TransactionCanceledException) {
+        // A unique value another entity already holds: its UNIQUE# row's Put
+        // failed `attribute_not_exists(PK)`. Answer as a lone create does,
+        // naming the field, rather than as a failed transaction.
+        const clash = err.CancellationReasons?.findIndex(
+          (reason, index) =>
+            reason.Code === 'ConditionalCheckFailed' &&
+            allTransactItems[index]?.Put?.Item?.PK?.S?.startsWith('UNIQUE#'),
+        );
+        if (clash !== undefined && clash >= 0) {
+          const [, field, ...value] = (
+            allTransactItems[clash].Put?.Item?.PK?.S as string
+          ).split('#');
+          throw new StandardError(
+            StandardErrorCode.UNIQUE_VALUE_EXISTS,
+            `${field} '${value.join('#')}' already exists`,
+            err,
+            { field, operationIndex: itemOperations[clash] },
+          );
+        }
+        // Cancelled only because another write met one of its items at the
+        // same moment, with no condition failed: it wrote nothing, and
+        // executeTransaction runs it again.
+        const reasons = err.CancellationReasons ?? [];
+        if (
+          reasons.some((reason) => reason.Code === 'TransactionConflict') &&
+          !reasons.some((reason) => reason.Code === 'ConditionalCheckFailed')
+        ) {
+          throw new StandardError(
+            StandardErrorCode.TRANSACTION_CONFLICT,
+            'Another request wrote the same data at the same time; retry',
+            err,
+          );
+        }
         throw new StandardError(
           StandardErrorCode.TRANSACTION_FAILED,
           'Transaction failed',
@@ -171,6 +223,9 @@ export class TransactionService {
     // Phase 4: Post-commit reads for update/adjust results, and for
     // updateMutual results (a patch, so the stored mutualData is only known
     // after the write — the same read a standalone PATCH /mutual/... returns).
+    // These read strongly consistently: an eventually consistent read right
+    // after the commit can return the item as it was before it, and the
+    // result would then carry the old values under the new updatedAt.
     const readPromises = resultEntries.map(async (entry) => {
       if (
         (entry.operation === 'updateEntity' ||
@@ -181,6 +236,7 @@ export class TransactionService {
           const entity = await this.entityRepository.getEntity(
             entry.entityType,
             entry.entityId,
+            { consistentRead: true },
           );
           entry.data = entity.data as Record<string, unknown>;
         } catch {
@@ -194,6 +250,7 @@ export class TransactionService {
             byEntityId: entry.byEntityId as string,
             entityType: entry.entityType,
             entityId: entry.entityId,
+            consistentRead: true,
           });
           entry.mutualId = mutual.mutualId;
           entry.data = mutual.data as Record<string, unknown>;
@@ -252,9 +309,12 @@ export class TransactionService {
       }
     }
 
-    // Phase 5: Publish events (fire-and-forget, same pattern as existing operations).
-    // The transaction has already committed at this point, so a publish failure
-    // can't be rolled back — surface it instead of swallowing it silently.
+    // Phase 5: Publish events. The transaction has already committed, so a
+    // publish failure can't be rolled back. publishEvent retries an event
+    // EventBridge didn't accept and logs one it still couldn't send
+    // (`[monorise] EVENT_NOT_SENT`, with its payload). The response stays a
+    // success: unlike an update, a transaction can't be sent again safely, so
+    // failing it would give the client nothing it could do.
     const eventResults = await Promise.allSettled(
       pendingEvents.map((ev) => this.publishEvent(ev)),
     );
@@ -330,9 +390,9 @@ export class TransactionService {
         };
       }
       case 'deleteEntity': {
-        const item = this.buildDeleteItem(op);
+        const items = await this.buildDeleteItems(op);
         return {
-          items: [item],
+          items,
           events: [
             {
               event: EVENT.CORE.ENTITY_DELETED,
@@ -486,7 +546,8 @@ export class TransactionService {
       items: TransactItems,
       events: [
         {
-          event: EVENT.CORE.MUTUAL_UPDATED(op.byEntityType, op.entityType),
+          // As MutualService.deleteMutual sends it.
+          event: EVENT.CORE.MUTUAL_DELETED(op.byEntityType, op.entityType),
           payload: {
             byEntityType: op.byEntityType,
             byEntityId: op.byEntityId,
@@ -670,7 +731,7 @@ export class TransactionService {
         );
       }
       conditionOpts = await resolveUpdateCondition({
-        conditionName: op.condition,
+        condition: op.condition,
         conditions: updateConditions,
         getEntityData: async () => {
           const entity = await this.entityRepository.getEntity(
@@ -757,7 +818,7 @@ export class TransactionService {
         );
       }
       conditionOpts = await resolveAdjustmentCondition({
-        conditionName: op.condition,
+        condition: op.condition,
         conditions: adjustmentConditions,
         adjustments: op.adjustments,
         getEntityData: async () => {
@@ -792,7 +853,13 @@ export class TransactionService {
     return { item, updatedAt: currentDatetime };
   }
 
-  private buildDeleteItem(op: TransactionDeleteEntity): TransactWriteItem {
+  // The entity's delete, with the deletes of its UNIQUE# rows, so another
+  // entity can take its unique values as soon as the transaction commits.
+  // Only the rows it owns: unlike a standalone delete, a transaction can't
+  // retry without a row whose guarded delete fails.
+  private async buildDeleteItems(
+    op: TransactionDeleteEntity,
+  ): Promise<TransactWriteItem[]> {
     const config = this.EntityConfig[op.entityType];
     if (!config) {
       throw new StandardError(
@@ -801,14 +868,16 @@ export class TransactionService {
       );
     }
 
-    const entity = new Entity(op.entityType, op.entityId);
-    return {
-      Delete: {
-        TableName: this.entityRepository.TABLE_NAME,
-        Key: entity.keys(),
-        ConditionExpression: 'attribute_exists(PK)',
-      },
-    };
+    const uniqueValues = await this.entityRepository.ownedUniqueValues(
+      op.entityType,
+      op.entityId,
+      await this.entityRepository.uniqueValuesOf(op.entityType, op.entityId),
+    );
+    return this.entityRepository.deleteEntityTransactItems(
+      op.entityType,
+      op.entityId,
+      uniqueValues,
+    );
   }
 
   private collectCreateEvents(

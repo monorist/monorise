@@ -13,6 +13,7 @@ import {
   type ConnectionState,
   type ClientMessage,
   type ServerMessage,
+  type WebSocketAuth,
 } from './websocket';
 import { initAxiosInterceptor, injectAxiosInterceptor } from './lib/api';
 import {
@@ -255,6 +256,7 @@ export {
   type ConnectionState,
   type ClientMessage,
   type ServerMessage,
+  type WebSocketAuth,
 };
 
 export default Monorise;
@@ -270,6 +272,7 @@ export type {
   NumericFields,
 } from '@monorise/base';
 export type {
+  NamedCondition,
   TransactionOperation,
   TransactionResult,
   TransactionResultEntry,

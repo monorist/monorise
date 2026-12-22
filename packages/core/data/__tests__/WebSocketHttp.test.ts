@@ -1,0 +1,519 @@
+import { PutCommand } from '@aws-sdk/lib-dynamodb';
+import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { Hono } from 'hono';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
+import { z } from 'zod';
+import { type Entity as EntityType, createEntityConfig } from '../../../base';
+import { setupCommonRoutes } from '../../controllers/setupRoutes';
+import {
+  createDynamoDbClient,
+  createTestTable,
+  deleteTestTable,
+  getTableName,
+} from '../../helpers/test/test-utils';
+import {
+  $default,
+  broadcast,
+  broadcastToFeedSubscribers,
+  connect,
+} from '../../processors/websocket-processor';
+import { DependencyContainer } from '../../services/DependencyContainer';
+
+// API Gateway's management API is the one thing not run for real: each call
+// is recorded instead.
+const calls = vi.hoisted(
+  () => [] as { command: string; input: Record<string, unknown> }[],
+);
+const gone = vi.hoisted(() => new Set<string>());
+vi.mock('@aws-sdk/client-apigatewaymanagementapi', () => {
+  const command = (name: string) =>
+    class {
+      constructor(public input: Record<string, unknown>) {}
+      command = name;
+    };
+  return {
+    ApiGatewayManagementApiClient: class {
+      async send(cmd: { command: string; input: Record<string, unknown> }) {
+        calls.push({ command: cmd.command, input: cmd.input });
+        if (gone.has(cmd.input.ConnectionId as string)) {
+          throw Object.assign(new Error('gone'), { name: 'GoneException' });
+        }
+      }
+    },
+    PostToConnectionCommand: command('PostToConnection'),
+    DeleteConnectionCommand: command('DeleteConnection'),
+  };
+});
+
+const TABLE_NAME = getTableName();
+const dynamodbClient = createDynamoDbClient();
+const docClient = DynamoDBDocumentClient.from(dynamodbClient);
+
+const entity = (name: string) =>
+  createEntityConfig({
+    name,
+    displayName: name,
+    baseSchema: z.object({ name: z.string() }).partial(),
+  });
+
+const container = new DependencyContainer({
+  EntityConfig: {
+    workspace: entity('workspace'),
+    channel: entity('channel'),
+    message: entity('message'),
+  } as unknown as Record<EntityType, ReturnType<typeof createEntityConfig>>,
+  AllowedEntityTypes: [
+    'workspace',
+    'channel',
+    'message',
+  ] as unknown as EntityType[],
+  EmailAuthEnabledEntities: [],
+  tableName: TABLE_NAME,
+});
+// biome-ignore lint/suspicious/noExplicitAny: test injection
+(container as any)._instanceCache.set('DynamoDB', dynamodbClient);
+
+const app = new Hono();
+app.route('/', setupCommonRoutes(container));
+const wsRepo = container.websocketRepository;
+
+let nextConnection = 0;
+const newConnectionId = () => `conn-${Date.now()}-${nextConnection++}`;
+
+const issueTicket = async (
+  entityType: string,
+  entityId: string,
+  body: Record<string, unknown> = {},
+) => {
+  const res = await app.request(`/ws/ticket/${entityType}/${entityId}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  return { status: res.status, data: (await res.json()) as { ticket: string } };
+};
+
+const connectWith = async (query: Record<string, string>) => {
+  const connectionId = newConnectionId();
+  const result = (await connect(container)({
+    requestContext: { connectionId },
+    queryStringParameters: query,
+  } as never)) as { statusCode: number };
+  return { connectionId, statusCode: result.statusCode };
+};
+
+const send = async (
+  connectionId: string,
+  action: string,
+  payload: Record<string, unknown>,
+) =>
+  (
+    (await $default(container)({
+      requestContext: { connectionId },
+      body: JSON.stringify({ action, id: 'm1', payload }),
+    } as never)) as { statusCode: number }
+  ).statusCode;
+
+const put = (Item: Record<string, unknown>) =>
+  docClient.send(new PutCommand({ TableName: TABLE_NAME, Item }));
+
+describe('WebSocket tickets, connections and feeds', () => {
+  beforeAll(async () => {
+    await createTestTable(TABLE_NAME, dynamodbClient);
+  }, 60000);
+
+  afterAll(async () => {
+    await deleteTestTable(TABLE_NAME, dynamodbClient);
+  }, 60000);
+
+  beforeEach(() => {
+    calls.length = 0;
+    gone.clear();
+    process.env.WEBSOCKET_MANAGEMENT_ENDPOINT = 'https://ws.example.test';
+  });
+
+  afterEach(() => {
+    Reflect.deleteProperty(process.env, 'WEBSOCKET_ALLOW_UNVERIFIED_TOKENS');
+    Reflect.deleteProperty(process.env, 'WEBSOCKET_ENTITY_TYPES');
+    Reflect.deleteProperty(process.env, 'WEBSOCKET_MANAGEMENT_ENDPOINT');
+  });
+
+  describe('connect', () => {
+    it('refuses ?token= unless unverified tokens are allowed', async () => {
+      const refused = await connectWith({ token: 'anyone' });
+      expect(refused.statusCode).toBe(401);
+      expect(await wsRepo.getConnection(refused.connectionId)).toBeUndefined();
+
+      process.env.WEBSOCKET_ALLOW_UNVERIFIED_TOKENS = 'true';
+      const allowed = await connectWith({ token: 'dev-user' });
+      expect(allowed.statusCode).toBe(200);
+      expect(await wsRepo.getConnection(allowed.connectionId)).toMatchObject({
+        subscriberId: 'dev-user',
+        unverified: true,
+      });
+    });
+
+    it('refuses a connect with neither ticket nor token', async () => {
+      expect((await connectWith({})).statusCode).toBe(401);
+    });
+
+    it('connects once with a ticket, as its subscriber, following its feed', async () => {
+      const { data } = await issueTicket('workspace', 'w-connect', {
+        subscriberId: 'staff-1',
+        feedTypes: ['channel', 'message'],
+      });
+
+      const first = await connectWith({ ticket: data.ticket });
+      expect(first.statusCode).toBe(200);
+      expect(await wsRepo.getConnection(first.connectionId)).toMatchObject({
+        subscriberId: 'staff-1',
+        entityType: 'workspace',
+        entityId: 'w-connect',
+      });
+      expect(await wsRepo.querySubscriberConnections('staff-1')).toEqual([
+        first.connectionId,
+      ]);
+      expect(await wsRepo.queryFeedEntityTypes('message')).toContain(
+        'workspace',
+      );
+
+      // One use only.
+      expect((await connectWith({ ticket: data.ticket })).statusCode).toBe(401);
+    });
+
+    it('takes the feed entity as the subscriber when the ticket names none', async () => {
+      const { data } = await issueTicket('workspace', 'w-default', {
+        feedTypes: ['channel'],
+      });
+      const { connectionId } = await connectWith({ ticket: data.ticket });
+      expect(await wsRepo.getConnection(connectionId)).toMatchObject({
+        subscriberId: 'w-default',
+      });
+    });
+  });
+
+  describe('ticket requests', () => {
+    it('refuses grants that name an unknown entity type', async () => {
+      const { status } = await issueTicket('workspace', 'w1', {
+        grants: { entityTypes: ['invoice'] },
+      });
+      expect(status).toBe(400);
+    });
+
+    it('refuses a blank subscriber, and ignores fields it does not know, as before', async () => {
+      expect(
+        (await issueTicket('workspace', 'w1', { subscriberId: '' })).status,
+      ).toBe(400);
+      expect(
+        (await issueTicket('workspace', 'w1', { entityType: 'workspace' }))
+          .status,
+      ).toBe(200);
+    });
+  });
+
+  describe('subscribing', () => {
+    const connectWithGrants = async (grants?: Record<string, unknown>) => {
+      const { data } = await issueTicket('workspace', 'w-sub', {
+        subscriberId: 'staff-sub',
+        feedTypes: ['channel'],
+        ...(grants && { grants }),
+      });
+      return (await connectWith({ ticket: data.ticket })).connectionId;
+    };
+
+    it('refuses entity, relationship and channel subscriptions the ticket does not grant', async () => {
+      const connectionId = await connectWithGrants();
+
+      expect(
+        await send(connectionId, 'subscribe', { entityType: 'message' }),
+      ).toBe(403);
+      expect(
+        await send(connectionId, 'subscribe', {
+          byEntityType: 'channel',
+          byEntityId: 'c1',
+          mutualEntityType: 'message',
+        }),
+      ).toBe(403);
+      expect(
+        await send(connectionId, 'subscribe', { channel: 'typing:c1' }),
+      ).toBe(403);
+      expect(
+        await send(connectionId, 'ephemeral', { channel: 'typing:c1' }),
+      ).toBe(403);
+
+      expect(
+        await wsRepo.querySubscriptionsByKey('SUB#ENTITY#message'),
+      ).toEqual([]);
+      // The client hears why.
+      expect(calls.at(-1)?.input.Data).toContain('NOT_ALLOWED');
+    });
+
+    it('allows what the ticket grants, with a trailing * granting a prefix', async () => {
+      const connectionId = await connectWithGrants({
+        entityTypes: ['message'],
+        mutuals: [
+          { byEntityType: 'channel', byEntityId: 'c1', entityType: 'message' },
+        ],
+        channels: ['typing:*'],
+      });
+
+      expect(
+        await send(connectionId, 'subscribe', { entityType: 'message' }),
+      ).toBe(200);
+      expect(
+        await send(connectionId, 'subscribe', {
+          byEntityType: 'channel',
+          byEntityId: 'c1',
+          mutualEntityType: 'message',
+        }),
+      ).toBe(200);
+      expect(
+        await send(connectionId, 'subscribe', { channel: 'typing:c1' }),
+      ).toBe(200);
+      expect(
+        await send(connectionId, 'ephemeral', { channel: 'typing:c1' }),
+      ).toBe(200);
+      // Another relationship list, or a channel outside the prefix, isn't.
+      expect(
+        await send(connectionId, 'subscribe', {
+          byEntityType: 'channel',
+          byEntityId: 'c2',
+          mutualEntityType: 'message',
+        }),
+      ).toBe(403);
+      expect(
+        await send(connectionId, 'subscribe', { channel: 'presence' }),
+      ).toBe(403);
+    });
+
+    it('refuses a connection it has no record of', async () => {
+      expect(await send('conn-unknown', 'subscribe', { channel: 'x' })).toBe(
+        403,
+      );
+    });
+  });
+
+  describe('closing a subscriber', () => {
+    it('closes their connections, retires their tickets, and leaves others alone', async () => {
+      const ticketFor = async (subscriberId: string) =>
+        (
+          await issueTicket('workspace', 'w-close', {
+            subscriberId,
+            feedTypes: ['channel'],
+          })
+        ).data.ticket;
+
+      const a = await connectWith({ ticket: await ticketFor('staff-gone') });
+      const b = await connectWith({ ticket: await ticketFor('staff-gone') });
+      const other = await connectWith({
+        ticket: await ticketFor('staff-stays'),
+      });
+      const unused = await ticketFor('staff-gone');
+      gone.add(b.connectionId); // already dropped by API Gateway
+
+      const res = await app.request('/ws/subscriber/staff-gone/connections', {
+        method: 'DELETE',
+      });
+
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ closed: 2 });
+      expect(
+        calls
+          .filter((c) => c.command === 'DeleteConnection')
+          .map((c) => c.input.ConnectionId)
+          .sort(),
+      ).toEqual([a.connectionId, b.connectionId].sort());
+      expect(await wsRepo.getConnection(a.connectionId)).toBeUndefined();
+      expect(await wsRepo.querySubscriberConnections('staff-gone')).toEqual([]);
+      expect(await wsRepo.getConnection(other.connectionId)).toBeDefined();
+      // A closed connection may no longer subscribe.
+      expect(await send(a.connectionId, 'subscribe', { channel: 'x' })).toBe(
+        403,
+      );
+
+      // A ticket issued before the close no longer connects...
+      const late = await connectWith({ ticket: unused });
+      expect(late.statusCode).toBe(401);
+      expect(await wsRepo.getConnection(late.connectionId)).toBeUndefined();
+      // ...one issued after it does.
+      await new Promise((r) => setTimeout(r, 5));
+      expect(
+        (await connectWith({ ticket: await ticketFor('staff-gone') }))
+          .statusCode,
+      ).toBe(200);
+    });
+
+    it('still cuts the connections off when it cannot reach API Gateway, and says so', async () => {
+      Reflect.deleteProperty(process.env, 'WEBSOCKET_MANAGEMENT_ENDPOINT');
+      const { data } = await issueTicket('workspace', 'w-close', {
+        subscriberId: 'staff-unreachable',
+        feedTypes: ['channel'],
+      });
+      const { connectionId } = await connectWith({ ticket: data.ticket });
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+      const res = await app.request(
+        '/ws/subscriber/staff-unreachable/connections',
+        { method: 'DELETE' },
+      );
+
+      expect(res.status).toBe(500);
+      expect(await wsRepo.getConnection(connectionId)).toBeUndefined();
+      expect(await send(connectionId, 'subscribe', { channel: 'x' })).toBe(403);
+      logged.mockRestore();
+    });
+
+    it('leaves nothing behind when a close lands while a connect is still writing', async () => {
+      const { data } = await issueTicket('workspace', 'w-race', {
+        subscriberId: 'staff-race',
+        feedTypes: ['channel'],
+      });
+      // The close runs between the connect's writes, and the R1 index hasn't
+      // caught up with any of them.
+      const byIndex = vi
+        .spyOn(wsRepo, 'querySubscriptionsByConnectionId')
+        .mockResolvedValue([]);
+      const noteFeedTypes = wsRepo.noteFeedTypes.bind(wsRepo);
+      const midway = vi
+        .spyOn(wsRepo, 'noteFeedTypes')
+        .mockImplementation(async (...args) => {
+          await container.websocketService.closeSubscriberConnections(
+            'staff-race',
+          );
+          return noteFeedTypes(...args);
+        });
+
+      const { connectionId, statusCode } = await connectWith({
+        ticket: data.ticket,
+      });
+      midway.mockRestore();
+      byIndex.mockRestore();
+
+      expect(statusCode).toBe(401);
+      expect(await wsRepo.getConnection(connectionId)).toBeUndefined();
+      expect(await wsRepo.querySubscriberConnections('staff-race')).toEqual([]);
+      expect(
+        await wsRepo.queryFeedSubscriptions('workspace', 'w-race'),
+      ).toEqual([]);
+    });
+
+    it('answers 0 for a subscriber with no connections', async () => {
+      const res = await app.request('/ws/subscriber/nobody/connections', {
+        method: 'DELETE',
+      });
+      expect(await res.json()).toEqual({ closed: 0 });
+    });
+  });
+
+  describe('feed fan-out', () => {
+    const message = { type: 'mutual.created', id: 'x', payload: {} } as never;
+
+    it("reads only the changed entity's relationships with feed entity types", async () => {
+      // A channel in a workspace, with many messages.
+      await put({ PK: 'channel#c-fan', SK: 'workspace#w-fan' });
+      for (let i = 0; i < 25; i++) {
+        await put({ PK: 'channel#c-fan', SK: `message#m${i}` });
+      }
+      const { data } = await issueTicket('workspace', 'w-fan', {
+        subscriberId: 'staff-fan',
+        feedTypes: ['channel', 'message'],
+      });
+      const { connectionId } = await connectWith({ ticket: data.ticket });
+      calls.length = 0;
+
+      const readFeeds = vi.spyOn(wsRepo, 'queryFeedSubscriptions');
+      const { ApiGatewayManagementApiClient } = await import(
+        '@aws-sdk/client-apigatewaymanagementapi'
+      );
+      await broadcastToFeedSubscribers(
+        new ApiGatewayManagementApiClient({}),
+        wsRepo,
+        'channel',
+        'c-fan',
+        'message',
+        message,
+      );
+
+      // The workspace's feed, not one read per message.
+      expect(readFeeds.mock.calls.map(([type, id]) => `${type}:${id}`)).toEqual(
+        ['workspace:w-fan'],
+      );
+      expect(calls.map((c) => c.input.ConnectionId)).toEqual([connectionId]);
+      readFeeds.mockRestore();
+    });
+
+    it('reads nothing more when no live feed follows the changed type', async () => {
+      const readRelationships = vi.spyOn(
+        wsRepo,
+        'queryMutualConnectionsOfType',
+      );
+      await broadcastToFeedSubscribers(
+        {} as never,
+        wsRepo,
+        'channel',
+        'c-fan',
+        'invoice',
+        message,
+      );
+      expect(readRelationships).not.toHaveBeenCalled();
+      readRelationships.mockRestore();
+    });
+  });
+
+  describe('broadcast', () => {
+    const record = (pk: string, sk: string) => ({
+      eventName: 'INSERT',
+      dynamodb: { NewImage: { PK: { S: pk }, SK: { S: sk } } },
+    });
+
+    it('skips entity types the deployment does not broadcast, on either side of a relationship', async () => {
+      process.env.WEBSOCKET_ENTITY_TYPES = 'workspace,channel';
+      const readSubscriptions = vi.spyOn(wsRepo, 'querySubscriptionsByKey');
+
+      await broadcast(container)({
+        Records: [
+          record('message#m1', '#METADATA#'),
+          record('channel#c1', 'message#m1'),
+        ],
+      } as never);
+      expect(readSubscriptions).not.toHaveBeenCalled();
+
+      await broadcast(container)({
+        Records: [record('channel#c1', 'workspace#w1')],
+      } as never);
+      expect(readSubscriptions).toHaveBeenCalled();
+      readSubscriptions.mockRestore();
+    });
+
+    it('reads a subscription list once per change', async () => {
+      const { data } = await issueTicket('workspace', 'w-once', {
+        subscriberId: 'staff-once',
+        feedTypes: [],
+        grants: { entityTypes: ['channel'] },
+      });
+      const { connectionId } = await connectWith({ ticket: data.ticket });
+      expect(
+        await send(connectionId, 'subscribe', { entityType: 'channel' }),
+      ).toBe(200);
+      calls.length = 0;
+      const readSubscriptions = vi.spyOn(wsRepo, 'querySubscriptionsByKey');
+
+      await broadcast(container)({
+        Records: [record('channel#c-once', '#METADATA#')],
+      } as never);
+
+      expect(readSubscriptions).toHaveBeenCalledTimes(1);
+      expect(calls.map((c) => c.input.ConnectionId)).toContain(connectionId);
+      readSubscriptions.mockRestore();
+    });
+  });
+});

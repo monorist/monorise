@@ -3,6 +3,7 @@ import {
   PutEventsCommand,
 } from '@aws-sdk/client-eventbridge';
 import { CORE_EVENT_BUS } from '../configs/service.config';
+import { StandardError, StandardErrorCode } from '../errors/standard-error';
 import { EVENT, type EventDetail } from '../types/event';
 import { currentApiKey } from './request-context';
 
@@ -32,6 +33,19 @@ export function parseSQSBusEvent<T>(
   };
 }
 
+// EventBridge answers 200 when it doesn't accept an entry: the entry carries
+// an ErrorCode instead, and the SDK, which retries failed requests, doesn't
+// retry it. So a failed entry is retried here, with jittered backoff.
+const ENTRY_ATTEMPTS = 3;
+const retryDelayMs = (retry: number) =>
+  100 * 2 ** (retry - 1) * (0.5 + Math.random() / 2);
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Sends an event to Core's bus. Throws `EVENT_NOT_SENT` once EventBridge has
+ * refused it, or hasn't accepted it after retries, and logs the event with
+ * its payload, so a lost event can be found and sent again.
+ */
 export async function publishEvent<T extends Record<string, any>>({
   payload,
   event,
@@ -40,15 +54,93 @@ export async function publishEvent<T extends Record<string, any>>({
   // made it, so every change traces back to its caller. Processors publish
   // outside a request, and their events carry no key.
   const apiKey = currentApiKey();
-  const params = {
-    Entries: [
-      {
-        ...event,
-        Detail: JSON.stringify(apiKey ? { ...payload, apiKey } : payload),
-        EventBusName: CORE_EVENT_BUS,
-      },
-    ],
+  const entry = {
+    ...event,
+    Detail: JSON.stringify(apiKey ? { ...payload, apiKey } : payload),
+    EventBusName: CORE_EVENT_BUS,
   };
 
-  await eventBridge.send(new PutEventsCommand(params));
+  let reason = '';
+  let lastError: unknown;
+  let attempts = 0;
+  while (attempts < ENTRY_ATTEMPTS) {
+    if (attempts > 0) await sleep(retryDelayMs(attempts));
+    attempts += 1;
+    try {
+      const result = await eventBridge.send(
+        new PutEventsCommand({ Entries: [entry] }),
+      );
+      const failed = result.FailedEntryCount ? result.Entries?.[0] : undefined;
+      if (!failed) return;
+      reason = `${failed.ErrorCode ?? 'Unknown'}: ${failed.ErrorMessage ?? ''}`;
+    } catch (error) {
+      // The SDK has already retried what can succeed on a retry.
+      lastError = error;
+      reason = (error as Error)?.message ?? String(error);
+      break;
+    }
+  }
+
+  // A CloudWatch metric (Embedded Metric Format: Lambda turns this log line
+  // into the metric), so a lost event can raise an alarm. Written to stdout
+  // as it is: under Lambda's JSON log format, console.log wraps a line in a
+  // `message` field, where CloudWatch doesn't read it as a metric.
+  process.stdout.write(
+    `${JSON.stringify({
+      _aws: {
+        Timestamp: Date.now(),
+        CloudWatchMetrics: [
+          {
+            Namespace: 'Monorise',
+            Dimensions: [['EventBus']],
+            Metrics: [{ Name: 'EventsNotSent', Unit: 'Count' }],
+          },
+        ],
+      },
+      EventBus: CORE_EVENT_BUS,
+      EventsNotSent: 1,
+      detailType: event.DetailType,
+    })}\n`,
+  );
+  console.error('[monorise] EVENT_NOT_SENT', {
+    source: event.Source,
+    detailType: event.DetailType,
+    payload,
+    attempts,
+    reason,
+  });
+  throw new StandardError(
+    StandardErrorCode.EVENT_NOT_SENT,
+    `Event '${event.DetailType}' was not sent: ${reason}`,
+    lastError,
+    { event, payload },
+  );
+}
+
+/** Whether `err` is publishEvent's `EVENT_NOT_SENT`. */
+export function isEventNotSent(err: unknown): boolean {
+  return (
+    err instanceof StandardError &&
+    err.code === StandardErrorCode.EVENT_NOT_SENT
+  );
+}
+
+/**
+ * For a write that is saved: an event that wasn't sent is already logged and
+ * counted by publishEvent, and doesn't fail the request. Any other error is
+ * thrown.
+ */
+export function ignoreEventNotSent(err: unknown): void {
+  if (!isEventNotSent(err)) throw err;
+}
+
+/**
+ * Throws the first failure among event sends that were all left to finish, so
+ * one failed send doesn't stop the others.
+ */
+export function throwFirstFailure(results: PromiseSettledResult<unknown>[]) {
+  const failed = results.find(
+    (result): result is PromiseRejectedResult => result.status === 'rejected',
+  );
+  if (failed) throw failed.reason;
 }

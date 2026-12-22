@@ -7,6 +7,7 @@ import type { MonoriseStore } from '../store/monorise.store';
 import type {
   ConnectionState,
   ServerMessage,
+  WebSocketAuth,
   WebSocketManager,
 } from '../websocket';
 
@@ -46,15 +47,22 @@ export interface UseEntityFeedReturn {
 let globalWsManager: WebSocketManager | null = null;
 let wsEndpoint: string | undefined;
 
+/**
+ * Start the shared socket behind `useEntitySocket`, `useMutualSocket` and
+ * `useEphemeralSocket`. Pass `{ getTicket }` to connect with a fresh ticket
+ * from your server route each time; its grants say what these hooks may
+ * subscribe to. A string token is refused unless the deployment allows
+ * unverified tokens.
+ */
 export const initializeWebSocketManager = (
   WebSocketManagerClass: typeof WebSocketManager,
   endpoint: string,
-  token?: string,
+  auth?: WebSocketAuth,
 ) => {
   if (globalWsManager) return globalWsManager;
 
   wsEndpoint = endpoint;
-  globalWsManager = new WebSocketManagerClass(endpoint, token || '');
+  globalWsManager = new WebSocketManagerClass(endpoint, auth || '');
   globalWsManager.connect();
 
   return globalWsManager;

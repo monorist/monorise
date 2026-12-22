@@ -1,0 +1,137 @@
+import { describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
+import { type Entity as EntityType, createEntityConfig } from '../../../base';
+import { TransactionService } from '../transaction.service';
+
+// TransactWriteItems returns no item values, so update, adjust and
+// updateMutual results are read back after the commit. An eventually
+// consistent read there can return the item as it was before the commit,
+// and the result would carry the old values under the new updatedAt.
+const wallet = 'wallet' as unknown as EntityType;
+const student = 'student' as unknown as EntityType;
+const course = 'course' as unknown as EntityType;
+
+const EntityConfig = {
+  wallet: createEntityConfig({
+    name: 'wallet',
+    displayName: 'Wallet',
+    baseSchema: z.object({ label: z.string(), balance: z.number() }).partial(),
+  }),
+  student: createEntityConfig({
+    name: 'student',
+    displayName: 'Student',
+    baseSchema: z.object({ name: z.string() }).partial(),
+  }),
+  course: createEntityConfig({
+    name: 'course',
+    displayName: 'Course',
+    baseSchema: z.object({ title: z.string() }).partial(),
+  }),
+} as unknown as Record<EntityType, ReturnType<typeof createEntityConfig>>;
+
+const buildService = (mutualService?: object) => {
+  const entityRepository = {
+    TABLE_NAME: 't',
+    toUpdate: vi.fn(() => ({
+      UpdateExpression: 'SET #data.#label = :label',
+      ExpressionAttributeNames: { '#data': 'data', '#label': 'label' },
+      ExpressionAttributeValues: { ':label': { S: 'Main' } },
+    })),
+    toAdjustUpdate: vi.fn(() => ({
+      UpdateExpression: 'ADD #data.#balance :balance',
+      ExpressionAttributeNames: { '#data': 'data', '#balance': 'balance' },
+      ExpressionAttributeValues: { ':balance': { N: '5' } },
+    })),
+    getEntity: vi.fn(async () => ({ data: { label: 'Main', balance: 15 } })),
+  };
+  const service = new TransactionService(
+    EntityConfig,
+    [],
+    entityRepository as never,
+    { transactWriteItems: vi.fn(async () => ({})) } as never,
+    vi.fn(async () => {}) as never,
+    {} as never,
+    {} as never,
+    mutualService as never,
+  );
+  return { service, entityRepository };
+};
+
+describe('TransactionService — post-commit read-back', () => {
+  it('reads adjusted and updated entities strongly consistently', async () => {
+    const { service, entityRepository } = buildService();
+
+    const { results } = await service.executeTransaction([
+      {
+        operation: 'adjustEntity',
+        entityType: wallet,
+        entityId: 'w1',
+        adjustments: { balance: 5 },
+      },
+      {
+        operation: 'updateEntity',
+        entityType: wallet,
+        entityId: 'w2',
+        payload: { label: 'Main' },
+      },
+    ]);
+
+    expect(entityRepository.getEntity).toHaveBeenCalledWith(wallet, 'w1', {
+      consistentRead: true,
+    });
+    expect(entityRepository.getEntity).toHaveBeenCalledWith(wallet, 'w2', {
+      consistentRead: true,
+    });
+    expect(results[0]).toMatchObject({
+      operation: 'adjustEntity',
+      data: { label: 'Main', balance: 15 },
+    });
+    expect(results[1]).toMatchObject({
+      operation: 'updateEntity',
+      data: { label: 'Main', balance: 15 },
+    });
+  });
+
+  it('reads an updated mutual strongly consistently', async () => {
+    const getMutual = vi.fn(async () => ({
+      mutualId: 'm1',
+      data: { title: 'Maths' },
+      mutualData: { name: 'Ada' },
+      createdAt: '2026-12-19T00:00:00.000Z',
+      updatedAt: '2026-12-19T00:00:00.000Z',
+      mutualUpdatedAt: '2026-12-19T00:00:01.000Z',
+    }));
+    const mutualService = {
+      prepareUpdateMutual: vi.fn(async () => ({
+        mutual: { mutualId: 'm1' },
+        TransactItems: [{ Update: { TableName: 't', Key: {} } }],
+        parsedMutualPayload: { name: 'Ada' },
+      })),
+      getMutual,
+    };
+    const { service } = buildService(mutualService);
+
+    const { results } = await service.executeTransaction([
+      {
+        operation: 'updateMutual',
+        byEntityType: student,
+        byEntityId: 's1',
+        entityType: course,
+        entityId: 'c1',
+        payload: { name: 'Ada' },
+      },
+    ]);
+
+    expect(getMutual).toHaveBeenCalledWith({
+      byEntityType: student,
+      byEntityId: 's1',
+      entityType: course,
+      entityId: 'c1',
+      consistentRead: true,
+    });
+    expect(results[0]).toMatchObject({
+      operation: 'updateMutual',
+      mutualData: { name: 'Ada' },
+    });
+  });
+});

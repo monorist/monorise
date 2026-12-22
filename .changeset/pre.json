@@ -4,8 +4,8 @@
   "initialVersions": {
     "@monorise/base": "4.8.0",
     "@monorise/cli": "4.5.0",
-    "@monorise/core": "4.11.0",
-    "monorise": "1.15.0",
+    "@monorise/core": "4.11.1",
+    "monorise": "1.15.1",
     "@monorise/proxy": "3.1.0",
     "@monorise/react": "8.5.0",
     "@monorise/sst": "4.6.0",
@@ -16,8 +16,10 @@
     "clickable-devtool-fields",
     "conflicts-answer-409",
     "core-not-found-and-401-code",
+    "dev-includes-core-4-11-1",
     "dev-includes-main-releases",
     "devtool-editor-polish",
+    "fetched-entity-updates-mutual-lists",
     "local-entity-devtool",
     "manual-devtool-connection",
     "monorise-alias-config",
@@ -27,9 +29,13 @@
     "qfunction-default-names",
     "react-request-errors-tag-params",
     "redefinable-default-policy",
+    "refresh-tag-entity-cache",
     "retire-account-id",
     "scoped-api-keys",
     "sst-alarms-option-and-names",
+    "stale-unique-lookups-and-tag-events",
+    "tag-lock-expiry",
+    "transaction-consistent-readback",
     "transaction-mutual-created-entities"
   ]
 }

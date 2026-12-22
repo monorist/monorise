@@ -18,6 +18,21 @@ type WebSocketHandlerArgs = {
 type WebSocketConfig = {
   enabled: true;
   handler?: WebSocketHandlerArgs;
+  /**
+   * The entity types to broadcast, e.g. `['workspace', 'channel', 'message']`.
+   * A relationship is broadcast when both its types are listed, since its
+   * record carries the other entity's data. The broadcast function reads only
+   * these types' records from the table stream, so other writes never invoke
+   * it. Leave it out to broadcast every entity type, with every write invoking
+   * the function.
+   */
+  entityTypes?: string[];
+  /**
+   * Accept `?token=<id>` connections, which take the token as the
+   * subscriber's ID without checking it and may subscribe to anything.
+   * Off by default: connections need a ticket. Only for local development.
+   */
+  allowUnverifiedTokens?: boolean;
 };
 
 export type MonoriseCoreArgs = {
@@ -35,8 +50,8 @@ export type MonoriseCoreArgs = {
   /** Disabled by default. Requires `.monorise/analytics-manifest.json`. */
   analytics?: AnalyticsArgs;
   /**
-   * CloudWatch alarms on the dead-letter queues, search reindex errors and
-   * analytics delivery, sent to `alarmTopic`. On by default. AWS bills each
+   * CloudWatch alarms on the dead-letter queues, events Core couldn't send,
+   * search reindex errors and analytics delivery, sent to `alarmTopic`. On by default. AWS bills each
    * alarm, so stages that don't need them can turn them off:
    * `alarms: $app.stage === 'production'`.
    */
@@ -172,6 +187,26 @@ export class MonoriseCore {
         },
       },
     });
+
+    // An event Core couldn't send after retrying: the write it followed is
+    // saved, but the work the event drives (relationships, tags) didn't run.
+    // Core logs it as `[monorise] EVENT_NOT_SENT` and counts it in this
+    // metric, from any Lambda that sends events to this bus.
+    if (alarms) {
+      new aws.cloudwatch.MetricAlarm(`${id}-events-not-sent`, {
+        name: `${namePrefix}-events-not-sent`,
+        namespace: 'Monorise',
+        metricName: 'EventsNotSent',
+        dimensions: { EventBus: this.bus.name },
+        statistic: 'Sum',
+        period: 300,
+        evaluationPeriods: 1,
+        threshold: 1,
+        comparisonOperator: 'GreaterThanOrEqualToThreshold',
+        treatMissingData: 'notBreaching',
+        alarmActions: [this.alarmTopic.arn],
+      });
+    }
 
     if (analyticsEnabled && args?.analytics) {
       if (
@@ -359,7 +394,21 @@ export class MonoriseCore {
       const wsEnvironment = {
         CORE_TABLE: this.table.table.name,
         WEBSOCKET_MANAGEMENT_ENDPOINT: this.websocket.managementEndpoint,
+        ...(args.webSocket.allowUnverifiedTokens && {
+          WEBSOCKET_ALLOW_UNVERIFIED_TOKENS: 'true',
+        }),
       };
+      const broadcastTypes = args.webSocket.entityTypes;
+      if (broadcastTypes && !broadcastTypes.length) {
+        throw new Error(
+          'webSocket.entityTypes is empty, so nothing would be broadcast. List the entity types to broadcast, or leave it out to broadcast them all.',
+        );
+      }
+      // An entity's record has PK `{type}#{id}` and SK `#METADATA#`; a
+      // relationship's has PK `{type}#{id}` and SK `{otherType}#{otherId}`.
+      const typePrefixes = broadcastTypes?.map((type) => ({
+        prefix: `${type}#`,
+      }));
 
       // $connect handler
       const connectHandler = new sst.aws.Function(`${id}-ws-connect`, {
@@ -408,10 +457,27 @@ export class MonoriseCore {
           runtime,
           memory: args.webSocket.handler?.memory ?? '1024 MB',
           timeout: args.webSocket.handler?.timeout ?? '60 seconds',
-          environment: wsEnvironment,
+          environment: {
+            ...wsEnvironment,
+            ...(broadcastTypes && {
+              WEBSOCKET_ENTITY_TYPES: broadcastTypes.join(','),
+            }),
+          },
           link: [this.table.table, this.websocket],
         },
         {
+          ...(typePrefixes && {
+            filters: [
+              {
+                dynamodb: {
+                  Keys: {
+                    PK: { S: typePrefixes },
+                    SK: { S: ['#METADATA#', ...typePrefixes] },
+                  },
+                },
+              },
+            ],
+          }),
           transform: {
             eventSourceMapping: {
               startingPosition: 'LATEST',
@@ -426,6 +492,9 @@ export class MonoriseCore {
     // Add WebSocket URL to app handler if WebSocket is enabled
     if (this.websocket) {
       appHandlerEnvironment.WEBSOCKET_URL = this.websocket.url;
+      // Closing a subscriber's connections calls the management API.
+      appHandlerEnvironment.WEBSOCKET_MANAGEMENT_ENDPOINT =
+        this.websocket.managementEndpoint;
       appHandlerLinks.push(this.websocket);
     }
 

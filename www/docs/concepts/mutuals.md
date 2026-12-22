@@ -347,7 +347,7 @@ mutualDataProcessor: (
 ```
 
 - `mutualIds` — all entity IDs in this batch
-- `currentMutual` — the Mutual object being created/updated (contains `byEntityType`, `byEntityId`, `entityType`, `entityId`, and entity data from both sides)
+- `currentMutual` — the Mutual object being created/updated (contains `byEntityType`, `byEntityId`, `entityType`, `entityId`, and entity data from both sides). For a relationship the update keeps, it's the stored mutual, with its `mutualId`, `data` and current `mutualData`. For a new one, `mutualData` is `{}`
 - `customContext` — the original payload when `toMutualIds` is used; empty object otherwise
 
 **Example — store a role on each enrollment:**
@@ -391,7 +391,17 @@ const { mutuals: courses } = useMutuals(
 ```
 
 ::: tip
-`mutualDataProcessor` runs for both newly created and existing mutual records during an update. This means you can change relationship data by re-submitting the mutual payload.
+`mutualDataProcessor` runs for both newly created and existing mutual records during an update. This means you can change relationship data by re-submitting the mutual payload. For an existing record, each key it returns is written over the stored `mutualData`, and keys it leaves out are kept. To keep a value an existing relationship already has instead of resetting it, read it from `currentMutual`:
+
+```ts
+// A new enrollment gets 'student'; an existing one keeps its role, e.g. 'auditor'.
+mutualDataProcessor: (_ids, currentMutual) =>
+  currentMutual.mutualData?.role
+    ? currentMutual.mutualData
+    : { role: 'student' },
+```
+
+A field without a `mutualDataProcessor` doesn't write the `mutualData` of the relationships an update keeps.
 :::
 
 ## Advanced: materializing a mutual as an entity (`asEntity`)

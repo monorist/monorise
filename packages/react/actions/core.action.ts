@@ -7,6 +7,7 @@ import type {
 import { produce } from 'immer';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  type NamedCondition,
   type TransactionCreateEntity,
   type TransactionOperation,
   createTransactionCallRequestKey,
@@ -18,6 +19,7 @@ import {
   constructLocal,
   constructMutual,
   flipMutual,
+  isNewerEntity,
 } from '../lib/entity';
 import {
   applySearchResults,
@@ -27,6 +29,7 @@ import {
 } from '../lib/search';
 import {
   convertToMap,
+  createMutationCallRequestKey,
   getEntityRequestKey,
   getMutualRequestKey,
   getMutualStateKey,
@@ -34,11 +37,13 @@ import {
   getTagStateKey,
   getUniqueFieldRequestKey,
   getUniqueFieldStateKey,
+  isSameJson,
   parseMutualStateKey,
 } from '../lib/utils';
 import type {
   CommonOptions,
   CoreService,
+  GetEntityOptions,
   ListEntitiesByTagParams,
 } from '../services/core.service';
 import type { MonoriseStore } from '../store/monorise.store';
@@ -60,6 +65,42 @@ import type { AppActions } from './app.action';
 // Hooks hand it out as `entitiesMap` / `mutualsMap`, so it must never be
 // mutated: anything set on it would show in every hook without a slice.
 const EMPTY_MAP = new Map<never, never>();
+
+type TagListOptions = CommonOptions & { params?: ListEntitiesByTagParams };
+type TagListResult = {
+  data?: { entities: CreatedEntity<Entity>[]; lastKey?: string | null };
+  error?: ApplicationRequestError | RequestError;
+};
+type PendingTagCreate = { expiresAt: number; indexedLists: Set<string> };
+
+// Keep recent local creates visible while the asynchronous tag index catches
+// up. A later refresh must still be able to drop an entity that never appears.
+const TAG_CREATE_GRACE_MS = 30_000;
+
+// A mutual list read straight after this client adds or removes a link can
+// lag the change: keep it as this client left it for this long.
+const LINK_CHANGE_GRACE_MS = 30_000;
+type LinkChange = { linked: boolean; expiresAt: number };
+
+const tagSortKey = (
+  entityType: Entity | string,
+  entityId: string,
+  sortValue?: string,
+) => `${sortValue ? `${sortValue}#` : ''}${entityType}#${entityId}`;
+
+const matchesTagQuery = (
+  entity: CreatedEntity<Entity>,
+  tag: { group?: string; sortValue?: string },
+  { group, query, start, end }: ListEntitiesByTagParams = {},
+) => {
+  if ((tag.group || '') !== (group || '')) return false;
+
+  // Match the Core tag key: query is a sort-key prefix and ranges compare
+  // against the encoded boundaries, including the trailing separator.
+  const key = tagSortKey(entity.entityType, entity.entityId, tag.sortValue);
+  if (query && !start && !end) return key.startsWith(`${query}#`);
+  return (!start || key >= `${start}#`) && (!end || key <= `${end}#`);
+};
 
 // The original error, with the server's status, error code and body copied
 // onto it when the server answered.
@@ -86,6 +127,22 @@ const defaultOnError = (error: ApplicationRequestError | Error) => {
   }
 };
 
+// JSON with each object's keys in sorted order, so the same values give the
+// same string whatever order they were written in. JSON can't write a BigInt,
+// which a query param may hold, so it's written as its digits.
+const stableKey = (value: unknown) =>
+  JSON.stringify(value, (_key, item) => {
+    if (typeof item === 'bigint') return item.toString();
+    return item && typeof item === 'object' && !Array.isArray(item)
+      ? Object.keys(item)
+          .sort()
+          .reduce<Record<string, unknown>>((sorted, key) => {
+            sorted[key] = item[key];
+            return sorted;
+          }, {})
+      : item;
+  });
+
 const initCoreActions = (
   monoriseStore: MonoriseStore,
   appActions: AppActions,
@@ -95,6 +152,11 @@ const initCoreActions = (
   // The query each type was last searched for. A response for an older one
   // arrives too late to show.
   const latestSearchQueries = new Map<Entity, string>();
+  const tagListRequests = new Map<
+    string,
+    { cursor?: string; promise: Promise<TagListResult> }
+  >();
+  const pendingTagCreates = new Map<Entity, Map<string, PendingTagCreate>>();
   const {
     checkIsLoading,
     getError,
@@ -264,91 +326,212 @@ const initCoreActions = (
     }
   };
 
-  const listEntitiesByTag = async <T extends Entity>(
-    entityType: T,
-    tagName: string,
-    opts: CommonOptions & { params?: ListEntitiesByTagParams } = {},
+  const getPendingTagCreates = (entityType: Entity) => {
+    const pending = pendingTagCreates.get(entityType);
+    if (!pending) return;
+
+    const now = Date.now();
+    for (const [id, entry] of pending) {
+      if (entry.expiresAt <= now) pending.delete(id);
+    }
+    return pending;
+  };
+
+  // By mutual list key, the links this client added (`linked`) or removed a
+  // moment ago. A page-one read replaces a list, and could otherwise drop a
+  // link just added, or bring back one just removed, while it lags.
+  const linkChanges = new Map<string, Map<string, LinkChange>>();
+  const getLinkChanges = (listKey: string) => {
+    const changes = linkChanges.get(listKey);
+    if (!changes) return;
+
+    const now = Date.now();
+    for (const [id, change] of changes) {
+      if (change.expiresAt <= now) changes.delete(id);
+    }
+    if (!changes.size) linkChanges.delete(listKey);
+    return changes.size ? changes : undefined;
+  };
+  let linkChangesSweptAt = 0;
+  const rememberListChange = (
+    listKey: string,
+    entityId: string,
+    linked: boolean,
   ) => {
-    const tagKey = getTagStateKey(entityType, tagName, opts.params);
-
-    const state = monoriseStore.getState();
-    const tagState = state.tag[tagKey] || {};
-    const { isFirstFetched, dataMap } = tagState;
-    const entityService = makeEntityService(entityType);
-    const { forceFetch } = opts;
-    const requestKey = getTagRequestKey(
-      'list',
-      entityType,
-      tagName,
-      opts.params,
+    // A list that isn't read again would keep its changes: drop the ones
+    // that have expired, at most once per grace period.
+    if (Date.now() - linkChangesSweptAt >= LINK_CHANGE_GRACE_MS) {
+      linkChangesSweptAt = Date.now();
+      for (const key of linkChanges.keys()) getLinkChanges(key);
+    }
+    const changes = getLinkChanges(listKey) ?? new Map<string, LinkChange>();
+    changes.set(entityId, {
+      linked,
+      expiresAt: Date.now() + LINK_CHANGE_GRACE_MS,
+    });
+    linkChanges.set(listKey, changes);
+  };
+  // Both lists a link is in.
+  const rememberLinkChange = (
+    byEntityType: Entity,
+    byEntityId: string,
+    entityType: Entity,
+    entityId: string,
+    linked: boolean,
+  ) => {
+    rememberListChange(
+      getMutualStateKey(byEntityType, byEntityId, entityType),
+      entityId,
+      linked,
     );
-    const isLoading = checkIsLoading(requestKey);
-    const error = getError(requestKey);
-    const onError = opts.onError ?? defaultOnError;
+    rememberListChange(
+      getMutualStateKey(entityType, entityId, byEntityType),
+      byEntityId,
+      linked,
+    );
+  };
 
-    if (!forceFetch) {
+  const rememberTagCreate = (entityType: Entity, entityId: string) => {
+    if (!monoriseStore.getState().config[entityType]?.tags?.length) return;
+
+    const pending =
+      getPendingTagCreates(entityType) ?? new Map<string, PendingTagCreate>();
+    pending.set(entityId, {
+      expiresAt: Date.now() + TAG_CREATE_GRACE_MS,
+      indexedLists: new Set(),
+    });
+    pendingTagCreates.set(entityType, pending);
+  };
+
+  const listEntitiesByTag = async (
+    entityType: Entity,
+    tagName: string,
+    opts: TagListOptions = {},
+  ): Promise<TagListResult> => {
+    const tagKey = getTagStateKey(entityType, tagName, opts.params);
+    const cursor = opts.params?.lastKey;
+    const active = tagListRequests.get(tagKey);
+    if (active) {
+      // A refresh needs its own first page, even while a cursor is in flight.
+      if (!cursor && active.cursor && opts.forceFetch) {
+        await active.promise;
+        return listEntitiesByTag(entityType, tagName, opts);
+      }
+      return active.promise;
+    }
+
+    const requestKey = getTagRequestKey('list', entityType, tagName, opts.params);
+    const stateBeforeRequest = monoriseStore.getState();
+    if (!opts.forceFetch) {
+      const error = getError(requestKey);
       if (error) {
-        onError(error);
+        (opts.onError ?? defaultOnError)(error);
         return { error };
       }
 
-      if (isFirstFetched || isLoading) {
+      const cached = stateBeforeRequest.tag[tagKey];
+      if (cached?.isFirstFetched) {
         return {
           data: {
-            entities: Array.from(dataMap?.values() || []),
-            lastKey: null,
+            entities: Array.from(cached.dataMap.values()),
+            lastKey: cached.lastKey,
           },
         };
       }
     }
 
-    try {
-      const { data } = await entityService.listEntitiesByTag(tagName, {
-        ...opts,
-        requestKey,
-      });
-      const { entities, lastKey } = data;
+    const fetchPage = async () => {
+      try {
+        const { data } = await makeEntityService(entityType).listEntitiesByTag(
+          tagName,
+          { ...opts, requestKey },
+        );
+        const { entities, lastKey } = data;
+        const pending = getPendingTagCreates(entityType);
+        const tags = monoriseStore.getState().config[entityType]?.tags;
+        const processor = tags?.find((tag) => tag.name === tagName)?.processor;
+        const entitiesBeforeRequest =
+          stateBeforeRequest.entity[entityType]?.dataMap;
+        // A tag row's `updatedAt` is the entity's version, so it counts as a
+        // server copy. A custom endpoint's rows may have any shape, as for
+        // getEntity. The index can lag a copy this client already got from
+        // the server: the list shows the newer one.
+        if (!opts.customUrl) {
+          for (const entity of entities) noteServerCopy(entityType, entity);
+        }
+        const kept = new Map(
+          entities.map((entity) => [
+            entity.entityId,
+            keepNewer(entityType, entity),
+          ]),
+        );
 
-      monoriseStore.setState(
-        produce((state) => {
-          for (const entity of entities) {
-            state.entity[entityType].dataMap.set(entity.entityId, entity);
-          }
-        }),
-      );
+        monoriseStore.setState(
+          produce((state: ReturnType<MonoriseStore['getState']>) => {
+            const entityMap = state.entity[entityType].dataMap;
+            const dataMap = cursor
+              ? new Map(state.tag[tagKey]?.dataMap)
+              : new Map<string, CreatedEntity<Entity>>();
+            for (const entity of entities) {
+              const cached = entityMap.get(entity.entityId);
+              // The index might still have a row for a local deletion.
+              if (
+                !cached &&
+                (pending?.has(entity.entityId) ||
+                  entitiesBeforeRequest?.has(entity.entityId))
+              ) {
+                continue;
+              }
+              const newest = kept.get(entity.entityId) ?? entity;
+              if (!cached || !isNewerEntity(cached, newest)) {
+                entityMap.set(entity.entityId, newest);
+              }
+              dataMap.set(entity.entityId, newest);
+            }
+            if (!cursor && processor) {
+              for (const [id, entry] of pending ?? []) {
+                if (entry.indexedLists.has(tagKey) || dataMap.has(id)) continue;
 
-      monoriseStore.setState(
-        produce((state) => {
-          // Initialize tag state if it doesn't exist
-          if (!state.tag[tagKey]) {
-            state.tag[tagKey] = {
-              dataMap: new Map(),
-              isFirstFetched: false,
-            };
-          }
+                const created = entityMap.get(id);
+                if (
+                  created &&
+                  processor(created).some((tag) =>
+                    matchesTagQuery(created, tag, opts.params),
+                  )
+                ) {
+                  dataMap.set(id, created);
+                }
+              }
+            }
+            state.tag[tagKey] = { dataMap, isFirstFetched: true, lastKey };
+          }),
+        );
+        for (const entity of entities) {
+          pending?.get(entity.entityId)?.indexedLists.add(tagKey);
+        }
 
-          // Merge new entities into existing dataMap instead of replacing
-          for (const entity of entities) {
-            state.tag[tagKey].dataMap.set(entity.entityId, entity);
-          }
+        return {
+          data: {
+            ...data,
+            entities: entities.map(
+              (entity) => kept.get(entity.entityId) ?? entity,
+            ),
+          },
+        };
+      } catch (err) {
+        return { error: toRequestError(err) };
+      }
+    };
 
-          state.tag[tagKey].isFirstFetched = true;
-          state.tag[tagKey].lastKey = lastKey;
-        }),
-      );
-
-      return { data };
-    } catch (err) {
-      const error = toRequestError(err);
-
-      return { error };
-    }
+    const promise = fetchPage().finally(() => tagListRequests.delete(tagKey));
+    tagListRequests.set(tagKey, { cursor, promise });
+    return promise;
   };
 
   const getEntity = async <T extends Entity>(
     entityType: T,
     id: string,
-    opts: CommonOptions = {},
+    opts: GetEntityOptions = {},
   ): Promise<{
     data?: CreatedEntity<T>;
     error?: ApplicationRequestError | RequestError;
@@ -361,7 +544,9 @@ const initCoreActions = (
     const requestKey = getEntityRequestKey('get', entityType, id);
     const isLoading = checkIsLoading(requestKey);
     const error = getError(requestKey);
-    const { forceFetch } = opts;
+    // `latest` asks for the latest write, so it reads from the server rather
+    // than return the cache, unless `forceFetch: false` is passed explicitly.
+    const forceFetch = opts.forceFetch ?? opts.latest;
     const onError = opts.onError ?? defaultOnError;
 
     if (!forceFetch) {
@@ -383,17 +568,36 @@ const initCoreActions = (
     }
 
     try {
-      ({ data: entity } = await entityService.getEntity(id, opts));
+      const { data: fetched } = await entityService.getEntity(id, opts);
+      // A custom endpoint may return any shape, and a fetch older than a
+      // copy this client already got from the server is stale: neither
+      // updates lists.
+      const fromEntityApi = !opts.customUrl && !!fetched;
+      const updatesLists =
+        fromEntityApi &&
+        !isOlderThanServerCopy(entityType, fetched.entityId, fetched.updatedAt);
+      if (fromEntityApi) noteServerCopy(entityType, fetched);
+      // A stale fetch, a forced one straight after a save included, doesn't
+      // replace a newer copy from the server.
+      const kept = fetched ? keepNewer(entityType, fetched) : fetched;
 
       monoriseStore.setState(
         produce((state) => {
-          state.entity[entityType].dataMap.set(entity?.entityId, entity);
+          state.entity[entityType].dataMap.set(fetched?.entityId, kept);
+          if (updatesLists) {
+            propagateEntityDataToMutuals(
+              state,
+              entityType,
+              fetched.entityId,
+              fetched.data,
+            );
+          }
         }),
         undefined,
         `mr/entity/get/${entityType}/${id}`,
       );
 
-      return { data: entity };
+      return { data: kept };
     } catch (err) {
       const error = toRequestError(err);
 
@@ -435,22 +639,36 @@ const initCoreActions = (
     }
 
     try {
-      ({ data: entity } = await entityService.getEntityByUniqueField(
+      const { data: fetched } = await entityService.getEntityByUniqueField(
         fieldName,
         value,
         opts,
-      ));
+      );
+      if (!opts.customUrl) noteServerCopy(entityType, fetched);
+      // A unique row is a replica, so it can lag a copy this client already
+      // has. Through a custom URL too.
+      const newest = keepNewer(entityType, fetched);
+      const cached = monoriseStore
+        .getState()
+        .entity[entityType].dataMap.get(fetched.entityId);
+      entity = cached && isNewerEntity(cached, newest) ? cached : newest;
+      const matchedValue = (entity.data as Record<string, unknown>)[fieldName];
+      // A stale unique row may still point to an entity that changed the
+      // unique value. Don't cache that entity under its old value.
+      const matches = typeof matchedValue !== 'string' || matchedValue === value;
 
       monoriseStore.setState(
         produce((state) => {
-          state.entity[entityType].dataMap.set(entity?.entityId, entity);
-          state.entity[entityType].dataMap.set(`${stateKey}`, entity);
+          const entities = state.entity[entityType].dataMap;
+          entities.set(fetched.entityId, entity);
+          if (matches) entities.set(stateKey, entity);
+          else entities.delete(stateKey);
         }),
         undefined,
         `mr/entity/unique/${entityType}/${stateKey}`,
       );
 
-      return { data: entity };
+      return { data: matches ? entity : undefined };
     } catch (err) {
       const error = toRequestError(err);
 
@@ -483,6 +701,8 @@ const initCoreActions = (
       for (const byEntityId of ids) {
         const mutualKey = getMutualStateKey(byEntityType, byEntityId, entityType);
         if (state.mutual[mutualKey] && state.mutual[mutualKey].isFirstFetched) {
+          // The mutual processor links it a moment after the create.
+          rememberListChange(mutualKey, data.entityId, true);
           state.mutual[mutualKey].dataMap.set(data.entityId, {
             entityId: data.entityId,
             entityType,
@@ -515,73 +735,7 @@ const initCoreActions = (
         produce((state) => {
           state.entity[entityType].dataMap.set(data.entityId, data);
 
-          // auto-populate tag store based on entity config
-          const tagConfigs = state.config[entityType]?.tags;
-          if (tagConfigs) {
-            for (const tagConfig of tagConfigs) {
-              const { name, processor } = tagConfig;
-              const processorResults = processor(
-                data as CreatedEntity<Entity>,
-              );
-
-              for (const tagKey of Object.keys(state.tag)) {
-                const [tagEntityType, tagName, ...paramParts] =
-                  tagKey.split('/');
-
-                if (
-                  (tagEntityType as unknown as Entity) !== entityType ||
-                  tagName !== name
-                ) {
-                  continue;
-                }
-
-                if (!state.tag[tagKey]?.isFirstFetched) {
-                  continue;
-                }
-
-                // parse params from key
-                const keyParams: Record<string, string> = {};
-                for (const part of paramParts) {
-                  const colonIdx = part.indexOf(':');
-                  if (colonIdx > 0) {
-                    keyParams[part.substring(0, colonIdx)] =
-                      part.substring(colonIdx + 1);
-                  }
-                }
-
-                // skip query-filtered stores (can't match client-side)
-                if (keyParams.query) {
-                  continue;
-                }
-
-                // check if any processor result matches this tag store's params
-                const matches = processorResults.some(
-                  (result: { group?: string; sortValue?: string }) => {
-                    if (keyParams.group && result.group !== keyParams.group) {
-                      return false;
-                    }
-                    if (
-                      keyParams.start &&
-                      (!result.sortValue || result.sortValue < keyParams.start)
-                    ) {
-                      return false;
-                    }
-                    if (
-                      keyParams.end &&
-                      (!result.sortValue || result.sortValue > keyParams.end)
-                    ) {
-                      return false;
-                    }
-                    return true;
-                  },
-                );
-
-                if (matches) {
-                  state.tag[tagKey].dataMap.set(data.entityId, data);
-                }
-              }
-            }
-          }
+          reconcileTaggedEntityStore(state, entityType, data.entityId, data);
 
           // auto-populate mutual store based on entity config
           populateMutualsForCreatedEntity(
@@ -595,6 +749,7 @@ const initCoreActions = (
         `mr/entity/create/${entityType}`,
       );
 
+      rememberTagCreate(entityType, data.entityId);
       return { data };
     } catch (err) {
       const error = toRequestError(err);
@@ -616,10 +771,15 @@ const initCoreActions = (
 
     try {
       const { data } = await entityService.upsertEntity(id, entity, opts);
+      // A custom endpoint's response may have any shape, as for getEntity.
+      if (!opts.customUrl) noteServerCopy(entityType, data);
 
       monoriseStore.setState(
         produce((state) => {
           state.entity[entityType].dataMap.set(data.entityId, data);
+          if (!opts.customUrl) {
+            propagateEntityDataToMutuals(state, entityType, id, data.data);
+          }
           updateSearchResult(
             state,
             entityType,
@@ -637,16 +797,10 @@ const initCoreActions = (
     }
   };
 
-  // Reconcile an entity's membership across already-loaded tag slices after a
-  // data change (edit/adjust). Runs each tag's processor against the new data
-  // and, per slice, keeps/adds the entity where it now matches and removes it
-  // where it no longer does — so the UI re-buckets optimistically instead of
-  // leaving stale members (e.g. a resolved item still sitting in the "open"
-  // list) until the backend tag processor catches up. Mirrors the add-only
-  // matcher in createEntity, extended with delete-on-mismatch.
+  // Reconcile membership in loaded tag lists after a local write, while the
+  // backend tag processor catches up.
   const reconcileTaggedEntityStore = (
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    state: any,
+    state: ReturnType<MonoriseStore['getState']>,
     entityType: Entity,
     id: string,
     data: CreatedEntity<Entity>,
@@ -677,40 +831,14 @@ const initCoreActions = (
         for (const part of paramParts) {
           const colonIdx = part.indexOf(':');
           if (colonIdx > 0) {
-            keyParams[part.substring(0, colonIdx)] = part.substring(
-              colonIdx + 1,
+            keyParams[part.substring(0, colonIdx)] = decodeURIComponent(
+              part.substring(colonIdx + 1),
             );
           }
         }
 
-        // query-filtered slices can't be evaluated client-side — only patch an
-        // existing member's data in place; never add or remove.
-        if (keyParams.query) {
-          if (slice.dataMap.has(id)) {
-            slice.dataMap.set(id, data);
-          }
-          continue;
-        }
-
-        const matches = processorResults.some(
-          (result: { group?: string; sortValue?: string }) => {
-            if (keyParams.group && result.group !== keyParams.group) {
-              return false;
-            }
-            if (
-              keyParams.start &&
-              (!result.sortValue || result.sortValue < keyParams.start)
-            ) {
-              return false;
-            }
-            if (
-              keyParams.end &&
-              (!result.sortValue || result.sortValue > keyParams.end)
-            ) {
-              return false;
-            }
-            return true;
-          },
+        const matches = processorResults.some((tag) =>
+          matchesTagQuery(data, tag, keyParams),
         );
 
         if (matches) {
@@ -727,10 +855,82 @@ const initCoreActions = (
     }
   };
 
-  // Patches an already-edited entity's new `.data` into every loaded mutual
-  // list it appears in (the entity's OWN dataMap entry is set by the caller).
-  // Shared by editEntity/adjustEntity/executeTransaction's update/adjust
-  // branch — kept as one place so the three paths can't drift apart.
+  // The newest copy of each entity this client got from the server whose
+  // `updatedAt` is the entity's own version: from getEntity, a write, a tag
+  // listing or a unique lookup, none through a custom URL. A copy older than
+  // that read a lagging replica or raced a write, so the newer one is kept.
+  // Kept apart from the entity map, whose entries can be local copies or
+  // mutual records. A mutual record isn't recorded: its `updatedAt` is the
+  // time the link was made when that's later than the entity's last change,
+  // so it isn't always its data's version.
+  const serverCopies = new Map<Entity, Map<string, CreatedEntity<Entity>>>();
+  // Whether a copy was noted since the store last changed.
+  let copiesNoted = false;
+  const versionOf = (copy?: { updatedAt?: string }) =>
+    copy?.updatedAt ? new Date(copy.updatedAt).getTime() : Number.NaN;
+  // A remembered copy counts only while the store holds its entity. Once an
+  // app resets the store (on sign-out, say) or the entity leaves it, the copy
+  // is forgotten. That happens at once, so a later read that stores the entity
+  // again doesn't bring the copy back, even one that doesn't look at copies
+  // (an entity list, a local change). A read notes its copy just before it
+  // stores it, so copies are checked when the store next changes.
+  monoriseStore.subscribe((state, previous) => {
+    if (!copiesNoted && state.entity === previous.entity) return;
+    for (const [entityType, copies] of serverCopies) {
+      const held = state.entity?.[entityType]?.dataMap;
+      if (!copiesNoted && held === previous.entity?.[entityType]?.dataMap) {
+        continue;
+      }
+      for (const entityId of copies.keys()) {
+        if (!held?.has(entityId)) copies.delete(entityId);
+      }
+    }
+    copiesNoted = false;
+  });
+  const rememberedCopy = (entityType: Entity, entityId: string) =>
+    serverCopies.get(entityType)?.get(entityId);
+  const noteServerCopy = (entityType: Entity, copy?: CreatedEntity<Entity>) => {
+    if (!copy?.entityId || !copy.data || typeof copy.data !== 'object') return;
+    // Without a version it can't be compared, and would stop a later copy
+    // from being recorded.
+    const version = versionOf(copy);
+    if (Number.isNaN(version)) return;
+    const known = rememberedCopy(entityType, copy.entityId);
+    if (!known || version > versionOf(known)) {
+      const copies = serverCopies.get(entityType) ?? new Map();
+      serverCopies.set(entityType, copies.set(copy.entityId, copy));
+      copiesNoted = true;
+    }
+  };
+  // A deleted entity's copy is no longer needed.
+  const forgetServerCopy = (entityType: Entity, entityId: string) =>
+    serverCopies.get(entityType)?.delete(entityId);
+  const isOlderThanServerCopy = (
+    entityType: Entity,
+    entityId: string,
+    updatedAt?: string,
+  ) =>
+    versionOf({ updatedAt }) < versionOf(rememberedCopy(entityType, entityId));
+  // The copy to keep: `copy`, or the newest server copy when that is newer.
+  // A copy without an `updatedAt` is kept as it is.
+  const keepNewer = <C extends { entityId?: string; updatedAt?: string }>(
+    entityType: Entity,
+    copy: C,
+  ): C => {
+    if (!copy?.entityId) return copy;
+    const known = rememberedCopy(entityType, copy.entityId);
+    return known && versionOf(known) > versionOf(copy)
+      ? (known as unknown as C)
+      : copy;
+  };
+
+  // Copies an entity's `.data` into every loaded mutual list it appears in
+  // (the entity's OWN dataMap entry is set by the caller). Shared by getEntity
+  // and the writes (editEntity/adjustEntity/upsertEntity/executeTransaction's
+  // update/adjust branch), kept as one place so these paths can't drift
+  // apart. A list whose copy already holds that data is left as it is, so a
+  // repeat fetch doesn't re-render its consumers. A response without a data
+  // object, e.g. from a custom endpoint, changes nothing.
   const propagateEntityDataToMutuals = (
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     state: any,
@@ -738,11 +938,12 @@ const initCoreActions = (
     entityId: string,
     data: Record<string, any>,
   ) => {
+    if (!data || typeof data !== 'object') return;
     for (const key of Object.keys(state.mutual)) {
       const { entity: mutualEntityType } = parseMutualStateKey(key);
       if (mutualEntityType === entityType) {
         const mutual = state.mutual[key].dataMap.get(entityId);
-        if (mutual) {
+        if (mutual && !isSameJson(mutual.data, data)) {
           state.mutual[key].dataMap = new Map(state.mutual[key].dataMap).set(
             entityId,
             { ...mutual, data },
@@ -769,6 +970,9 @@ const initCoreActions = (
     for (const key of Object.keys(state.mutual)) {
       const { entity: mutualEntityType } = parseMutualStateKey(key);
       if (mutualEntityType === entityType) {
+        if (state.mutual[key].dataMap.has(entityId)) {
+          rememberListChange(key, entityId, false);
+        }
         state.mutual[key].dataMap.delete(entityId);
       }
     }
@@ -784,7 +988,7 @@ const initCoreActions = (
   const editEntity = async <T extends Entity>(
     entityType: T,
     id: string,
-    entity: Partial<DraftEntity<T>>,
+    entity: Partial<DraftEntity<T>> & { $condition?: NamedCondition },
     opts: CommonOptions = {},
   ) => {
     const entityService = makeEntityService(entityType);
@@ -792,6 +996,7 @@ const initCoreActions = (
 
     try {
       const { data } = await entityService.editEntity(id, entity, opts);
+      if (!opts.customUrl) noteServerCopy(entityType, data);
 
       monoriseStore.setState(
         produce((state) => {
@@ -828,13 +1033,14 @@ const initCoreActions = (
     entityType: T,
     id: string,
     adjustments: Record<string, number>,
-    opts: CommonOptions = {},
+    opts: CommonOptions & { condition?: NamedCondition } = {},
   ) => {
     const entityService = makeEntityService(entityType);
     const onError = opts.onError ?? defaultOnError;
 
     try {
       const { data } = await entityService.adjustEntity(id, adjustments, opts);
+      if (!opts.customUrl) noteServerCopy(entityType, data);
 
       // Update local store with server response
       monoriseStore.setState(
@@ -885,6 +1091,7 @@ const initCoreActions = (
 
     try {
       await entityService.deleteEntity(id, opts);
+      forgetServerCopy(entityType, id);
       deleteLocalMutualsByEntity(entityType, id);
 
       monoriseStore.setState(
@@ -908,14 +1115,23 @@ const initCoreActions = (
   // editEntity/adjustEntity/deleteEntity already give a single-entity call,
   // so a caller doesn't have to hand-roll cache patching (or force a
   // refetch) just because their write happened to span more than one entity.
-  const executeTransaction = async (
+  const executeTransaction = (
     operations: TransactionOperation[],
     opts: CommonOptions = {},
+  ) => runTransaction(operations, opts);
+
+  // `hookKey`: the key of the useExecuteTransaction that made the call, which
+  // reports its loading and errors whatever operations it sent.
+  const runTransaction = async (
+    operations: TransactionOperation[],
+    opts: CommonOptions = {},
+    hookKey?: string,
   ) => {
     const onError = opts.onError ?? defaultOnError;
     const isInterruptive = opts.isInterruptive ?? true;
     const stateRequestKeys = Array.from(
       new Set([
+        ...(hookKey ? [hookKey] : []),
         getTransactionRequestKey(operations),
         ...operations.flatMap(getTransactionOperationRequestKeys),
       ]),
@@ -1003,6 +1219,13 @@ const initCoreActions = (
                 byEntityType,
               );
 
+              rememberLinkChange(
+                byEntityType,
+                byEntityId,
+                entityType,
+                entityId,
+                entry.operation !== 'deleteMutual',
+              );
               if (entry.operation === 'deleteMutual') {
                 state.mutual[bySide]?.dataMap.delete(entityId);
                 state.mutual[side]?.dataMap.delete(byEntityId);
@@ -1101,6 +1324,14 @@ const initCoreActions = (
             } as unknown as CreatedEntity<Entity>;
 
             state.entity[entityType].dataMap.set(entityId, updated);
+            // From the response, not the draft, which is revoked after this.
+            noteServerCopy(entityType, {
+              entityType,
+              entityId,
+              data: entry.data,
+              createdAt: entry.createdAt,
+              updatedAt: entry.updatedAt,
+            } as unknown as CreatedEntity<Entity>);
             propagateEntityDataToMutuals(state, entityType, entityId, updated.data);
             reconcileTaggedEntityStore(state, entityType, entityId, updated);
             updateSearchResult(state, entityType, updated);
@@ -1110,10 +1341,17 @@ const initCoreActions = (
         'mr/entity/execute-transaction',
       );
 
+      for (const entry of data.results) {
+        if (entry.operation === 'createEntity') {
+          rememberTagCreate(entry.entityType, entry.entityId);
+        }
+      }
+
       // Reverse-side mutual cleanup for deletes (lists keyed BY the deleted
       // entity itself) — mirrors deleteEntity's own use of this helper, which
       // needs full entity config and does its own separate setState.
       for (const { entityType, entityId } of deletedEntities) {
+        forgetServerCopy(entityType, entityId);
         deleteLocalMutualsByEntity(entityType, entityId);
       }
 
@@ -1147,7 +1385,7 @@ const initCoreActions = (
     }
   };
 
-  const listEntitiesByEntity = async <B extends Entity, T extends Entity>(
+  const readEntitiesByEntity = async <B extends Entity, T extends Entity>(
     byEntityType: B,
     entityType: T,
     id: string,
@@ -1202,12 +1440,30 @@ const initCoreActions = (
         opts,
         chainEntityQuery,
       );
-      const { entities, lastKey } = data;
+      const { entities: fetched, lastKey } = data;
+      // A record's `updatedAt` is its data's version, or the time the link
+      // was made when that's later, so a server copy newer than it holds
+      // newer data: the record takes it. Older than it, the record's data may
+      // be the newer, and is kept.
+      const entities = fetched.map((record) => {
+        const newest = keepNewer(entityType, record);
+        return newest === record
+          ? record
+          : { ...record, data: newest.data, updatedAt: newest.updatedAt };
+      });
       const newEntityDataMap = new Map();
 
       for (const i in entities) {
         newEntityDataMap.set(entities[i].entityId, entities[i]);
       }
+
+      // A read from page one replaces the list, so a link that has gone
+      // drops out. A later page (`lastKey`) extends it.
+      const cursor = opts.params?.lastKey;
+      const changes = getLinkChanges(selfKey);
+      const listed = new Set<string>(
+        entities.map((entity: { entityId: string }) => entity.entityId),
+      );
 
       monoriseStore.setState(
         produce((state) => {
@@ -1215,35 +1471,113 @@ const initCoreActions = (
             state.entity[entityType]?.dataMap.set(key, value);
           }
 
-          // prepare or extend the mutual entry
           const existing = state.mutual[selfKey];
-          if (existing) {
-            // extend the existing map
-            const incoming = convertToMap(entities, 'entityId');
-            for (const [k, v] of incoming) {
-              existing.dataMap.set(k, v);
-            }
-            existing.isFirstFetched = true;
-            existing.lastKey = lastKey;
-          } else {
-            // first time: create it
-            state.mutual[selfKey] = {
-              dataMap: convertToMap(entities, 'entityId'),
-              isFirstFetched: true,
-              lastKey,
-            };
+          const dataMap =
+            cursor && existing ? new Map(existing.dataMap) : new Map();
+          for (const [id, record] of newEntityDataMap) {
+            // Removed here a moment ago: the read lags the removal.
+            if (changes?.get(id)?.linked === false) continue;
+            dataMap.set(id, record);
           }
+          if (!cursor && existing) {
+            // Added here a moment ago: the read lags the link.
+            for (const [id, change] of changes ?? []) {
+              const kept = existing.dataMap.get(id);
+              if (change.linked && kept && !dataMap.has(id)) {
+                dataMap.set(id, kept);
+              }
+            }
+          }
+          state.mutual[selfKey] = {
+            ...existing,
+            dataMap,
+            isFirstFetched: true,
+            lastKey,
+          };
         }),
         undefined,
         `mr/mutual/list/${selfKey}`,
       );
 
-      return { data };
+      // Once the server's list shows a change, it needn't be kept. A removal
+      // shows only in a whole list: page one with no page after it.
+      for (const [id, change] of changes ?? []) {
+        if (
+          change.linked
+            ? listed.has(id)
+            : !cursor && !lastKey && !listed.has(id)
+        ) {
+          changes?.delete(id);
+        }
+      }
+
+      return { data: { ...data, entities } };
     } catch (err) {
       const error = toRequestError(err);
 
       return { error };
     }
+  };
+
+  // The forced read of each mutual list in flight, by request key, and the
+  // page it asked for.
+  const mutualListRequests = new Map<
+    string,
+    { cursor?: string; promise: ReturnType<typeof readEntitiesByEntity> }
+  >();
+
+  const listEntitiesByEntity = async <B extends Entity, T extends Entity>(
+    byEntityType: B,
+    entityType: T,
+    id: string,
+    opts: CommonOptions = {},
+    chainEntityQuery?: string,
+  ) => {
+    if (!opts.forceFetch) {
+      return readEntitiesByEntity(
+        byEntityType,
+        entityType,
+        id,
+        opts,
+        chainEntityQuery,
+      );
+    }
+
+    // Every page of a list shares one request key, so the HTTP layer hands a
+    // read made while another is in flight that read's response. A refresh
+    // needs its own first page: it waits for a later page to land, and for a
+    // read this module didn't send (useMutualSocket's), whose page it can't
+    // tell.
+    const requestKey = getMutualRequestKey(
+      'list',
+      byEntityType,
+      entityType,
+      id,
+      undefined,
+      chainEntityQuery,
+    );
+    const cursor = opts.params?.lastKey;
+    let active = mutualListRequests.get(requestKey);
+    while (!cursor && !(active && !active.cursor)) {
+      const pending =
+        active?.promise ??
+        monoriseStore.getState().app.ongoingRequests.get(requestKey);
+      if (!pending) break;
+      // Only another reader's request can reject.
+      await pending.catch(() => undefined);
+      active = mutualListRequests.get(requestKey);
+    }
+    if (active) return active.promise;
+
+    const promise = readEntitiesByEntity(
+      byEntityType,
+      entityType,
+      id,
+      opts,
+      chainEntityQuery,
+    ).finally(() => mutualListRequests.delete(requestKey));
+    mutualListRequests.set(requestKey, { cursor, promise });
+    return promise;
   };
 
   // todo: list more mutuals by entity
@@ -1409,6 +1743,7 @@ const initCoreActions = (
         undefined,
         `mr/mutual/create/${getMutualStateKey(byEntityType, byEntityId, entityType, entityId)}`,
       );
+      rememberLinkChange(byEntityType, byEntityId, entityType, entityId, true);
       return { data: mutual };
     } catch (err) {
       const error = toRequestError(err);
@@ -1466,6 +1801,7 @@ const initCoreActions = (
       undefined,
       `mr/mutual/create/${getMutualStateKey(byEntityType, byEntityId, entityType, entityId)}`,
     );
+    rememberLinkChange(byEntityType, byEntityId, entityType, entityId, true);
   };
 
   const updateLocalEntity = async <T extends Entity>(
@@ -1538,6 +1874,7 @@ const initCoreActions = (
       undefined,
       `mr/mutual/local-update/${getMutualStateKey(byEntityType, byEntityId, entityType, entityId)}`,
     );
+    rememberLinkChange(byEntityType, byEntityId, entityType, entityId, true);
   };
 
   const editMutual = async <B extends Entity, T extends Entity>(
@@ -1637,6 +1974,7 @@ const initCoreActions = (
         undefined,
         `mr/mutual/delete/${getMutualStateKey(byEntityType, byEntityId, entityType, entityId)}`,
       );
+      rememberLinkChange(byEntityType, byEntityId, entityType, entityId, false);
       return { data };
     } catch (err) {
       const error = toRequestError(err);
@@ -1670,6 +2008,7 @@ const initCoreActions = (
       undefined,
       `mr/mutual/local-delete/${getMutualStateKey(byEntityType, byEntityId, entityType, entityId)}`,
     );
+    rememberLinkChange(byEntityType, byEntityId, entityType, entityId, false);
   };
 
   const deleteLocalMutualsByEntity = <T extends Entity>(
@@ -1695,7 +2034,8 @@ const initCoreActions = (
           mutual.byEntityType,
         );
         const dataMap = new Map(store.mutual[side]?.dataMap); // Use optional chaining
-        dataMap.delete(id);
+        // A read straight after can lag the delete.
+        if (dataMap.delete(id)) rememberListChange(side, id, false);
         acc[side] = {
           ...store.mutual[side],
           dataMap,
@@ -1719,10 +2059,10 @@ const initCoreActions = (
     );
   };
 
-  const mergeMutationOptions = (
-    hookOptions: CommonOptions,
-    mutateOptions: CommonOptions,
-  ): CommonOptions => ({
+  const mergeMutationOptions = <O extends CommonOptions>(
+    hookOptions: O,
+    mutateOptions: O,
+  ): O => ({
     ...hookOptions,
     ...mutateOptions,
     ...((hookOptions.feedback || mutateOptions.feedback) && {
@@ -1737,6 +2077,29 @@ const initCoreActions = (
     const ref = useRef(value);
     ref.current = value;
     return ref;
+  };
+
+  // `forceFetch` on a data hook reads again once each time the component
+  // mounts, and again when what it reads changes, showing what was read
+  // before until the answer comes. `reads` holds everything that decides the
+  // request, such as its key, `customUrl` and query params; it's compared by
+  // value. Options are often written inline, a new object each render, so
+  // without this a forced read would repeat on every render, each answer
+  // causing the next. Returns, for an effect run, whether this run should
+  // force the read. Call it on every run, also one that reads nothing yet, so
+  // an ID that goes away and comes back reads again.
+  const useForceOnce = (reads: unknown[], forceFetch?: boolean) => {
+    const forcedFor = useRef<string | undefined>(undefined);
+    // Without `forceFetch` the key is never read, so it isn't built.
+    const key = forceFetch ? stableKey(reads) : '';
+    const latest = useLatestRef({ key, forceFetch });
+    // Stable, so effects can list it without running on every render.
+    return useCallback(() => {
+      const { key, forceFetch } = latest.current;
+      const force = !!forceFetch && forcedFor.current !== key;
+      if (force) forcedFor.current = key;
+      return force;
+    }, [latest]);
   };
 
   const useMutationState = (requestKey: string) => {
@@ -1814,7 +2177,10 @@ const initCoreActions = (
       getEntityRequestKey('edit', entityType, id),
     );
     const mutate = useCallback(
-      (entity: Partial<DraftEntity<T>>, mutateOpts: CommonOptions = {}) =>
+      (
+        entity: Partial<DraftEntity<T>> & { $condition?: NamedCondition },
+        mutateOpts: CommonOptions = {},
+      ) =>
         editEntity(
           entityType,
           id,
@@ -1830,14 +2196,17 @@ const initCoreActions = (
   const useAdjustEntity = <T extends Entity>(
     entityType: T,
     id: string,
-    opts: CommonOptions = {},
+    opts: CommonOptions & { condition?: NamedCondition } = {},
   ) => {
     const optsRef = useLatestRef(opts);
     const mutation = useMutationState(
       getEntityRequestKey('adjust', entityType, id),
     );
     const mutate = useCallback(
-      (adjustments: Record<string, number>, mutateOpts: CommonOptions = {}) =>
+      (
+        adjustments: Record<string, number>,
+        mutateOpts: CommonOptions & { condition?: NamedCondition } = {},
+      ) =>
         adjustEntity(
           entityType,
           id,
@@ -1976,21 +2345,67 @@ const initCoreActions = (
     return { mutate, ...mutation };
   };
 
+  // `mutate()` sends the operations given here at render; `mutate(operations)`
+  // sends the ones it's given, so a handler can build them when it runs. The
+  // hook's loading and errors follow every call made through it: they're
+  // keyed by the render-time operations, as before, or, without any, by a
+  // key of this hook's own.
   const useExecuteTransaction = (
-    operations: TransactionOperation[],
+    operations: TransactionOperation[] = [],
     opts: CommonOptions = {},
   ) => {
     const operationsRef = useLatestRef(operations);
     const optsRef = useLatestRef(opts);
-    const mutation = useMutationState(getTransactionRequestKey(operations));
+    const ownKey = useRef<string | undefined>(undefined);
+    if (!operations.length && !ownKey.current) {
+      ownKey.current = createMutationCallRequestKey('transaction/hook');
+    }
+    const hookKey = operations.length
+      ? getTransactionRequestKey(operations)
+      : (ownKey.current as string);
+    const hookKeyRef = useLatestRef(hookKey);
+    const mutation = useMutationState(hookKey);
+    // Nothing can reach this hook's own key once the hook is gone, so an
+    // error stored under it would never be cleared: drop it on unmount, and
+    // drop one from a call still running then, once it fails. Keys made from
+    // operations are shared with other observers and stay.
+    const isMounted = useRef(false);
+    useEffect(() => {
+      isMounted.current = true;
+      return () => {
+        isMounted.current = false;
+        if (ownKey.current) clearError(ownKey.current);
+      };
+    }, []);
     const mutate = useCallback(
-      (mutateOpts: CommonOptions = {}) =>
-        executeTransaction(
-          operationsRef.current,
-          mergeMutationOptions(optsRef.current, mutateOpts),
-        ),
-      [operationsRef, optsRef],
-    );
+      (
+        operationsOrOpts?: TransactionOperation[] | CommonOptions,
+        mutateOpts: CommonOptions = {},
+      ) => {
+        const sent = Array.isArray(operationsOrOpts)
+          ? operationsOrOpts
+          : operationsRef.current;
+        const callOpts = Array.isArray(operationsOrOpts)
+          ? mutateOpts
+          : (operationsOrOpts ?? {});
+        return runTransaction(
+          sent,
+          mergeMutationOptions(optsRef.current, callOpts),
+          hookKeyRef.current,
+        ).finally(() => {
+          if (!isMounted.current && ownKey.current) {
+            clearError(ownKey.current);
+          }
+        });
+      },
+      [operationsRef, optsRef, hookKeyRef],
+    ) as {
+      (opts?: CommonOptions): ReturnType<typeof runTransaction>;
+      (
+        operations: TransactionOperation[],
+        opts?: CommonOptions,
+      ): ReturnType<typeof runTransaction>;
+    };
 
     return { mutate, ...mutation };
   };
@@ -1998,7 +2413,7 @@ const initCoreActions = (
   const useEntity = <T extends Entity>(
     entityType: T,
     id?: string,
-    opts: CommonOptions = {},
+    opts: GetEntityOptions = {},
   ): {
     entity: CreatedEntity<T> | undefined;
     isLoading: boolean;
@@ -2016,12 +2431,19 @@ const initCoreActions = (
     const requestKey = getEntityRequestKey('get', entityType, id);
     const isLoading = useLoadStore(requestKey);
     const error = useErrorStore(requestKey);
+    const takeForce = useForceOnce(
+      [requestKey, opts?.customUrl],
+      opts?.forceFetch,
+    );
 
     useEffect(() => {
+      const forceFetch = takeForce();
       if (id) {
-        getEntity(entityType, id, opts);
+        // `forceFetch` is always a boolean here, so `latest` alone sets how
+        // the read is made and doesn't force one on every render.
+        getEntity(entityType, id, { ...opts, forceFetch });
       }
-    }, [id, entityType, opts]);
+    }, [id, entityType, opts, takeForce]);
 
     return {
       entity: id ? dataMap.get(id) : undefined,
@@ -2072,11 +2494,20 @@ const initCoreActions = (
     const isLoading = useLoadStore(requestKey);
     const error = useErrorStore(requestKey);
 
+    const takeForce = useForceOnce(
+      [requestKey, opts?.customUrl],
+      opts?.forceFetch,
+    );
+
     useEffect(() => {
+      const forceFetch = takeForce();
       if (value) {
-        getEntityByUniqueField(entityType, fieldName, value, opts);
+        getEntityByUniqueField(entityType, fieldName, value, {
+          ...opts,
+          forceFetch,
+        });
       }
-    }, [fieldName, value, entityType, opts]);
+    }, [fieldName, value, entityType, opts, takeForce]);
 
     return {
       entity: value ? dataMap.get(`${stateKey}`) : undefined,
@@ -2166,11 +2597,30 @@ const initCoreActions = (
       }
     }, [limit, params.limit]);
 
+    const takeForce = useForceOnce(
+      [entityType, skRange, all, limit, opts?.customUrl],
+      opts?.forceFetch,
+    );
+
     useEffect(() => {
-      if (!isFirstFetched || opts?.forceFetch) {
-        listEntities(entityType, { skRange, all, limit }, opts);
+      const force = takeForce();
+      if (!isFirstFetched || force) {
+        listEntities(
+          entityType,
+          { skRange, all, limit },
+          { ...opts, forceFetch: force },
+        );
       }
-    }, [all, entityType, skRange, opts, isFirstFetched, opts?.forceFetch, limit]);
+    }, [
+      all,
+      entityType,
+      skRange,
+      opts,
+      isFirstFetched,
+      opts?.forceFetch,
+      limit,
+      takeForce,
+    ]);
 
     // Whether the query can find anything: a type that uses `search` needs a
     // word of two or more letters. Until then the list is shown, unsearched.
@@ -2346,13 +2796,19 @@ const initCoreActions = (
     const isLoading = useLoadStore(requestKey);
     const error = useErrorStore(requestKey);
 
+    const takeForce = useForceOnce(
+      [stateKey, opts?.customUrl, opts?.limit, opts?.params, opts?.noData],
+      opts?.forceFetch,
+    );
+
     useEffect(() => {
-      if (byEntityType && entityType && byId && (!isFirstFetched || opts?.forceFetch)) {
+      const force = takeForce();
+      if (byEntityType && entityType && byId && (!isFirstFetched || force)) {
         listEntitiesByEntity(
           byEntityType,
           entityType,
           byId,
-          { ...opts, stateKey },
+          { ...opts, forceFetch: force, stateKey },
           chainEntityQuery,
         );
       }
@@ -2366,6 +2822,7 @@ const initCoreActions = (
       stateKey,
       opts?.forceFetch,
       opts?.noData,
+      takeForce,
     ]);
 
     return {
@@ -2433,18 +2890,18 @@ const initCoreActions = (
       ?.tags?.find((t: { name: string }) => t.name === tagName);
 
     const keyOf = (entity: CreatedEntity<T>): string => {
-      let sortValue: unknown;
+      let sortValue: string | undefined;
       if (tagConfig?.processor) {
         const results = tagConfig.processor(entity) as {
           group?: string;
-          sortValue?: unknown;
+          sortValue?: string;
         }[];
         const match = group
           ? results.find((r) => r.group === group)
           : results[0];
         sortValue = match?.sortValue;
       }
-      return `${sortValue ? `${sortValue}#` : ''}${entityType}#${entity.entityId}`;
+      return tagSortKey(entityType, entity.entityId, sortValue);
     };
 
     return arr
@@ -2456,7 +2913,7 @@ const initCoreActions = (
   const useTaggedEntities = <T extends Entity>(
     entityType: T,
     tagName: string,
-    opts: CommonOptions & { params?: ListEntitiesByTagParams } = {},
+    opts: TagListOptions = {},
   ) => {
     const { params } = opts || {};
     const stateKey = getTagStateKey(entityType, tagName, params);
@@ -2480,6 +2937,7 @@ const initCoreActions = (
     const requestKey = getTagRequestKey('list', entityType, tagName, params);
     const isLoading = useLoadStore(requestKey);
     const error = useErrorStore(requestKey);
+    const latestOptions = useLatestRef(opts);
 
     // Wait while a param is still undefined, such as a group that comes from
     // data not loaded yet, as useEntity waits for its ID.
@@ -2490,9 +2948,18 @@ const initCoreActions = (
 
     useEffect(() => {
       if (entityType && tagName && paramsReady) {
-        listEntitiesByTag(entityType, tagName, opts);
+        void listEntitiesByTag(entityType, tagName, latestOptions.current);
       }
-    }, [entityType, opts, tagName, paramsReady, opts?.forceFetch]);
+    }, [
+      entityType,
+      tagName,
+      stateKey,
+      paramsReady,
+      latestOptions,
+      opts?.customUrl,
+      opts?.forceFetch,
+      params?.lastKey,
+    ]);
 
     return {
       entities,
@@ -2503,19 +2970,21 @@ const initCoreActions = (
       isFirstFetched,
       lastKey,
       refetch: async () => {
-        if (entityType && tagName && params?.group) {
+        if (entityType && tagName && paramsReady) {
           return await listEntitiesByTag(entityType, tagName, {
             ...opts,
             forceFetch: true,
+            params: { ...params, lastKey: undefined },
           });
         }
       },
       listMore: async () => {
-        if (entityType && tagName && params?.group) {
+        const cursor = monoriseStore.getState().tag[stateKey]?.lastKey;
+        if (entityType && tagName && paramsReady && cursor) {
           return await listEntitiesByTag(entityType, tagName, {
             ...opts,
             forceFetch: true,
-            params: { ...params, lastKey },
+            params: { ...params, lastKey: cursor },
           });
         }
       },

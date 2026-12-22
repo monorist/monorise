@@ -62,6 +62,7 @@ Your app's server route in front of Monorise Core. Provides:
 - **`createProxyHandler()`** — reads the session, picks the caller's API key, checks per-user rules and forwards to Core. Works with Next.js, React Router, Hono and any web-standard `Request`. See [Proxy](/proxy).
 - **`allow`, `deny` and the rule types** — `ProxyRules`, `RouteRules` and `ProxyRule`, typed from your generated config.
 - **`generateWebSocketTicket()`** — issues a WebSocket ticket for entity feed subscriptions. Call this from a ticket route after checking the user. See [WebSocket > Entity Feed](/websocket#entity-feed).
+- **`closeWebSocketConnections()`** — closes every WebSocket connection of a subscriber, such as a deactivated user. See [WebSocket > Closing a subscriber's connections](/websocket#closing-a-subscribers-connections).
 
 ## `monorise/sst`
 

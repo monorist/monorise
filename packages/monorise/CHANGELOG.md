@@ -1,5 +1,41 @@
 # monorise
 
+## 2.0.0-dev.14
+
+### Patch Changes
+
+- 5831d85: `getEntity` and `upsertEntity` now update the entity's copies in loaded mutual lists, as `editEntity` and `adjustEntity` already do.
+
+  - A fetch older than a copy this client's fetches or writes already got from the server, from a lagging replica or a race with a write, leaves the lists alone. So does a fetch or upsert through a `customUrl`, or any response without a data object.
+  - A `getEntity` through a `customUrl` no longer shares its in-flight request with a plain `getEntity` for the same entity.
+  - A list whose copy already holds the same data isn't replaced, so a repeat fetch doesn't re-render it.
+
+- 914baec: The tag worker takes a lock that has expired but that DynamoDB hasn't deleted yet. A lock left behind by a crashed or timed-out worker no longer fails every later event for that entity until TTL removes it.
+
+  - The lock expires 5 seconds after the worker's Lambda deadline, so a timed-out worker's event finds it free on a later retry. Without a Lambda context it lasts 15 minutes, Lambda's longest timeout.
+  - `createLock` returns an owner token, and `deleteLock` given that token releases the lock only while that owner holds it.
+
+- 068a3c2: Transaction results for `updateEntity`, `adjustEntity` and `updateMutual` now read the committed item strongly consistently, so they no longer return the values from before the commit. `mutualService.getMutual` accepts `consistentRead`.
+
+## 2.0.0-dev.13
+
+### Patch Changes
+
+- The dev pre-releases now include main's core 4.11.1 unique field fixes:
+
+  - Upserting an existing entity checks a changed unique value for conflicts and moves its claim to the new value. A clash answers `409`, as on create and update.
+  - Changing an entity's unique value no longer releases a claim that another entity owns.
+  - An update or upsert that sends a unique field reads the entity strongly consistently.
+  - A create that clashes on a unique value names the right field when another unique field is missing from the payload.
+
+## 2.0.0-dev.12
+
+### Patch Changes
+
+- 98f8074: Tag refresh reloads from the first page and resets pagination; loading more still appends. Matching entities just created by the same client can appear on a first read while the tag index catches up.
+- 7193fff: - A unique-field lookup preserves a newer cached entity when its replicated row is stale.
+  - The tag worker acknowledges events for entities that no longer exist and releases its lock after processing failures.
+
 ## 2.0.0-dev.11
 
 ### Patch Changes
@@ -265,6 +301,26 @@
   - **Unique-lookup fix.** Unique-field lookups matched entity types by prefix, so `GET /entity/user/unique/email/…` could return a `user-profile` entity, and creating a `user` was rejected when a `user-profile` already used the value. Both now match the type exactly.
   - **Dead check removed.** A check meant to let `/core/public/*` through without a key never matched: every route already required a key, and still does.
   - **`monorise init` template.** The Next.js proxy now reads its key from `MONORISE_API_KEY`, set from the `X_API_KEY` secret in `sst.config.ts`, so each additional app can pass its own key without editing the proxy.
+
+## 1.15.1
+
+### Patch Changes
+
+- 1107e7c: Fix three unique field bugs:
+
+  - Upserting an existing entity now checks a changed unique value for
+    conflicts and moves its claim to the new value. It used to skip the check
+    and leave the old value claimed. A conflict on upsert now returns 400
+    instead of 500.
+  - Changing an entity's unique value no longer releases a claim that another
+    entity owns. An entity that had the value before the field was made unique
+    used to delete the other entity's claim when it changed its value.
+  - An update or upsert that sends a unique field now reads the entity
+    strongly consistently. A stale read right after another change could
+    release the wrong value and leave the real one claimed for good, and an
+    upsert right after a create could fail on the entity's own value.
+  - A create that clashes on a unique value now names the right field when
+    another unique field is missing from the payload.
 
 ## 1.15.0
 
