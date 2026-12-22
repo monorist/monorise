@@ -1,5 +1,63 @@
 # @monorise/react
 
+## 9.0.0-dev.5
+
+### Minor Changes
+
+- 3848741: Named conditions can take args from the client. Declare a condition as `{ args, where }`: `args` is a zod object, and `where` gets the parsed args after its usual arguments, `(data, args)` for an update or `(data, adjustments, args)` for an adjustment. The client sends `$condition: { name, args }`, and a transaction entry sends `condition: { name, args }`. A plain name still works.
+
+  ```ts
+  updateConditions: {
+    withinCapacity: {
+      args: z.object({ max: z.number().int().min(0) }),
+      where: (data, { max }) => ({ seatsTaken: { $lte: max } }),
+    },
+  },
+  ```
+
+  - Args are data. Only the condition's `where` turns them into an expression, so clients still can't send operators.
+  - Missing args are checked as `{}`, so a condition whose args are all optional also accepts its bare name.
+  - Args that fail the schema, and args sent to a condition that declares none, answer `400 INVALID_CONDITION`. A `$condition` that is neither a name nor `{ name, args }` answers `400 API_VALIDATION_ERROR`, as before.
+  - React: `editEntity` payloads and `adjustEntity`'s `condition` option take the object form, and `NamedCondition` is exported. `transactional.adjustEntity` takes its condition in a new options argument, `tx.adjustEntity(type, id, { credits: -1 }, { condition })`, because a `$condition` among the amounts couldn't be typed. A `$condition` there is still read.
+  - Proxy: an operation's `condition` is still the name. A condition sent with args also carries `conditionArgs`, as the client sent them, so rules can check them. A blank name, which Core refuses, now gives no condition, and neither does a condition on a transaction's `createEntity` entry, which Core ignores.
+
+- 2697ec9: A read can now ask for the latest write. `GET /entity/:entityType/:entityId?latest=true` reads strongly consistently, at twice the read capacity. A plain read can lag a write by a moment.
+
+  - React: `getEntity` and `useEntity` take `latest: true`. `getEntity` with `latest` reads from the server, skipping the cache, unless `forceFetch: false` is passed. On `useEntity` it sets how the read is made; add `forceFetch: true` to read again on mount. A `latest` fetch isn't shared with a plain fetch in flight. With `customUrl`, the flag is sent to that endpoint. Use it when the answer must include writes this client hasn't seen, such as after a lost response or a `409`.
+  - Proxy: a get by ID with `?latest=true` has `latest: true`, so a rule can limit it.
+
+- 160c6f2: `useExecuteTransaction`'s `mutate` takes operations: `mutate(operations, opts?)`. A submit handler can now build them from the values it was just given, instead of the hook sending the operations from its last render. `mutate(opts?)` still sends the hook's own operations, and the hook's operations are now optional: `useExecuteTransaction()`.
+
+  A call's loading state and errors show on the hook that made it, whatever operations it sent. A hook with operations keys its state by them, as before. A hook without them keys it by a key of its own, exposed as `requestKey`, and drops an error stored under that key when it unmounts, or when a call still running then fails.
+
+- 5b782d6: WebSocket connections need a ticket, and see only what it grants.
+
+  **Behaviour change:** `$connect` no longer accepts `?token=` or an `Authorization` header. Both took the value as the caller's ID without checking it, and the connection could then subscribe to any entity type, any relationship list or any ephemeral channel. Connect with a ticket instead. For local development, `webSocket: { enabled: true, allowUnverifiedTokens: true }` on `MonoriseCore` accepts tokens again.
+
+  - **Tickets name a subscriber and grants.** `POST /ws/ticket/:entityType/:entityId` (and `generateWebSocketTicket`) take `subscriberId`, who the connection belongs to (defaults to `entityId`), and `grants`: `entityTypes`, `mutuals` and `channels` (a trailing `*` grants a prefix). A ticket-scoped connection follows its feed, and may subscribe to, or send on, only what its ticket grants. Anything else gets an `error` message with code `NOT_ALLOWED`. An ephemeral message's `senderId` is the subscriber.
+  - **Close a subscriber's connections:** `DELETE /ws/subscriber/:subscriberId/connections` (`full` keys), `closeWebSocketConnections` in `@monorise/proxy`, or `container.websocketService.closeSubscriberConnections`. It removes the connections' records, closes them through API Gateway, and retires tickets issued to the subscriber before the call.
+  - **Broadcast only some entity types:** `webSocket.entityTypes` on `MonoriseCore` filters the broadcast Lambda's table-stream event source to those types, so writes to other types never invoke it. A relationship is broadcast when both its types are listed.
+  - **Cheaper feed fan-out:** a feed notes which entity types it follows. A change no live feed follows skips the fan-out, and otherwise only the changed entity's relationships with feed entity types are read, instead of every relationship it has with one query each.
+  - **React:** `initializeWebSocketManager(WebSocketManager, url, { getTicket })` connects the shared socket behind `useEntitySocket`, `useMutualSocket` and `useEphemeralSocket` with a fresh ticket on every connect and reconnect.
+  - **`monorise init`** generates a ticket route that passes `subscriberId`.
+
+  Feeds of connections opened before the upgrade resume once they reconnect with a new ticket.
+
+### Patch Changes
+
+- bcb5d8d: `forceFetch` on `useEntity`, `useEntityByUniqueField`, `useEntities` and `useMutuals` reads again once each time a component mounts, and again when what the hook reads changes, such as its ID, `params`, `limit` or `customUrl`. It used to read on every render when the options were written inline, e.g. `useEntity(type, id, { forceFetch: true })`, and each answer caused the next render and read, without end. `useTaggedEntities` already behaved this way. Meanwhile each hook shows what was read before, so `forceFetch` is a refetch on mount that keeps the cached data visible.
+- 31f5177: An older copy of an entity no longer replaces a newer one this client already got from the server. Reads can return an older copy because an index lags, or because a fetch straight after a save reads the copy from before it.
+
+  - `getEntity` and `useEntity` keep the newer copy, for forced fetches and `customUrl` fetches too. They now return the copy they keep. Before, a stale fetch overwrote the entity in the cache.
+  - `useTaggedEntities` shows the newer copy. Before, its list took the index's copy even when the cache kept a newer one.
+  - `useEntityByUniqueField` keeps the newer copy, through a `customUrl` too.
+  - `useMutuals` items take the newer copy's `data` and `updatedAt` when it's newer than the item's `updatedAt`. Their relationship fields are kept.
+  - The client counts a copy as the server's when it comes from a write, `getEntity`, a tag list or a unique lookup, because their `updatedAt` is the entity's version. A response from a `customUrl` may have any shape, so it doesn't count. A mutual's `updatedAt` can be the time its link was made, so mutuals don't count. Local changes don't count either, so a fetch still replaces them. A remembered copy counts only while the store still holds the entity, so an app that clears the store (on sign-out, say) doesn't get copies from before it back.
+
+- 0bf1ab6: Refreshing a mutual list drops a relationship that has gone. `refetch()` and `forceFetch` used to merge the fresh list into the cached one, so a relationship removed elsewhere stayed until the page reloaded. A read from page one now replaces the list, and `listMore()` still adds the next page. A refresh made while `listMore()`, or another read of the list such as `useMutualSocket`'s, is loading waits for it, then reads page one.
+
+  A read straight after a change can lag it. So for 30 seconds, a relationship this client added keeps showing, and one it removed stays out, even if the refetch doesn't reflect the change yet. This covers `createMutual`, `deleteMutual`, a transaction's mutual operations, `createEntity` with a relationship field, `deleteEntity` and the local mutual actions. A refresh now also drops a relationship added only locally once those 30 seconds have passed, unless the server has it.
+
 ## 9.0.0-dev.4
 
 ### Patch Changes
