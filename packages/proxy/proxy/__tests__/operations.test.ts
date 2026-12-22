@@ -53,12 +53,40 @@ describe('parseOperations: entities', () => {
           kind: 'entity',
           action: 'list',
           entityType: 'order',
-          // Trimmed, as ListEntitiesController reads it.
+          // Trimmed, as ListEntitiesController reads it. A search reads
+          // every match, so it has no range.
           query: 'ann',
-          start: '2026-01',
-          end: '2026-02',
         },
       ],
+    ],
+    [
+      'GET',
+      '/entity/order?start=2026-01&end=2026-02&limit=10',
+      undefined,
+      [
+        {
+          kind: 'entity',
+          action: 'list',
+          entityType: 'order',
+          start: '2026-01',
+          end: '2026-02',
+          limit: 10,
+        },
+      ],
+    ],
+    // ListEntitiesController reads a range only with both ends, so a lone
+    // `start` or `end` lists from the beginning or to the end.
+    [
+      'GET',
+      '/entity/order?start=2026-01',
+      undefined,
+      [{ kind: 'entity', action: 'list', entityType: 'order' }],
+    ],
+    [
+      'GET',
+      '/entity/order?end=2026-02',
+      undefined,
+      [{ kind: 'entity', action: 'list', entityType: 'order' }],
     ],
     [
       'GET',
