@@ -98,3 +98,20 @@ test('ignores a dangling symlink the filter rejects', () => {
     fs.rmSync(configDir, { recursive: true, force: true });
   }
 });
+
+test('names a symlinked config file whose target is missing', () => {
+  const configDir = makeConfigDir(['user.ts']);
+  try {
+    fs.mkdirSync(path.join(configDir, 'payment'));
+    fs.symlinkSync(
+      path.join(configDir, 'moved.ts'),
+      path.join(configDir, 'payment', 'order.ts'),
+    );
+    assert.throws(
+      () => listConfigFiles(configDir, isEntityFile),
+      /payment\/order\.ts in configDir is a symlink to .*moved\.ts, which doesn't exist/,
+    );
+  } finally {
+    fs.rmSync(configDir, { recursive: true, force: true });
+  }
+});

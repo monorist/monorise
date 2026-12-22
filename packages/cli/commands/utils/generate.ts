@@ -155,8 +155,10 @@ export enum Entity {}
     searchConfigs.push(config);
 
     // Named after the entity rather than the file: entity names are unique,
-    // but files in different subdirectories can share a name.
-    const variableName = kebabToCamel(config.name);
+    // but files in different subdirectories can share a name. The suffix keeps
+    // a name like `class`, `new` or `config` from producing a reserved word,
+    // or a name this file already declares.
+    const variableName = `${kebabToCamel(config.name)}Config`;
     imports.push(
       `import ${variableName} from '${importPathPrefix}${file.replace(/\.ts$/, '')}';`,
     );
