@@ -64,7 +64,7 @@ Lists, unique lookups and even entity fetches can read a copy of an entity that 
 - `useTaggedEntities` shows the newer copy, and so does `useEntityByUniqueField`, through a `customUrl` too.
 - `useMutuals` items take the newer copy's `data` and `updatedAt` when it's newer than the item's `updatedAt`, and keep their own relationship fields.
 
-Local changes (`updateLocalEntity` and the like) aren't server copies, so a fetch still replaces them.
+Local changes (`updateLocalEntity`, `upsertLocalMutual` and the like) aren't server copies, and they don't count as versions either. A local copy keeps the `createdAt` and `updatedAt` of the copy it replaced, so the next server copy read after it replaces it, even one whose `updatedAt` is a moment before your local change. The exception is a read older than the server copy the local change was made on: it brings nothing newer, so the local change stays. A local entity with no copy before it has an empty `updatedAt`. An upserted local relationship keeps its link's ID and timestamps.
 
 A remembered copy counts only while the store still holds the entity. If your app clears the store itself, on sign-out for example, or removes an entity from it, the copies from before are forgotten rather than shown again.
 

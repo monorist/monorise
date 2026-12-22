@@ -483,7 +483,11 @@ const initCoreActions = (
                 continue;
               }
               const newest = kept.get(entity.entityId) ?? entity;
-              if (!cached || !isNewerEntity(cached, newest)) {
+              // Judged by the row's own version: a stale row says nothing
+              // newer than what's cached, even if the newest copy this
+              // client remembers is as new as the cached one. So a local
+              // copy made on that version stays.
+              if (!cached || !isNewerEntity(cached, entity)) {
                 entityMap.set(entity.entityId, newest);
               }
               dataMap.set(entity.entityId, newest);
@@ -651,7 +655,8 @@ const initCoreActions = (
       const cached = monoriseStore
         .getState()
         .entity[entityType].dataMap.get(fetched.entityId);
-      entity = cached && isNewerEntity(cached, newest) ? cached : newest;
+      // Judged by the row's own version, as tag lists do.
+      entity = cached && isNewerEntity(cached, fetched) ? cached : newest;
       const matchedValue = (entity.data as Record<string, unknown>)[fieldName];
       // A stale unique row may still point to an entity that changed the
       // unique value. Don't cache that entity under its old value.
@@ -1767,6 +1772,10 @@ const initCoreActions = (
       entityId,
       mutualData,
       data as EntitySchemaMap[T],
+      monoriseStore
+        .getState()
+        .mutual[getMutualStateKey(byEntityType, byEntityId, entityType)]
+        ?.dataMap.get(entityId),
     );
 
     monoriseStore.setState(
@@ -1809,7 +1818,12 @@ const initCoreActions = (
     entityId: string,
     data: Partial<DraftEntity<T>> = {},
   ) => {
-    const createdEntity = constructLocal(entityType, entityId, data);
+    const createdEntity = constructLocal(
+      entityType,
+      entityId,
+      data,
+      monoriseStore.getState().entity[entityType]?.dataMap.get(entityId),
+    );
 
     monoriseStore.setState(
       produce((state) => {
@@ -1840,6 +1854,10 @@ const initCoreActions = (
       entityId,
       mutualData,
       data as EntitySchemaMap[T],
+      monoriseStore
+        .getState()
+        .mutual[getMutualStateKey(byEntityType, byEntityId, entityType)]
+        ?.dataMap.get(entityId),
     );
 
     monoriseStore.setState(
