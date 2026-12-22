@@ -54,10 +54,15 @@ Connections with `?token=` (or an `Authorization` header) used to be accepted un
 
 API Gateway writes WebSocket access logs through a CloudWatch role that is set once per AWS account and region, not per API. On deploy, SST reads that setting:
 
-- **A role is already set:** SST uses it and creates nothing. This is the usual case in an account that already has an API Gateway API with logging.
-- **No role is set:** SST creates an IAM role, `APIGatewayPushToCloudWatchLogsRole`, and points the account at it with an `aws:apigateway:Account` resource named `<id>-websocketAPIGatewayAccountSetup`.
+- **A role is already set:** SST uses it and creates nothing. That's the case in a region where a REST or WebSocket API already logs, or an earlier deploy set it.
+- **No role is set:** SST creates an IAM role whose name starts with `APIGatewayPushToCloudWatchLogsRole`, and points the account at it with an `aws:apigateway:Account` resource named `<id>-websocketAPIGatewayAccountSetup`.
 
-Both are created with `retainOnDelete`, so removing the stage that created them leaves the role and the account setting in place, and the other stages and apps in the account keep logging. Stages deployed after that find the role set and create nothing. SST has no option to skip this. To manage the role yourself, set it once per region before the first deploy (in the API Gateway console's Settings, or with `aws apigateway update-account --patch-operations op=replace,path=/cloudwatchRoleArn,value=<role ARN>`), and SST leaves it alone.
+SST has no option to skip this. What happens next depends on your SST version:
+
+- **SST 4.17.1 and later:** the role and the account setting are both created with `retainOnDelete`. Removing the stage that created them, or deploying it again, leaves them in place, and the other stages and apps in the account keep logging.
+- **Earlier versions:** only the role is retained. Once the setting is in place, SST stops declaring the account resource, so the creating stage's next deploy deletes it, and so does `sst remove`. Deleting it unsets the role for every REST and WebSocket API in that region, until a later deploy sets it again with a new role. Upgrade SST, or set the role yourself as below. If a stage already set it on an earlier version, check the setting after that stage's next deploy.
+
+To manage the role yourself, set it once per region before the first deploy, and SST leaves it alone. The role must trust `apigateway.amazonaws.com` and have the `AmazonAPIGatewayPushToCloudWatchLogs` managed policy, as SST's does. Set it in the API Gateway console's Settings, or with `aws apigateway update-account --region <region> --patch-operations op=replace,path=/cloudwatchRoleArn,value=<role ARN>`.
 
 ## Subscription Types
 
@@ -313,7 +318,7 @@ Browser                     AWS
 useEntityFeed()
   │
   ├─ POST /api/.../ws/ticket ──► Hono Lambda ──► DynamoDB (TICKET#)
-  │  ◄── { ticket, wsUrl }
+  │  ◄── { ticket, wsUrl, expiresIn }
   │
   ├─ wss://wsUrl?ticket=... ──► API GW WebSocket
   │                               │
