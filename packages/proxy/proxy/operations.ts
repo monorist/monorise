@@ -113,7 +113,7 @@ export type EntityOperation<
   group?: string;
   /**
    * The range a `list` reads: Core's `start` and `end` query parameters. An
-   * entity listing has them only when both are sent and it isn't a search,
+   * entity listing has them only when both are non-empty and it isn't a search,
    * since Core reads a range only then. A tag listing has either one alone,
    * which Core reads as from `start` or up to `end`.
    */
@@ -549,7 +549,7 @@ export const parseOperations = ({
       // ListEntitiesController trims the query and searches when it's
       // non-empty, so a blank one lists. A search returns every match: no
       // page and no range. A listing reads a range only with both `start`
-      // and `end`; with one alone it lists from the beginning or to the end.
+      // and `end` non-empty; with one alone it lists as if neither were sent.
       const query = searchParams.get('query')?.trim();
       const range =
         !query && searchParams.get('start') && searchParams.get('end')

@@ -74,8 +74,8 @@ describe('parseOperations: entities', () => {
         },
       ],
     ],
-    // ListEntitiesController reads a range only with both ends, so a lone
-    // `start` or `end` lists from the beginning or to the end.
+    // ListEntitiesController reads a range only with both ends non-empty, so
+    // a lone `start` or `end` lists as if neither were sent.
     [
       'GET',
       '/entity/order?start=2026-01',
@@ -87,6 +87,28 @@ describe('parseOperations: entities', () => {
       '/entity/order?end=2026-02',
       undefined,
       [{ kind: 'entity', action: 'list', entityType: 'order' }],
+    ],
+    // An empty end is no end, to Core as to the proxy.
+    [
+      'GET',
+      '/entity/order?start=&end=2026-12',
+      undefined,
+      [{ kind: 'entity', action: 'list', entityType: 'order' }],
+    ],
+    // A blank query isn't a search (Core trims it), so the range stands.
+    [
+      'GET',
+      '/entity/order?query=%20&start=2026-01&end=2026-02',
+      undefined,
+      [
+        {
+          kind: 'entity',
+          action: 'list',
+          entityType: 'order',
+          start: '2026-01',
+          end: '2026-02',
+        },
+      ],
     ],
     [
       'GET',
