@@ -397,3 +397,134 @@ describe('unique lookups', () => {
     }
   });
 });
+
+// A local copy (updateLocalEntity, upsertLocalMutual) is this client's guess,
+// not a version from the server. A server copy read after it must replace it,
+// even when its updatedAt is a moment earlier than the moment of the guess,
+// unless the local copy was made on top of a newer server copy.
+describe('local copies', () => {
+  // Later than T1-T3, earlier than now: a real server change made just
+  // before the local edit.
+  const justBefore = () => new Date(Date.now() - 60_000).toISOString();
+  const local = (h: ReturnType<typeof makeHarness>) =>
+    h.actions.updateLocalEntity(TEAM, 't1', {
+      name: 'Guess',
+      slug: 'kestrels',
+    } as never);
+
+  it('give way to a server copy in a tag list', async () => {
+    const h = makeHarness();
+    await h.save('Falcons', T1);
+    await local(h);
+    expect(h.cachedName()).toBe('Guess');
+
+    h.entityService.listEntitiesByTag.mockResolvedValue({
+      data: { entities: [team('Hawks', justBefore())] },
+    });
+    const hook = renderHook(() =>
+      h.actions.useTaggedEntities(TEAM, 'open', { params: { group: 'all' } }),
+    );
+    await act(async () => {
+      await hook.result.current.refetch?.();
+    });
+
+    expect(h.tagName()).toBe('Hawks');
+    expect(h.cachedName()).toBe('Hawks');
+  });
+
+  it('give way to a server copy in a unique lookup', async () => {
+    const h = makeHarness();
+    await h.save('Falcons', T1);
+    await local(h);
+    h.entityService.getEntityByUniqueField.mockResolvedValue({
+      data: team('Hawks', justBefore()),
+    });
+
+    const hook = renderHook(() =>
+      h.actions.useEntityByUniqueField(TEAM, 'slug', 'kestrels'),
+    );
+    await act(async () => {
+      await hook.result.current.refetch();
+    });
+
+    expect(hook.result.current.entity?.data.name).toBe('Hawks');
+    expect(h.cachedName()).toBe('Hawks');
+  });
+
+  it('give way to a server copy from getEntity', async () => {
+    const h = makeHarness();
+    await h.save('Falcons', T1);
+    await local(h);
+    h.entityService.getEntity.mockResolvedValue({
+      data: team('Hawks', justBefore()),
+    });
+
+    await h.actions.getEntity(TEAM, 't1', { forceFetch: true });
+
+    expect(h.cachedName()).toBe('Hawks');
+  });
+
+  it('still win over an older read when made on top of a newer saved copy', async () => {
+    const h = makeHarness();
+    await h.save('Falcons', T3);
+    await local(h);
+    h.entityService.listEntitiesByTag.mockResolvedValue({
+      data: { entities: [team('Kestrels', T2)] },
+    });
+    const hook = renderHook(() =>
+      h.actions.useTaggedEntities(TEAM, 'open', { params: { group: 'all' } }),
+    );
+    await act(async () => {
+      await hook.result.current.refetch?.();
+    });
+
+    expect(h.cachedName()).toBe('Guess');
+  });
+
+  it('carry no version of their own when nothing was stored before', async () => {
+    const h = makeHarness();
+    await h.actions.updateLocalEntity(TEAM, 't9', { name: 'New' } as never);
+
+    const stored = h.store.getState().entity[TEAM].dataMap.get('t9');
+    expect(stored?.updatedAt).toBe('');
+    expect(stored?.createdAt).toBeTruthy();
+  });
+
+  describe('of a link', () => {
+    const list = async (h: ReturnType<typeof makeHarness>, record: Mutual) => {
+      h.mutualService.listEntitiesByEntity.mockResolvedValue({
+        data: { entities: [record] },
+      });
+      const hook = renderHook(() => h.actions.useMutuals(USER, TEAM, 'u1'));
+      await act(async () => {
+        await hook.result.current.refetch?.();
+      });
+    };
+    const upsertLocal = (h: ReturnType<typeof makeHarness>) =>
+      h.actions.upsertLocalMutual(
+        USER,
+        TEAM,
+        'u1',
+        't1',
+        { role: 'vice' } as never,
+        { name: 'Guess', slug: 'kestrels' },
+      );
+
+    it('keep the link’s createdAt and give way to a server read', async () => {
+      const h = makeHarness();
+      await list(h, link('Falcons', T1));
+      await upsertLocal(h);
+      expect(h.listed()).toMatchObject({
+        mutualData: { role: 'vice' },
+        createdAt: T1,
+      });
+
+      await list(h, link('Hawks', justBefore()));
+
+      expect(h.listed()).toMatchObject({
+        data: { name: 'Hawks' },
+        mutualData: { role: 'captain' },
+      });
+    });
+  });
+});

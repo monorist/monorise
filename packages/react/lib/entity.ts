@@ -1,20 +1,33 @@
 import type { CreatedEntity, Entity, EntitySchemaMap } from '@monorise/base';
 import type { Mutual, MutualData } from '../types/mutual.type';
 
+/**
+ * A local copy of an entity: this client's guess, not a version from the
+ * server. It keeps the timestamps of the copy it replaces, so `updatedAt`
+ * still names the server version it was made on, and keep-newer checks treat
+ * it as that version: a later server copy replaces it. With no copy before,
+ * `updatedAt` is empty, which no server copy loses to.
+ */
 export const constructLocal = (
   entityType: Entity,
   entityId: string,
   data: any,
+  existing?: { createdAt?: string; updatedAt?: string },
 ): CreatedEntity<Entity> => {
   return {
     entityType: entityType as unknown as string,
     entityId,
     data,
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
+    createdAt: existing?.createdAt ?? new Date().toISOString(),
+    updatedAt: existing?.updatedAt ?? '',
   };
 };
 
+/**
+ * A local copy of a link. Over an existing link it keeps that link's ID and
+ * timestamps, so anything ordered or timed by them doesn't move and no update
+ * time is invented. A new local link is stamped now.
+ */
 export const constructMutual = <B extends Entity, T extends Entity>(
   byEntityType: B,
   byEntityId: string,
@@ -22,18 +35,23 @@ export const constructMutual = <B extends Entity, T extends Entity>(
   entityId: string,
   mutualData: Partial<MutualData<B, T>>,
   data: EntitySchemaMap[T],
+  existing?: Pick<
+    Partial<Mutual>,
+    'mutualId' | 'createdAt' | 'updatedAt' | 'mutualUpdatedAt'
+  >,
 ): Mutual => {
+  const now = new Date().toISOString();
   return {
-    mutualId: `${byEntityId}-${entityId}`,
+    mutualId: existing?.mutualId ?? `${byEntityId}-${entityId}`,
     byEntityType,
     byEntityId,
     entityType,
     entityId,
     mutualData,
     data,
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-    mutualUpdatedAt: new Date().toISOString(),
+    createdAt: existing?.createdAt ?? now,
+    updatedAt: existing?.updatedAt ?? now,
+    mutualUpdatedAt: existing?.mutualUpdatedAt ?? now,
   };
 };
 
