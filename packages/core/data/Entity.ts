@@ -6,6 +6,7 @@ import {
   type QueryCommandInput,
   type TransactWriteItem,
   TransactionCanceledException,
+  TransactionConflictException,
   type UpdateItemCommandInput,
 } from '@aws-sdk/client-dynamodb';
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
@@ -17,6 +18,7 @@ import type {
 import { ulid } from 'ulid';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
 import { fromLastKeyQuery } from '../helpers/fromLastKeyQuery';
+import { retryOnConflict } from '../helpers/retry-on-conflict';
 import { toLastKeyResponse } from '../helpers/toLastKeyResponse';
 import type { ProjectionExpressionValues } from './ProjectionExpression';
 import { Item } from './abstract/Item.base';
@@ -498,6 +500,20 @@ export class EntityRepository extends Repository {
       mutualId?: string;
     },
   ): Promise<Entity<T>> {
+    return retryOnConflict(() =>
+      this.createEntityOnce(entityType, entityPayload, entityId, opts),
+    );
+  }
+
+  private async createEntityOnce<T extends EntityType>(
+    entityType: T,
+    entityPayload: EntitySchemaMap[T],
+    entityId?: string,
+    opts?: {
+      createAndUpdateDatetime?: Date;
+      mutualId?: string;
+    },
+  ): Promise<Entity<T>> {
     const currentDatetime = opts?.createAndUpdateDatetime ?? new Date();
     const finalEntityId = entityId || ulid();
     const expiresAt = await this.computeExpiresAt(
@@ -761,6 +777,24 @@ export class EntityRepository extends Repository {
       ExpressionAttributeValues?: Record<string, AttributeValue>;
     },
   ): Promise<Entity<T>> {
+    return retryOnConflict(() =>
+      this.updateEntityOnce(entityType, entityId, toUpdate, opts),
+    );
+  }
+
+  private async updateEntityOnce<T extends EntityType>(
+    entityType: T,
+    entityId: string,
+    toUpdate: {
+      data: Partial<EntitySchemaMap[T]>;
+      updatedAt?: string;
+    },
+    opts?: {
+      ConditionExpression?: string;
+      ExpressionAttributeNames?: Record<string, string>;
+      ExpressionAttributeValues?: Record<string, AttributeValue>;
+    },
+  ): Promise<Entity<T>> {
     try {
       const currentDatetime = new Date().toISOString();
 
@@ -997,6 +1031,16 @@ export class EntityRepository extends Repository {
             entityId,
             toUpdate,
           },
+        );
+      }
+
+      // A plain UpdateItem rejected because the item is in a transaction in
+      // progress. It wrote nothing, as a cancelled transaction writes nothing.
+      if (err instanceof TransactionConflictException) {
+        throw new StandardError(
+          StandardErrorCode.TRANSACTION_CONFLICT,
+          'Another request wrote the same data at the same time; retry',
+          err,
         );
       }
 
