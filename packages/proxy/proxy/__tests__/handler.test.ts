@@ -464,6 +464,40 @@ describe('createProxyHandler: refusals', () => {
     }
   });
 
+  it("lets a rule limit an entity listing's range to what Core reads", async () => {
+    const recentOnly = createProxyHandler({
+      config,
+      apiBaseUrl: 'https://core.example.com/',
+      apiKey: 'key',
+      rules: {
+        order: {
+          list: (operation) =>
+            operation.kind === 'entity' &&
+            operation.start !== undefined &&
+            operation.start >= '2026-01',
+        },
+      },
+    });
+
+    for (const path of [
+      // Core reads no range from a lone `start`: it lists every order.
+      '/api/core/entity/order?start=2026-01',
+      // A search reads every match, whatever the range.
+      '/api/core/entity/order?query=ann&start=2026-01&end=2026-12',
+      '/api/core/entity/order?start=2025-01&end=2026-12',
+    ]) {
+      const response = await recentOnly.handle(request('GET', path));
+      expect(response.status, path).toBe(403);
+    }
+    expect(coreFetch).not.toHaveBeenCalled();
+
+    const response = await recentOnly.handle(
+      request('GET', '/api/core/entity/order?start=2026-01&end=2026-12'),
+    );
+    expect(response.status).toBe(200);
+    forwarded();
+  });
+
   it('refuses a relationship field the rules do not allow', async () => {
     expect(
       await read(
