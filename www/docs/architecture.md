@@ -131,7 +131,7 @@ A condition declared with `args` takes values with its name. A transaction entry
 }
 ```
 
-Args that don't match the condition's schema, and args sent to a condition that declares none, return `400 INVALID_CONDITION`.
+Args that don't match the condition's schema, and args sent to a condition that declares none, return `400 INVALID_CONDITION`. So does a condition the entity doesn't define, whether its name is unknown or the entity defines no conditions of that kind (`updateConditions` for an update, `adjustmentConditions` for an adjustment), on `PATCH` and `/adjust` and in a transaction.
 
 Response behavior for `PATCH`:
 

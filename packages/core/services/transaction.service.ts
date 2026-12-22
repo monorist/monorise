@@ -829,6 +829,14 @@ export class TransactionService {
           return entity?.data ?? {};
         },
       });
+    } else if (op.condition) {
+      // A condition the entity doesn't define can't be checked. Dropping it
+      // would apply the adjustment unchecked, so refuse it, as the standalone
+      // adjust does.
+      throw new StandardError(
+        StandardErrorCode.INVALID_CONDITION,
+        `Entity '${op.entityType}' has no adjustmentConditions defined`,
+      );
     }
 
     const entity = new Entity(op.entityType, op.entityId);
