@@ -7,6 +7,7 @@ import type {
 import { produce } from 'immer';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  type NamedCondition,
   type TransactionCreateEntity,
   type TransactionOperation,
   createTransactionCallRequestKey,
@@ -833,7 +834,7 @@ const initCoreActions = (
   const editEntity = async <T extends Entity>(
     entityType: T,
     id: string,
-    entity: Partial<DraftEntity<T>>,
+    entity: Partial<DraftEntity<T>> & { $condition?: NamedCondition },
     opts: CommonOptions = {},
   ) => {
     const entityService = makeEntityService(entityType);
@@ -878,7 +879,7 @@ const initCoreActions = (
     entityType: T,
     id: string,
     adjustments: Record<string, number>,
-    opts: CommonOptions = {},
+    opts: CommonOptions & { condition?: NamedCondition } = {},
   ) => {
     const entityService = makeEntityService(entityType);
     const onError = opts.onError ?? defaultOnError;
@@ -1777,10 +1778,10 @@ const initCoreActions = (
     );
   };
 
-  const mergeMutationOptions = (
-    hookOptions: CommonOptions,
-    mutateOptions: CommonOptions,
-  ): CommonOptions => ({
+  const mergeMutationOptions = <O extends CommonOptions>(
+    hookOptions: O,
+    mutateOptions: O,
+  ): O => ({
     ...hookOptions,
     ...mutateOptions,
     ...((hookOptions.feedback || mutateOptions.feedback) && {
@@ -1872,7 +1873,10 @@ const initCoreActions = (
       getEntityRequestKey('edit', entityType, id),
     );
     const mutate = useCallback(
-      (entity: Partial<DraftEntity<T>>, mutateOpts: CommonOptions = {}) =>
+      (
+        entity: Partial<DraftEntity<T>> & { $condition?: NamedCondition },
+        mutateOpts: CommonOptions = {},
+      ) =>
         editEntity(
           entityType,
           id,
@@ -1888,14 +1892,17 @@ const initCoreActions = (
   const useAdjustEntity = <T extends Entity>(
     entityType: T,
     id: string,
-    opts: CommonOptions = {},
+    opts: CommonOptions & { condition?: NamedCondition } = {},
   ) => {
     const optsRef = useLatestRef(opts);
     const mutation = useMutationState(
       getEntityRequestKey('adjust', entityType, id),
     );
     const mutate = useCallback(
-      (adjustments: Record<string, number>, mutateOpts: CommonOptions = {}) =>
+      (
+        adjustments: Record<string, number>,
+        mutateOpts: CommonOptions & { condition?: NamedCondition } = {},
+      ) =>
         adjustEntity(
           entityType,
           id,

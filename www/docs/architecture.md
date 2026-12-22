@@ -122,6 +122,17 @@ Define named `updateConditions` in the entity config, then send the permitted co
 
 `$condition` is optional for entity updates, but required for adjustments when the entity defines `adjustmentConditions`. A failed condition returns `409 CONFLICT`. See [Entities: Conditional writes](/concepts/entities#conditional-writes) for configuration examples.
 
+A condition declared with `args` takes values with its name. A transaction entry's `condition` takes the same two forms:
+
+```json
+{
+  "capacity": 20,
+  "$condition": { "name": "withinCapacity", "args": { "max": 20 } }
+}
+```
+
+Args that don't match the condition's schema, and args sent to a condition that declares none, return `400 INVALID_CONDITION`.
+
 Response behavior for `PATCH`:
 
 - `200 OK`: update applied
