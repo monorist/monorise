@@ -16,6 +16,7 @@ import { Entity, type EntityRepository } from '../data/Entity';
 import type { EventUtils } from '../data/EventUtils';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
 import type { publishEvent as publishEventType } from '../helpers/event';
+import { retryOnConflict } from '../helpers/retry-on-conflict';
 import { toPartialUpdateSchema } from '../helpers/update-schema';
 import type { EventDetail } from '../types/event';
 import { EVENT } from '../types/event';
@@ -73,7 +74,19 @@ export class TransactionService {
     private mutualService?: MutualService,
   ) {}
 
-  executeTransaction = async (
+  /**
+   * Runs the transaction. One that met another write to the same item at the
+   * same moment was cancelled by DynamoDB, writing nothing and sending no
+   * events, so it runs again, reads included, up to twice with jittered
+   * backoff. Two identical transactions racing for a unique value then end
+   * with one committed and the other told UNIQUE_VALUE_EXISTS.
+   */
+  executeTransaction = (
+    operations: TransactionOperation[],
+  ): Promise<TransactionResult> =>
+    retryOnConflict(() => this.executeTransactionOnce(operations));
+
+  private executeTransactionOnce = async (
     operations: TransactionOperation[],
   ): Promise<TransactionResult> => {
     if (!operations || operations.length === 0) {
@@ -120,7 +133,13 @@ export class TransactionService {
       }),
     );
     const afterCommits: (() => Promise<unknown>)[] = [];
-    for (const { items, events, afterCommit, resultEntry } of processed) {
+    // The operation each item came from, to name it in an error.
+    const itemOperations: number[] = [];
+    for (const [
+      index,
+      { items, events, afterCommit, resultEntry },
+    ] of processed.entries()) {
+      itemOperations.push(...items.map(() => index));
       allTransactItems.push(...items);
       pendingEvents.push(...events);
       if (afterCommit) afterCommits.push(afterCommit);
@@ -142,6 +161,39 @@ export class TransactionService {
       });
     } catch (err) {
       if (err instanceof TransactionCanceledException) {
+        // A unique value another entity already holds: its UNIQUE# row's Put
+        // failed `attribute_not_exists(PK)`. Answer as a lone create does,
+        // naming the field, rather than as a failed transaction.
+        const clash = err.CancellationReasons?.findIndex(
+          (reason, index) =>
+            reason.Code === 'ConditionalCheckFailed' &&
+            allTransactItems[index]?.Put?.Item?.PK?.S?.startsWith('UNIQUE#'),
+        );
+        if (clash !== undefined && clash >= 0) {
+          const [, field, ...value] = (
+            allTransactItems[clash].Put?.Item?.PK?.S as string
+          ).split('#');
+          throw new StandardError(
+            StandardErrorCode.UNIQUE_VALUE_EXISTS,
+            `${field} '${value.join('#')}' already exists`,
+            err,
+            { field, operationIndex: itemOperations[clash] },
+          );
+        }
+        // Cancelled only because another write met one of its items at the
+        // same moment, with no condition failed: it wrote nothing, and
+        // executeTransaction runs it again.
+        const reasons = err.CancellationReasons ?? [];
+        if (
+          reasons.some((reason) => reason.Code === 'TransactionConflict') &&
+          !reasons.some((reason) => reason.Code === 'ConditionalCheckFailed')
+        ) {
+          throw new StandardError(
+            StandardErrorCode.TRANSACTION_CONFLICT,
+            'Another request wrote the same data at the same time; retry',
+            err,
+          );
+        }
         throw new StandardError(
           StandardErrorCode.TRANSACTION_FAILED,
           'Transaction failed',

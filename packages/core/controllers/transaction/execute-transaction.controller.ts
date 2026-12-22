@@ -80,6 +80,7 @@ export class ExecuteTransactionController {
         // MUTUAL_EXISTS: a createMutual op whose pair already has a live mutual.
         if (
           code === StandardErrorCode.TRANSACTION_FAILED ||
+          code === StandardErrorCode.TRANSACTION_CONFLICT ||
           code === StandardErrorCode.CONDITIONAL_CHECK_FAILED ||
           code === StandardErrorCode.UNIQUE_VALUE_EXISTS ||
           code === StandardErrorCode.MUTUAL_EXISTS
