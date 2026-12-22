@@ -1,6 +1,10 @@
 import type { z } from 'zod';
 import type { createEntityConfig } from '../utils';
-import type { WhereConditions } from './conditions.type';
+import type {
+  AdjustmentConditions,
+  ConditionArgsSchema,
+  UpdateConditions,
+} from './conditions.type';
 
 export enum Entity {}
 
@@ -186,6 +190,10 @@ export interface MonoriseEntityConfig<
   CO extends z.ZodObject<C> | undefined = undefined,
   MO extends z.ZodObject<M> | undefined = undefined,
   CMO extends z.AnyZodObject | undefined = undefined,
+  // Each named condition's `args` schema, inferred from the config so a
+  // condition's `where` gets its args typed.
+  AA = Record<string, ConditionArgsSchema>,
+  UA = Record<string, ConditionArgsSchema>,
 > {
   /**
    * @description Name of the entity. Must be in **lower-kebab-case** and **unique** across all entities
@@ -304,9 +312,11 @@ export interface MonoriseEntityConfig<
         entityType: Entity;
         toMutualIds?: (context: any) => string[];
         /**
-         * @description (Optional) Custom function to process `mutualData`. If not provided, `mutualData` will be empty.
+         * @description (Optional) Custom function to process `mutualData`. If not provided, a new mutual's `mutualData` is empty, and the `mutualData` of the mutuals an update keeps isn't written.
          *
-         * @returns the final state of `mutualData` to be stored in the mutual record. Must be an object.
+         * `currentMutual` is the mutual being written: for one the update keeps, the stored mutual with its current `mutualData`; for a new one, `mutualData` is `{}`.
+         *
+         * @returns the `mutualData` to store. Must be an object. For a new mutual it becomes the whole `mutualData`; for one the update keeps, each returned key is written over the stored `mutualData`, and keys left out are kept.
          */
         mutualDataProcessor?: (
           mutualIds: string[],
@@ -531,13 +541,18 @@ export interface MonoriseEntityConfig<
 
   /**
    * @description Named conditions for adjustEntity operations.
-   * Each condition is either a static `WhereConditions` object or a function
-   * `(data, adjustments) => WhereConditions` that receives the entity's current data
-   * and the adjustment deltas.
+   * Each condition is one of:
+   * - a static `WhereConditions` object;
+   * - a function `(data, adjustments) => WhereConditions`, given the entity's
+   *   saved data and the adjustment deltas;
+   * - `{ args, where }`, for a condition that takes values from the client:
+   *   `args` is a zod object the client's values must match, and `where` is
+   *   `(data, adjustments, args) => WhereConditions`.
    *
    * When defined, `$condition` is **required** in the adjustEntity request body.
-   * The client sends a condition name (string), the server resolves it to a
-   * DynamoDB ConditionExpression.
+   * The client sends the condition's name, or `{ name, args }`, and the server
+   * resolves it to a DynamoDB ConditionExpression. Only a condition that
+   * declares `args` accepts them.
    *
    * @example
    * ```ts
@@ -549,27 +564,32 @@ export interface MonoriseEntityConfig<
    *     deposit: (data, adjustments) => ({
    *       balance: { $lte: 1000000 - (adjustments.balance ?? 0) },
    *     }),
+   *     // $condition: { name: 'spend', args: { budget: 500 } }
+   *     spend: {
+   *       args: z.object({ budget: z.number().int().min(0) }),
+   *       where: (data, adjustments, { budget }) => ({
+   *         spent: { $lte: budget - (adjustments.spent ?? 0) },
+   *       }),
+   *     },
    *   }
    * }
    * ```
    */
-  adjustmentConditions?: {
-    [conditionName: string]:
-      | WhereConditions
-      | ((
-          data: Partial<z.infer<z.ZodObject<B>>>,
-          adjustments: Record<string, number>,
-        ) => WhereConditions);
-  };
+  adjustmentConditions?: AdjustmentConditions<B, AA>;
 
   /**
    * @description Named conditions for updateEntity operations.
-   * Each condition is either a static `WhereConditions` object or a function
-   * `(data) => WhereConditions` that receives the entity's current data.
+   * Each condition is one of:
+   * - a static `WhereConditions` object;
+   * - a function `(data) => WhereConditions`, given the entity's saved data;
+   * - `{ args, where }`, for a condition that takes values from the client:
+   *   `args` is a zod object the client's values must match, and `where` is
+   *   `(data, args) => WhereConditions`.
    *
    * `$condition` is always **optional** for updateEntity.
-   * The client sends a condition name (string), the server resolves it to a
-   * DynamoDB ConditionExpression. Replaces raw `$where` (deprecated).
+   * The client sends the condition's name, or `{ name, args }`, and the server
+   * resolves it to a DynamoDB ConditionExpression. Only a condition that
+   * declares `args` accepts them. Replaces raw `$where` (deprecated).
    *
    * @example
    * ```ts
@@ -577,15 +597,16 @@ export interface MonoriseEntityConfig<
    *   updateConditions: {
    *     publish: { status: { $eq: 'draft' } },
    *     archive: (data) => ({ status: { $ne: 'archived' } }),
+   *     // $condition: { name: 'unchangedSince', args: { version: 3 } }
+   *     unchangedSince: {
+   *       args: z.object({ version: z.number().int().min(0) }),
+   *       where: (data, { version }) => ({ version: { $eq: version } }),
+   *     },
    *   }
    * }
    * ```
    */
-  updateConditions?: {
-    [conditionName: string]:
-      | WhereConditions
-      | ((data: Partial<z.infer<z.ZodObject<B>>>) => WhereConditions);
-  };
+  updateConditions?: UpdateConditions<B, UA>;
 
   /**
    * @description (Optional) Opt in to accepting legacy raw `$where` on updateEntity.

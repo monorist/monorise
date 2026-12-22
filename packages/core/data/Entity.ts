@@ -6,6 +6,7 @@ import {
   type QueryCommandInput,
   type TransactWriteItem,
   TransactionCanceledException,
+  TransactionConflictException,
   type UpdateItemCommandInput,
 } from '@aws-sdk/client-dynamodb';
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
@@ -17,6 +18,7 @@ import type {
 import { ulid } from 'ulid';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
 import { fromLastKeyQuery } from '../helpers/fromLastKeyQuery';
+import { retryOnConflict } from '../helpers/retry-on-conflict';
 import { toLastKeyResponse } from '../helpers/toLastKeyResponse';
 import type { ProjectionExpressionValues } from './ProjectionExpression';
 import { Item } from './abstract/Item.base';
@@ -498,6 +500,20 @@ export class EntityRepository extends Repository {
       mutualId?: string;
     },
   ): Promise<Entity<T>> {
+    return retryOnConflict(() =>
+      this.createEntityOnce(entityType, entityPayload, entityId, opts),
+    );
+  }
+
+  private async createEntityOnce<T extends EntityType>(
+    entityType: T,
+    entityPayload: EntitySchemaMap[T],
+    entityId?: string,
+    opts?: {
+      createAndUpdateDatetime?: Date;
+      mutualId?: string;
+    },
+  ): Promise<Entity<T>> {
     const currentDatetime = opts?.createAndUpdateDatetime ?? new Date();
     const finalEntityId = entityId || ulid();
     const expiresAt = await this.computeExpiresAt(
@@ -761,6 +777,24 @@ export class EntityRepository extends Repository {
       ExpressionAttributeValues?: Record<string, AttributeValue>;
     },
   ): Promise<Entity<T>> {
+    return retryOnConflict(() =>
+      this.updateEntityOnce(entityType, entityId, toUpdate, opts),
+    );
+  }
+
+  private async updateEntityOnce<T extends EntityType>(
+    entityType: T,
+    entityId: string,
+    toUpdate: {
+      data: Partial<EntitySchemaMap[T]>;
+      updatedAt?: string;
+    },
+    opts?: {
+      ConditionExpression?: string;
+      ExpressionAttributeNames?: Record<string, string>;
+      ExpressionAttributeValues?: Record<string, AttributeValue>;
+    },
+  ): Promise<Entity<T>> {
     try {
       const currentDatetime = new Date().toISOString();
 
@@ -1000,6 +1034,16 @@ export class EntityRepository extends Repository {
         );
       }
 
+      // A plain UpdateItem rejected because the item is in a transaction in
+      // progress. It wrote nothing, as a cancelled transaction writes nothing.
+      if (err instanceof TransactionConflictException) {
+        throw new StandardError(
+          StandardErrorCode.TRANSACTION_CONFLICT,
+          'Another request wrote the same data at the same time; retry',
+          err,
+        );
+      }
+
       throw err;
     }
   }
@@ -1041,10 +1085,153 @@ export class EntityRepository extends Repository {
     return Entity.fromItem<T>(resp.Attributes);
   }
 
+  /**
+   * The values an entity holds for its type's unique fields, read strongly
+   * consistently: what its delete frees. Empty for a type without unique
+   * fields, or an entity that isn't there.
+   */
+  async uniqueValuesOf<T extends EntityType>(
+    entityType: T,
+    entityId: string,
+  ): Promise<Record<string, string>> {
+    const uniqueFields = (this.EntityConfig[entityType]?.uniqueFields ||
+      []) as string[];
+    if (uniqueFields.length === 0) return {};
+
+    let data: Record<string, unknown>;
+    try {
+      data = (
+        await this.getEntity(entityType, entityId, { consistentRead: true })
+      ).data as Record<string, unknown>;
+    } catch (err) {
+      if (
+        err instanceof StandardError &&
+        err.code === StandardErrorCode.ENTITY_IS_UNDEFINED
+      ) {
+        return {};
+      }
+      throw err;
+    }
+    return Object.fromEntries(
+      uniqueFields.flatMap((field) =>
+        typeof data[field] === 'string' ? [[field, data[field] as string]] : [],
+      ),
+    );
+  }
+
+  /**
+   * Of `uniqueValues`, those whose UNIQUE# row this entity owns, read
+   * strongly consistently. An entity can hold a value without owning its
+   * row: one it had before the field was made unique, after another entity
+   * claimed it.
+   */
+  async ownedUniqueValues<T extends EntityType>(
+    entityType: T,
+    entityId: string,
+    uniqueValues: Record<string, string>,
+  ): Promise<Record<string, string>> {
+    const owner = new Entity(entityType, entityId).pk;
+    const entries = Object.entries(uniqueValues);
+    const rows = await Promise.all(
+      entries.map(([field, value]) =>
+        this.dynamodbClient.getItem({
+          TableName: this.TABLE_NAME,
+          Key: {
+            PK: { S: `UNIQUE#${field}#${value}` },
+            SK: { S: entityType as unknown as string },
+          },
+          ConsistentRead: true,
+          ProjectionExpression: '#R1PK',
+          ExpressionAttributeNames: { '#R1PK': 'R1PK' },
+        }),
+      ),
+    );
+    return Object.fromEntries(
+      entries.filter((_, i) => rows[i].Item?.R1PK?.S === owner),
+    );
+  }
+
+  /**
+   * Deletes the entity and, in the same transaction, the UNIQUE# rows of
+   * `uniqueValues`, so another entity can take them at once rather than once
+   * replication catches up. A row is deleted only while this entity owns it.
+   */
+  deleteEntityTransactItems<T extends EntityType>(
+    entityType: T,
+    entityId: string,
+    uniqueValues: Record<string, string>,
+  ): TransactWriteItem[] {
+    const entity = new Entity(entityType, entityId);
+    return [
+      {
+        Delete: {
+          TableName: this.TABLE_NAME,
+          Key: entity.keys(),
+          ConditionExpression: 'attribute_exists(PK)',
+        },
+      },
+      ...Object.entries(uniqueValues).map(
+        ([field, value]): TransactWriteItem => ({
+          Delete: {
+            TableName: this.TABLE_NAME,
+            Key: {
+              PK: { S: `UNIQUE#${field}#${value}` },
+              SK: { S: entityType as unknown as string },
+            },
+            ConditionExpression: 'attribute_not_exists(PK) OR #R1PK = :owner',
+            ExpressionAttributeNames: { '#R1PK': 'R1PK' },
+            ExpressionAttributeValues: { ':owner': entity.keys().PK },
+          },
+        }),
+      ),
+    ];
+  }
+
   async deleteEntity<T extends EntityType>(
     entityType: T,
     entityId: string,
   ): Promise<void> {
+    let uniqueValues = await this.uniqueValuesOf(entityType, entityId);
+    // Each retry frees at least one value fewer, so this ends.
+    while (Object.keys(uniqueValues).length > 0) {
+      try {
+        await this.dynamodbClient.transactWriteItems({
+          TransactItems: this.deleteEntityTransactItems(
+            entityType,
+            entityId,
+            uniqueValues,
+          ),
+        });
+        return;
+      } catch (err) {
+        if (!(err instanceof TransactionCanceledException)) throw err;
+        const [entityErr, ...uniqueErr] = err.CancellationReasons || [];
+        const failed = (reason?: { Code?: string }) =>
+          reason?.Code === BatchStatementErrorCodeEnum.ConditionalCheckFailed;
+        if (failed(entityErr)) {
+          throw new StandardError(
+            StandardErrorCode.ENTITY_NOT_FOUND,
+            'Entity not found',
+            err,
+            { entityId },
+          );
+        }
+        // A value whose row another entity owns now stays theirs.
+        const fields = Object.keys(uniqueValues);
+        const ownedByOthers = fields.filter((_, i) => failed(uniqueErr[i]));
+        if (ownedByOthers.length === 0) {
+          const conflict = transactionConflict(err);
+          if (conflict) throw conflict;
+          throw err;
+        }
+        uniqueValues = Object.fromEntries(
+          Object.entries(uniqueValues).filter(
+            ([field]) => !ownedByOthers.includes(field),
+          ),
+        );
+      }
+    }
+
     try {
       const entity = new Entity(entityType, entityId);
 

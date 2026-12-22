@@ -211,25 +211,36 @@ export const handler =
                 .map((filteredItem) => filteredItem.R2PK?.S),
             ),
           );
-          mutualsToDelete.forEach((mutual) => {
-            if (!mutual) {
-              return;
-            }
-
-            itemsToDelete.push({ PK: { S: mutual }, SK: { S: '#METADATA#' } });
-          });
-
-          const deleteResults = await Promise.allSettled(
-            itemsToDelete.map((item) =>
-              dynamodbClient.deleteItem({
-                TableName,
-                Key: {
-                  PK: item.PK,
-                  SK: item.SK,
-                },
-              }),
-            ),
+          // Found through the index, which can lag: a row only while it still
+          // belongs to the removed item. A UNIQUE# row freed by the delete
+          // may already be another entity's, and must stay theirs.
+          const replicaDeletes = itemsToDelete.map((item) =>
+            dynamodbClient.deleteItem({
+              TableName,
+              Key: {
+                PK: item.PK,
+                SK: item.SK,
+              },
+              ConditionExpression: '#RPK = :RPK',
+              ExpressionAttributeNames: { '#RPK': targetRPK },
+              ExpressionAttributeValues: { ':RPK': removedKeys.PK },
+            }),
           );
+          const mutualDeletes = mutualsToDelete.flatMap((mutual) =>
+            mutual
+              ? [
+                  dynamodbClient.deleteItem({
+                    TableName,
+                    Key: { PK: { S: mutual }, SK: { S: '#METADATA#' } },
+                  }),
+                ]
+              : [],
+          );
+
+          const deleteResults = await Promise.allSettled([
+            ...replicaDeletes,
+            ...mutualDeletes,
+          ]);
           errorContext.deleteResults = deleteResults;
 
           if (

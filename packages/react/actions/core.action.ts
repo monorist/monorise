@@ -7,6 +7,7 @@ import type {
 import { produce } from 'immer';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  type NamedCondition,
   type TransactionCreateEntity,
   type TransactionOperation,
   createTransactionCallRequestKey,
@@ -28,6 +29,7 @@ import {
 } from '../lib/search';
 import {
   convertToMap,
+  createMutationCallRequestKey,
   getEntityRequestKey,
   getMutualRequestKey,
   getMutualStateKey,
@@ -433,6 +435,19 @@ const initCoreActions = (
         const processor = tags?.find((tag) => tag.name === tagName)?.processor;
         const entitiesBeforeRequest =
           stateBeforeRequest.entity[entityType]?.dataMap;
+        // A tag row's `updatedAt` is the entity's version, so it counts as a
+        // server copy. A custom endpoint's rows may have any shape, as for
+        // getEntity. The index can lag a copy this client already got from
+        // the server: the list shows the newer one.
+        if (!opts.customUrl) {
+          for (const entity of entities) noteServerCopy(entityType, entity);
+        }
+        const kept = new Map(
+          entities.map((entity) => [
+            entity.entityId,
+            keepNewer(entityType, entity),
+          ]),
+        );
 
         monoriseStore.setState(
           produce((state: ReturnType<MonoriseStore['getState']>) => {
@@ -450,10 +465,11 @@ const initCoreActions = (
               ) {
                 continue;
               }
-              if (!cached || !isNewerEntity(cached, entity)) {
-                entityMap.set(entity.entityId, entity);
+              const newest = kept.get(entity.entityId) ?? entity;
+              if (!cached || !isNewerEntity(cached, newest)) {
+                entityMap.set(entity.entityId, newest);
               }
-              dataMap.set(entity.entityId, entity);
+              dataMap.set(entity.entityId, newest);
             }
             if (!cursor && processor) {
               for (const [id, entry] of pending ?? []) {
@@ -477,7 +493,14 @@ const initCoreActions = (
           pending?.get(entity.entityId)?.indexedLists.add(tagKey);
         }
 
-        return { data };
+        return {
+          data: {
+            ...data,
+            entities: entities.map(
+              (entity) => kept.get(entity.entityId) ?? entity,
+            ),
+          },
+        };
       } catch (err) {
         return { error: toRequestError(err) };
       }
@@ -534,13 +557,14 @@ const initCoreActions = (
       const updatesLists =
         fromEntityApi &&
         !isOlderThanServerCopy(entityType, fetched.entityId, fetched.updatedAt);
-      if (fromEntityApi) {
-        noteServerCopy(entityType, fetched.entityId, fetched.updatedAt);
-      }
+      if (fromEntityApi) noteServerCopy(entityType, fetched);
+      // A stale fetch, a forced one straight after a save included, doesn't
+      // replace a newer copy from the server.
+      const kept = fetched ? keepNewer(entityType, fetched) : fetched;
 
       monoriseStore.setState(
         produce((state) => {
-          state.entity[entityType].dataMap.set(fetched?.entityId, fetched);
+          state.entity[entityType].dataMap.set(fetched?.entityId, kept);
           if (updatesLists) {
             propagateEntityDataToMutuals(
               state,
@@ -554,7 +578,7 @@ const initCoreActions = (
         `mr/entity/get/${entityType}/${id}`,
       );
 
-      return { data: fetched };
+      return { data: kept };
     } catch (err) {
       const error = toRequestError(err);
 
@@ -601,10 +625,14 @@ const initCoreActions = (
         value,
         opts,
       );
+      if (!opts.customUrl) noteServerCopy(entityType, fetched);
+      // A unique row is a replica, so it can lag a copy this client already
+      // has. Through a custom URL too.
+      const newest = keepNewer(entityType, fetched);
       const cached = monoriseStore
         .getState()
         .entity[entityType].dataMap.get(fetched.entityId);
-      entity = cached && isNewerEntity(cached, fetched) ? cached : fetched;
+      entity = cached && isNewerEntity(cached, newest) ? cached : newest;
       const matchedValue = (entity.data as Record<string, unknown>)[fieldName];
       // A stale unique row may still point to an entity that changed the
       // unique value. Don't cache that entity under its old value.
@@ -725,7 +753,7 @@ const initCoreActions = (
     try {
       const { data } = await entityService.upsertEntity(id, entity, opts);
       // A custom endpoint's response may have any shape, as for getEntity.
-      if (!opts.customUrl) noteServerCopy(entityType, id, data.updatedAt);
+      if (!opts.customUrl) noteServerCopy(entityType, data);
 
       monoriseStore.setState(
         produce((state) => {
@@ -808,29 +836,73 @@ const initCoreActions = (
     }
   };
 
-  // The `updatedAt` of the newest copy of each entity that getEntity or a
-  // write on this client got from the server. A fetch older than that read a
-  // lagging replica or raced a write. Kept apart from the entity map, whose
-  // entries can be local copies or mutual records with other timestamps.
-  const serverCopyTimes = new Map<string, number>();
-  const noteServerCopy = (
-    entityType: Entity,
-    entityId: string,
-    updatedAt?: string,
-  ) => {
-    const time = updatedAt ? new Date(updatedAt).getTime() : NaN;
-    const key = `${entityType}#${entityId}`;
-    if (time > (serverCopyTimes.get(key) ?? -Infinity)) {
-      serverCopyTimes.set(key, time);
+  // The newest copy of each entity this client got from the server whose
+  // `updatedAt` is the entity's own version: from getEntity, a write, a tag
+  // listing or a unique lookup, none through a custom URL. A copy older than
+  // that read a lagging replica or raced a write, so the newer one is kept.
+  // Kept apart from the entity map, whose entries can be local copies or
+  // mutual records. A mutual record isn't recorded: its `updatedAt` is the
+  // time the link was made when that's later than the entity's last change,
+  // so it isn't always its data's version.
+  const serverCopies = new Map<Entity, Map<string, CreatedEntity<Entity>>>();
+  // Whether a copy was noted since the store last changed.
+  let copiesNoted = false;
+  const versionOf = (copy?: { updatedAt?: string }) =>
+    copy?.updatedAt ? new Date(copy.updatedAt).getTime() : Number.NaN;
+  // A remembered copy counts only while the store holds its entity. Once an
+  // app resets the store (on sign-out, say) or the entity leaves it, the copy
+  // is forgotten. That happens at once, so a later read that stores the entity
+  // again doesn't bring the copy back, even one that doesn't look at copies
+  // (an entity list, a local change). A read notes its copy just before it
+  // stores it, so copies are checked when the store next changes.
+  monoriseStore.subscribe((state, previous) => {
+    if (!copiesNoted && state.entity === previous.entity) return;
+    for (const [entityType, copies] of serverCopies) {
+      const held = state.entity?.[entityType]?.dataMap;
+      if (!copiesNoted && held === previous.entity?.[entityType]?.dataMap) {
+        continue;
+      }
+      for (const entityId of copies.keys()) {
+        if (!held?.has(entityId)) copies.delete(entityId);
+      }
+    }
+    copiesNoted = false;
+  });
+  const rememberedCopy = (entityType: Entity, entityId: string) =>
+    serverCopies.get(entityType)?.get(entityId);
+  const noteServerCopy = (entityType: Entity, copy?: CreatedEntity<Entity>) => {
+    if (!copy?.entityId || !copy.data || typeof copy.data !== 'object') return;
+    // Without a version it can't be compared, and would stop a later copy
+    // from being recorded.
+    const version = versionOf(copy);
+    if (Number.isNaN(version)) return;
+    const known = rememberedCopy(entityType, copy.entityId);
+    if (!known || version > versionOf(known)) {
+      const copies = serverCopies.get(entityType) ?? new Map();
+      serverCopies.set(entityType, copies.set(copy.entityId, copy));
+      copiesNoted = true;
     }
   };
+  // A deleted entity's copy is no longer needed.
+  const forgetServerCopy = (entityType: Entity, entityId: string) =>
+    serverCopies.get(entityType)?.delete(entityId);
   const isOlderThanServerCopy = (
     entityType: Entity,
     entityId: string,
     updatedAt?: string,
-  ) => {
-    const time = updatedAt ? new Date(updatedAt).getTime() : NaN;
-    return time < (serverCopyTimes.get(`${entityType}#${entityId}`) ?? NaN);
+  ) =>
+    versionOf({ updatedAt }) < versionOf(rememberedCopy(entityType, entityId));
+  // The copy to keep: `copy`, or the newest server copy when that is newer.
+  // A copy without an `updatedAt` is kept as it is.
+  const keepNewer = <C extends { entityId?: string; updatedAt?: string }>(
+    entityType: Entity,
+    copy: C,
+  ): C => {
+    if (!copy?.entityId) return copy;
+    const known = rememberedCopy(entityType, copy.entityId);
+    return known && versionOf(known) > versionOf(copy)
+      ? (known as unknown as C)
+      : copy;
   };
 
   // Copies an entity's `.data` into every loaded mutual list it appears in
@@ -897,7 +969,7 @@ const initCoreActions = (
   const editEntity = async <T extends Entity>(
     entityType: T,
     id: string,
-    entity: Partial<DraftEntity<T>>,
+    entity: Partial<DraftEntity<T>> & { $condition?: NamedCondition },
     opts: CommonOptions = {},
   ) => {
     const entityService = makeEntityService(entityType);
@@ -905,7 +977,7 @@ const initCoreActions = (
 
     try {
       const { data } = await entityService.editEntity(id, entity, opts);
-      if (!opts.customUrl) noteServerCopy(entityType, id, data.updatedAt);
+      if (!opts.customUrl) noteServerCopy(entityType, data);
 
       monoriseStore.setState(
         produce((state) => {
@@ -942,14 +1014,14 @@ const initCoreActions = (
     entityType: T,
     id: string,
     adjustments: Record<string, number>,
-    opts: CommonOptions = {},
+    opts: CommonOptions & { condition?: NamedCondition } = {},
   ) => {
     const entityService = makeEntityService(entityType);
     const onError = opts.onError ?? defaultOnError;
 
     try {
       const { data } = await entityService.adjustEntity(id, adjustments, opts);
-      if (!opts.customUrl) noteServerCopy(entityType, id, data.updatedAt);
+      if (!opts.customUrl) noteServerCopy(entityType, data);
 
       // Update local store with server response
       monoriseStore.setState(
@@ -1000,6 +1072,7 @@ const initCoreActions = (
 
     try {
       await entityService.deleteEntity(id, opts);
+      forgetServerCopy(entityType, id);
       deleteLocalMutualsByEntity(entityType, id);
 
       monoriseStore.setState(
@@ -1023,14 +1096,23 @@ const initCoreActions = (
   // editEntity/adjustEntity/deleteEntity already give a single-entity call,
   // so a caller doesn't have to hand-roll cache patching (or force a
   // refetch) just because their write happened to span more than one entity.
-  const executeTransaction = async (
+  const executeTransaction = (
     operations: TransactionOperation[],
     opts: CommonOptions = {},
+  ) => runTransaction(operations, opts);
+
+  // `hookKey`: the key of the useExecuteTransaction that made the call, which
+  // reports its loading and errors whatever operations it sent.
+  const runTransaction = async (
+    operations: TransactionOperation[],
+    opts: CommonOptions = {},
+    hookKey?: string,
   ) => {
     const onError = opts.onError ?? defaultOnError;
     const isInterruptive = opts.isInterruptive ?? true;
     const stateRequestKeys = Array.from(
       new Set([
+        ...(hookKey ? [hookKey] : []),
         getTransactionRequestKey(operations),
         ...operations.flatMap(getTransactionOperationRequestKeys),
       ]),
@@ -1223,7 +1305,14 @@ const initCoreActions = (
             } as unknown as CreatedEntity<Entity>;
 
             state.entity[entityType].dataMap.set(entityId, updated);
-            noteServerCopy(entityType, entityId, entry.updatedAt);
+            // From the response, not the draft, which is revoked after this.
+            noteServerCopy(entityType, {
+              entityType,
+              entityId,
+              data: entry.data,
+              createdAt: entry.createdAt,
+              updatedAt: entry.updatedAt,
+            } as unknown as CreatedEntity<Entity>);
             propagateEntityDataToMutuals(state, entityType, entityId, updated.data);
             reconcileTaggedEntityStore(state, entityType, entityId, updated);
             updateSearchResult(state, entityType, updated);
@@ -1243,6 +1332,7 @@ const initCoreActions = (
       // entity itself) — mirrors deleteEntity's own use of this helper, which
       // needs full entity config and does its own separate setState.
       for (const { entityType, entityId } of deletedEntities) {
+        forgetServerCopy(entityType, entityId);
         deleteLocalMutualsByEntity(entityType, entityId);
       }
 
@@ -1331,7 +1421,17 @@ const initCoreActions = (
         opts,
         chainEntityQuery,
       );
-      const { entities, lastKey } = data;
+      const { entities: fetched, lastKey } = data;
+      // A record's `updatedAt` is its data's version, or the time the link
+      // was made when that's later, so a server copy newer than it holds
+      // newer data: the record takes it. Older than it, the record's data may
+      // be the newer, and is kept.
+      const entities = fetched.map((record) => {
+        const newest = keepNewer(entityType, record);
+        return newest === record
+          ? record
+          : { ...record, data: newest.data, updatedAt: newest.updatedAt };
+      });
       const newEntityDataMap = new Map();
 
       for (const i in entities) {
@@ -1392,7 +1492,7 @@ const initCoreActions = (
         }
       }
 
-      return { data };
+      return { data: { ...data, entities } };
     } catch (err) {
       const error = toRequestError(err);
 
@@ -1940,10 +2040,10 @@ const initCoreActions = (
     );
   };
 
-  const mergeMutationOptions = (
-    hookOptions: CommonOptions,
-    mutateOptions: CommonOptions,
-  ): CommonOptions => ({
+  const mergeMutationOptions = <O extends CommonOptions>(
+    hookOptions: O,
+    mutateOptions: O,
+  ): O => ({
     ...hookOptions,
     ...mutateOptions,
     ...((hookOptions.feedback || mutateOptions.feedback) && {
@@ -2035,7 +2135,10 @@ const initCoreActions = (
       getEntityRequestKey('edit', entityType, id),
     );
     const mutate = useCallback(
-      (entity: Partial<DraftEntity<T>>, mutateOpts: CommonOptions = {}) =>
+      (
+        entity: Partial<DraftEntity<T>> & { $condition?: NamedCondition },
+        mutateOpts: CommonOptions = {},
+      ) =>
         editEntity(
           entityType,
           id,
@@ -2051,14 +2154,17 @@ const initCoreActions = (
   const useAdjustEntity = <T extends Entity>(
     entityType: T,
     id: string,
-    opts: CommonOptions = {},
+    opts: CommonOptions & { condition?: NamedCondition } = {},
   ) => {
     const optsRef = useLatestRef(opts);
     const mutation = useMutationState(
       getEntityRequestKey('adjust', entityType, id),
     );
     const mutate = useCallback(
-      (adjustments: Record<string, number>, mutateOpts: CommonOptions = {}) =>
+      (
+        adjustments: Record<string, number>,
+        mutateOpts: CommonOptions & { condition?: NamedCondition } = {},
+      ) =>
         adjustEntity(
           entityType,
           id,
@@ -2197,21 +2303,67 @@ const initCoreActions = (
     return { mutate, ...mutation };
   };
 
+  // `mutate()` sends the operations given here at render; `mutate(operations)`
+  // sends the ones it's given, so a handler can build them when it runs. The
+  // hook's loading and errors follow every call made through it: they're
+  // keyed by the render-time operations, as before, or, without any, by a
+  // key of this hook's own.
   const useExecuteTransaction = (
-    operations: TransactionOperation[],
+    operations: TransactionOperation[] = [],
     opts: CommonOptions = {},
   ) => {
     const operationsRef = useLatestRef(operations);
     const optsRef = useLatestRef(opts);
-    const mutation = useMutationState(getTransactionRequestKey(operations));
+    const ownKey = useRef<string | undefined>(undefined);
+    if (!operations.length && !ownKey.current) {
+      ownKey.current = createMutationCallRequestKey('transaction/hook');
+    }
+    const hookKey = operations.length
+      ? getTransactionRequestKey(operations)
+      : (ownKey.current as string);
+    const hookKeyRef = useLatestRef(hookKey);
+    const mutation = useMutationState(hookKey);
+    // Nothing can reach this hook's own key once the hook is gone, so an
+    // error stored under it would never be cleared: drop it on unmount, and
+    // drop one from a call still running then, once it fails. Keys made from
+    // operations are shared with other observers and stay.
+    const isMounted = useRef(false);
+    useEffect(() => {
+      isMounted.current = true;
+      return () => {
+        isMounted.current = false;
+        if (ownKey.current) clearError(ownKey.current);
+      };
+    }, []);
     const mutate = useCallback(
-      (mutateOpts: CommonOptions = {}) =>
-        executeTransaction(
-          operationsRef.current,
-          mergeMutationOptions(optsRef.current, mutateOpts),
-        ),
-      [operationsRef, optsRef],
-    );
+      (
+        operationsOrOpts?: TransactionOperation[] | CommonOptions,
+        mutateOpts: CommonOptions = {},
+      ) => {
+        const sent = Array.isArray(operationsOrOpts)
+          ? operationsOrOpts
+          : operationsRef.current;
+        const callOpts = Array.isArray(operationsOrOpts)
+          ? mutateOpts
+          : (operationsOrOpts ?? {});
+        return runTransaction(
+          sent,
+          mergeMutationOptions(optsRef.current, callOpts),
+          hookKeyRef.current,
+        ).finally(() => {
+          if (!isMounted.current && ownKey.current) {
+            clearError(ownKey.current);
+          }
+        });
+      },
+      [operationsRef, optsRef, hookKeyRef],
+    ) as {
+      (opts?: CommonOptions): ReturnType<typeof runTransaction>;
+      (
+        operations: TransactionOperation[],
+        opts?: CommonOptions,
+      ): ReturnType<typeof runTransaction>;
+    };
 
     return { mutate, ...mutation };
   };

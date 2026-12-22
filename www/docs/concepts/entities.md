@@ -105,6 +105,56 @@ await editEntity(Entity.WALLET, walletId, {
 
 If a named condition is unknown, or the entity has no matching condition config, the request is rejected. A condition that does not hold returns a conflict. Supported operators are `$eq`, `$ne`, `$gt`, `$lt`, `$gte`, `$lte`, `$exists`, and `$beginsWith`.
 
+### Conditions that take args
+
+When a condition needs a value from the client, such as a limit or the version the user saw, declare it as `{ args, where }`. `args` is a zod object the client's values must match. `where` is called with the parsed args after the usual arguments: `(data, args)` for an update, `(data, adjustments, args)` for an adjustment.
+
+```ts
+updateConditions: {
+  // Holds while no more than max seats are taken, so lowering the capacity
+  // never strands a booking. With no seatsTaken saved, it must still be absent.
+  withinCapacity: {
+    args: z.object({ max: z.number().int().min(0) }),
+    where: (data, { max }) =>
+      data.seatsTaken === undefined
+        ? { seatsTaken: { $exists: false } }
+        : { seatsTaken: { $lte: max } },
+  },
+},
+adjustmentConditions: {
+  // Holds while a seat is free and the event is still at the version the
+  // user saw (has no version, when absent).
+  takeSeat: {
+    args: z.object({ version: z.number().int().min(0).optional() }),
+    where: (data, adjustments, { version }) => ({
+      seatsTaken: {
+        $lte: (data.capacity ?? 0) - (adjustments.seatsTaken ?? 0),
+      },
+      version: version === undefined ? { $exists: false } : { $eq: version },
+    }),
+  },
+},
+```
+
+The client sends the name with its args:
+
+```ts
+await editEntity(Entity.EVENT, eventId, {
+  capacity: 20,
+  $condition: { name: 'withinCapacity', args: { max: 20 } },
+});
+
+await adjustEntity(Entity.EVENT, eventId, { seatsTaken: 1 }, {
+  condition: { name: 'takeSeat', args: { version } },
+});
+```
+
+- Args are data. A client still can't send operators: only your `where` turns args into an expression. Give each arg a specific type (`z.number()`, `z.string().regex(...)`), not `z.any()`, or a client could pass an operator object where you expect a value.
+- Missing args are checked as `{}`, so a condition whose args are all optional also accepts its bare name.
+- Handle a missing optional arg in `where`, as `takeSeat` does with `version`. A field whose clause is `undefined` or `null` isn't checked at all, so `{ status: args.status }` with `status` left out checks nothing.
+- Args that don't match the schema, and args sent to a condition that declares none, are rejected with `400 INVALID_CONDITION`.
+- A plain name still works for every condition that needs no args.
+
 ::: warning Legacy conditions
 `adjustmentConstraints` and raw `$where` are deprecated compatibility mechanisms. `$where` is disabled by default; prefer named `adjustmentConditions` and `updateConditions` for all new code.
 :::
@@ -128,6 +178,8 @@ const config = createEntityConfig({
 ## Unique fields
 
 Fields listed in `uniqueFields` are enforced at the database level. If you try to create an entity with a duplicate unique field value, the API returns an error.
+
+Deleting an entity frees its unique values in the same transaction, so another entity can take one straight away. This applies to `DELETE /entity/...` and to a transaction's `deleteEntity`. If another request writes one of those values at the same moment, `DELETE /entity/...` answers `409 TRANSACTION_CONFLICT`; retrying is safe.
 
 ```ts
 const config = createEntityConfig({
