@@ -391,7 +391,7 @@ const { mutuals: courses } = useMutuals(
 ```
 
 ::: tip
-`mutualDataProcessor` runs for both newly created and existing mutual records during an update. This means you can change relationship data by re-submitting the mutual payload. For an existing record, each key it returns is written over the stored `mutualData`, and keys it leaves out are kept. To keep a value an existing relationship already has instead of resetting it, read it from `currentMutual`:
+`mutualDataProcessor` runs for both newly created and existing mutual records during an update. This means you can change relationship data by re-submitting the mutual payload. For an existing record, what it returns is merged into the stored `mutualData` one level deep: each top-level key it returns replaces that key's stored value whole, so a nested object under a key isn't merged, and keys it leaves out are kept. A key can't be removed this way: `null` is stored as `null`, and a key set to `undefined` makes the write fail, so leave a key out to keep it. To keep a value an existing relationship already has instead of resetting it, read it from `currentMutual`:
 
 ```ts
 // A new enrollment gets 'student'; an existing one keeps its role, e.g. 'auditor'.

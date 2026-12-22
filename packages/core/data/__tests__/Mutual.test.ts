@@ -399,4 +399,48 @@ describe('Mutual Repository — updateMutual', () => {
     );
     expect(updated.mutualData).toEqual({ unit: 3, note: 'gift' });
   });
+
+  // What a kept relationship's mutualDataProcessor result does to the stored
+  // mutualData, as base's JSDoc and the mutuals docs describe it: merged one
+  // level deep, with no way to remove a key.
+  it('replaces a returned key whole, stores null, and fails on undefined', async () => {
+    await repository.createMutual(
+      user,
+      'user-2',
+      { name: 'Bea' },
+      product,
+      'prod-2',
+      { name: 'Product B' },
+      { role: 'auditor', prefs: { email: true, sms: true }, note: 'gift' },
+    );
+    const stored = async () =>
+      (await repository.getMutual(user, 'user-2', product, 'prod-2'))
+        .mutualData;
+
+    await repository.updateMutual(user, 'user-2', product, 'prod-2', {
+      mutualData: { role: 'assistant', prefs: { email: false } },
+    });
+    // `prefs` is replaced, not merged: `sms` is gone. `note` is kept.
+    expect(await stored()).toEqual({
+      role: 'assistant',
+      prefs: { email: false },
+      note: 'gift',
+    });
+
+    await repository.updateMutual(user, 'user-2', product, 'prod-2', {
+      mutualData: { note: null },
+    });
+    expect(await stored()).toEqual({
+      role: 'assistant',
+      prefs: { email: false },
+      note: null,
+    });
+
+    await expect(
+      repository.updateMutual(user, 'user-2', product, 'prod-2', {
+        mutualData: { note: undefined },
+      }),
+    ).rejects.toThrow();
+    expect((await stored()).note).toBeNull();
+  });
 });
