@@ -387,9 +387,9 @@ export class TransactionService {
         };
       }
       case 'deleteEntity': {
-        const item = this.buildDeleteItem(op);
+        const items = await this.buildDeleteItems(op);
         return {
-          items: [item],
+          items,
           events: [
             {
               event: EVENT.CORE.ENTITY_DELETED,
@@ -850,7 +850,13 @@ export class TransactionService {
     return { item, updatedAt: currentDatetime };
   }
 
-  private buildDeleteItem(op: TransactionDeleteEntity): TransactWriteItem {
+  // The entity's delete, with the deletes of its UNIQUE# rows, so another
+  // entity can take its unique values as soon as the transaction commits.
+  // Only the rows it owns: unlike a standalone delete, a transaction can't
+  // retry without a row whose guarded delete fails.
+  private async buildDeleteItems(
+    op: TransactionDeleteEntity,
+  ): Promise<TransactWriteItem[]> {
     const config = this.EntityConfig[op.entityType];
     if (!config) {
       throw new StandardError(
@@ -859,14 +865,16 @@ export class TransactionService {
       );
     }
 
-    const entity = new Entity(op.entityType, op.entityId);
-    return {
-      Delete: {
-        TableName: this.entityRepository.TABLE_NAME,
-        Key: entity.keys(),
-        ConditionExpression: 'attribute_exists(PK)',
-      },
-    };
+    const uniqueValues = await this.entityRepository.ownedUniqueValues(
+      op.entityType,
+      op.entityId,
+      await this.entityRepository.uniqueValuesOf(op.entityType, op.entityId),
+    );
+    return this.entityRepository.deleteEntityTransactItems(
+      op.entityType,
+      op.entityId,
+      uniqueValues,
+    );
   }
 
   private collectCreateEvents(
