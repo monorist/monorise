@@ -1,5 +1,33 @@
 # @monorise/sst
 
+## 4.7.0-dev.6
+
+### Minor Changes
+
+- 5b782d6: WebSocket connections need a ticket, and see only what it grants.
+
+  **Behaviour change:** `$connect` no longer accepts `?token=` or an `Authorization` header. Both took the value as the caller's ID without checking it, and the connection could then subscribe to any entity type, any relationship list or any ephemeral channel. Connect with a ticket instead. For local development, `webSocket: { enabled: true, allowUnverifiedTokens: true }` on `MonoriseCore` accepts tokens again.
+
+  - **Tickets name a subscriber and grants.** `POST /ws/ticket/:entityType/:entityId` (and `generateWebSocketTicket`) take `subscriberId`, who the connection belongs to (defaults to `entityId`), and `grants`: `entityTypes`, `mutuals` and `channels` (a trailing `*` grants a prefix). A ticket-scoped connection follows its feed, and may subscribe to, or send on, only what its ticket grants. Anything else gets an `error` message with code `NOT_ALLOWED`. An ephemeral message's `senderId` is the subscriber.
+  - **Close a subscriber's connections:** `DELETE /ws/subscriber/:subscriberId/connections` (`full` keys), `closeWebSocketConnections` in `@monorise/proxy`, or `container.websocketService.closeSubscriberConnections`. It removes the connections' records, closes them through API Gateway, and retires tickets issued to the subscriber before the call.
+  - **Broadcast only some entity types:** `webSocket.entityTypes` on `MonoriseCore` filters the broadcast Lambda's table-stream event source to those types, so writes to other types never invoke it. A relationship is broadcast when both its types are listed.
+  - **Cheaper feed fan-out:** a feed notes which entity types it follows. A change no live feed follows skips the fan-out, and otherwise only the changed entity's relationships with feed entity types are read, instead of every relationship it has with one query each.
+  - **React:** `initializeWebSocketManager(WebSocketManager, url, { getTicket })` connects the shared socket behind `useEntitySocket`, `useMutualSocket` and `useEphemeralSocket` with a fresh ticket on every connect and reconnect.
+  - **`monorise init`** generates a ticket route that passes `subscriberId`.
+
+  Feeds of connections opened before the upgrade resume once they reconnect with a new ticket.
+
+### Patch Changes
+
+- ca871f4: An event Core can't send is no longer lost silently.
+
+  - **EventBridge entry failures:** EventBridge answers 200 when it doesn't accept an entry, and the SDK doesn't retry that. `publishEvent` now checks each entry and retries one EventBridge didn't accept, twice, with backoff. If the event still isn't sent, `publishEvent` logs `[monorise] EVENT_NOT_SENT` with the event's type and payload, counts it in the `EventsNotSent` CloudWatch metric (namespace `Monorise`, dimension `EventBus`), and throws `EVENT_NOT_SENT`.
+  - **Requests answer as saved:** when a write is saved but an event that follows it can't be sent, Core's routes (create, update, upsert, adjust, delete, the relationship routes and transactions) still answer success, once every other event has been sent. The lost event is logged and counted. Before, a lost relationship event (`entity-mutual-to-update`, `entity-mutual-to-create`) vanished with no trace, and a lost entity event (`entity-updated`, `entity-created`, …) answered `500 INTERNAL_SERVER_EXCEPTION` for a write that was saved.
+  - **Alarm:** with `alarms` on, `MonoriseCore` adds a CloudWatch alarm on `EventsNotSent` for its bus, sent to `alarmTopic`.
+  - **Mutual creates:** a mutual create whose `asEntity` projection couldn't send one of its own events still sends `mutual-created`.
+  - **Processors** that send events still fail the message when one isn't sent, so the queue retries it. The create-entity processor doesn't retry a `create-entity` event whose entity was saved, since a retry would create the entity again; its lost events are logged.
+  - **Custom routes** that call `publishEvent` and let `EVENT_NOT_SENT` through answer `500 { code: 'EVENT_NOT_SENT', message, id }`, saying the write was saved.
+
 ## 4.7.0-dev.5
 
 ### Minor Changes

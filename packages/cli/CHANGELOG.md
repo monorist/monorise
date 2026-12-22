@@ -1,5 +1,51 @@
 # @monorise/cli
 
+## 4.6.0-dev.6
+
+### Minor Changes
+
+- 22a386f: Load entity configs from subdirectories of `configDir`, so related entities
+  can be grouped, e.g. `monorise/configs/payment/order.ts`. `monorise dev`,
+  `monorise build` and `monorise devtool` all pick them up. Files named
+  `index.ts` and anything starting with `.` are skipped at every level. Generated
+  imports are named after the entity rather than the file, so files in different
+  directories can share a file name. A duplicate entity name now reports both
+  files.
+
+  **Behaviour change:** before, only the files directly in `configDir` were
+  loaded, so a subdirectory could hold shared schemas or helpers. Now every `.ts`
+  file at any depth (except `index.ts`) must default export an entity config, and
+  `monorise build`/`dev` fails on one that doesn't, naming it. Move shared modules
+  outside `configDir` before upgrading.
+
+  Also fixed: an entity named like a reserved word or a name the generated file
+  declares (`class`, `new`, `default`, `config`, `z`) generated invalid code; the
+  generated import names now end in `Config`. A symlinked config file whose target
+  is missing now fails with an error that names the link, instead of `ENOENT`.
+
+### Patch Changes
+
+- 6254a8b: `monorise build` and `monorise dev` now run the mutual config checks. The shipped CLI had its own copy of the config generator without them. The checks existed only in a second copy the CLI didn't use. There is now one generator.
+
+  A build fails when two different mutual configs are wired for the same entity pair, when a mutual's declared `entities` don't match how it's wired, or when a hand-built mutual config sets `asEntity` with a missing or independent `mutualDataSchema`.
+
+  **A project with conflicting mutual configs for one pair now fails to build.** Before, the build passed. Use the same `createMutualConfig` instance on both sides.
+
+  The generated files are otherwise unchanged.
+
+- 5b782d6: WebSocket connections need a ticket, and see only what it grants.
+
+  **Behaviour change:** `$connect` no longer accepts `?token=` or an `Authorization` header. Both took the value as the caller's ID without checking it, and the connection could then subscribe to any entity type, any relationship list or any ephemeral channel. Connect with a ticket instead. For local development, `webSocket: { enabled: true, allowUnverifiedTokens: true }` on `MonoriseCore` accepts tokens again.
+
+  - **Tickets name a subscriber and grants.** `POST /ws/ticket/:entityType/:entityId` (and `generateWebSocketTicket`) take `subscriberId`, who the connection belongs to (defaults to `entityId`), and `grants`: `entityTypes`, `mutuals` and `channels` (a trailing `*` grants a prefix). A ticket-scoped connection follows its feed, and may subscribe to, or send on, only what its ticket grants. Anything else gets an `error` message with code `NOT_ALLOWED`. An ephemeral message's `senderId` is the subscriber.
+  - **Close a subscriber's connections:** `DELETE /ws/subscriber/:subscriberId/connections` (`full` keys), `closeWebSocketConnections` in `@monorise/proxy`, or `container.websocketService.closeSubscriberConnections`. It removes the connections' records, closes them through API Gateway, and retires tickets issued to the subscriber before the call.
+  - **Broadcast only some entity types:** `webSocket.entityTypes` on `MonoriseCore` filters the broadcast Lambda's table-stream event source to those types, so writes to other types never invoke it. A relationship is broadcast when both its types are listed.
+  - **Cheaper feed fan-out:** a feed notes which entity types it follows. A change no live feed follows skips the fan-out, and otherwise only the changed entity's relationships with feed entity types are read, instead of every relationship it has with one query each.
+  - **React:** `initializeWebSocketManager(WebSocketManager, url, { getTicket })` connects the shared socket behind `useEntitySocket`, `useMutualSocket` and `useEphemeralSocket` with a fresh ticket on every connect and reconnect.
+  - **`monorise init`** generates a ticket route that passes `subscriberId`.
+
+  Feeds of connections opened before the upgrade resume once they reconnect with a new ticket.
+
 ## 4.6.0-dev.5
 
 ### Patch Changes
