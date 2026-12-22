@@ -51,10 +51,10 @@ const { entities, refetch } = useEntities(Entity.USER);
 refetch();
 
 // Option 2: Pass forceFetch option — useful when you always want fresh data on mount
-const { entities } = useEntities(Entity.USER, { forceFetch: true });
+const { entities } = useEntities(Entity.USER, { limit: 20 }, { forceFetch: true });
 ```
 
-The `forceFetch` option works on all data-fetching hooks (`useEntities`, `useEntity`, `useMutuals`, `useTaggedEntities`, etc.).
+The `forceFetch` option works on `useEntities`, `useEntity`, `useEntityByUniqueField`, `useMutuals` and `useTaggedEntities`. It reads again once each time the component mounts, and again when what the hook reads changes, such as its ID, `params`, `limit` or `customUrl`. Meanwhile the hook keeps showing what was read before, and it stores the answer as `refetch()` does: stale-while-revalidate. Options can be written inline: a new options object with the same values doesn't read again.
 
 ### Newer copies win
 
@@ -92,7 +92,7 @@ All data-fetching hooks accept an optional `opts` parameter (`CommonOptions`) an
 
 ```ts
 {
-  forceFetch?: boolean;       // bypass cache and always fetch from API
+  forceFetch?: boolean;       // read again on each mount, showing the cache meanwhile
   isInterruptive?: boolean;   // show interruptive loading indicator
   limit?: number;             // max results per page (default: 20)
   customUrl?: string;         // override the default API URL

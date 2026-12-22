@@ -127,6 +127,22 @@ const defaultOnError = (error: ApplicationRequestError | Error) => {
   }
 };
 
+// JSON with each object's keys in sorted order, so the same values give the
+// same string whatever order they were written in. JSON can't write a BigInt,
+// which a query param may hold, so it's written as its digits.
+const stableKey = (value: unknown) =>
+  JSON.stringify(value, (_key, item) => {
+    if (typeof item === 'bigint') return item.toString();
+    return item && typeof item === 'object' && !Array.isArray(item)
+      ? Object.keys(item)
+          .sort()
+          .reduce<Record<string, unknown>>((sorted, key) => {
+            sorted[key] = item[key];
+            return sorted;
+          }, {})
+      : item;
+  });
+
 const initCoreActions = (
   monoriseStore: MonoriseStore,
   appActions: AppActions,
@@ -2063,6 +2079,29 @@ const initCoreActions = (
     return ref;
   };
 
+  // `forceFetch` on a data hook reads again once each time the component
+  // mounts, and again when what it reads changes, showing what was read
+  // before until the answer comes. `reads` holds everything that decides the
+  // request, such as its key, `customUrl` and query params; it's compared by
+  // value. Options are often written inline, a new object each render, so
+  // without this a forced read would repeat on every render, each answer
+  // causing the next. Returns, for an effect run, whether this run should
+  // force the read. Call it on every run, also one that reads nothing yet, so
+  // an ID that goes away and comes back reads again.
+  const useForceOnce = (reads: unknown[], forceFetch?: boolean) => {
+    const forcedFor = useRef<string | undefined>(undefined);
+    // Without `forceFetch` the key is never read, so it isn't built.
+    const key = forceFetch ? stableKey(reads) : '';
+    const latest = useLatestRef({ key, forceFetch });
+    // Stable, so effects can list it without running on every render.
+    return useCallback(() => {
+      const { key, forceFetch } = latest.current;
+      const force = !!forceFetch && forcedFor.current !== key;
+      if (force) forcedFor.current = key;
+      return force;
+    }, [latest]);
+  };
+
   const useMutationState = (requestKey: string) => {
     const isLoading = useLoadStore(requestKey);
     // Mutation errors are shared state. Unlike useErrorStore, this must not
@@ -2392,17 +2431,19 @@ const initCoreActions = (
     const requestKey = getEntityRequestKey('get', entityType, id);
     const isLoading = useLoadStore(requestKey);
     const error = useErrorStore(requestKey);
+    const takeForce = useForceOnce(
+      [requestKey, opts?.customUrl],
+      opts?.forceFetch,
+    );
 
     useEffect(() => {
+      const forceFetch = takeForce();
       if (id) {
-        // `forceFetch` explicit, so `latest` alone sets how the read is made
-        // and doesn't force a read on every render.
-        getEntity(entityType, id, {
-          ...opts,
-          forceFetch: opts.forceFetch ?? false,
-        });
+        // `forceFetch` is always a boolean here, so `latest` alone sets how
+        // the read is made and doesn't force one on every render.
+        getEntity(entityType, id, { ...opts, forceFetch });
       }
-    }, [id, entityType, opts]);
+    }, [id, entityType, opts, takeForce]);
 
     return {
       entity: id ? dataMap.get(id) : undefined,
@@ -2453,11 +2494,20 @@ const initCoreActions = (
     const isLoading = useLoadStore(requestKey);
     const error = useErrorStore(requestKey);
 
+    const takeForce = useForceOnce(
+      [requestKey, opts?.customUrl],
+      opts?.forceFetch,
+    );
+
     useEffect(() => {
+      const forceFetch = takeForce();
       if (value) {
-        getEntityByUniqueField(entityType, fieldName, value, opts);
+        getEntityByUniqueField(entityType, fieldName, value, {
+          ...opts,
+          forceFetch,
+        });
       }
-    }, [fieldName, value, entityType, opts]);
+    }, [fieldName, value, entityType, opts, takeForce]);
 
     return {
       entity: value ? dataMap.get(`${stateKey}`) : undefined,
@@ -2547,11 +2597,30 @@ const initCoreActions = (
       }
     }, [limit, params.limit]);
 
+    const takeForce = useForceOnce(
+      [entityType, skRange, all, limit, opts?.customUrl],
+      opts?.forceFetch,
+    );
+
     useEffect(() => {
-      if (!isFirstFetched || opts?.forceFetch) {
-        listEntities(entityType, { skRange, all, limit }, opts);
+      const force = takeForce();
+      if (!isFirstFetched || force) {
+        listEntities(
+          entityType,
+          { skRange, all, limit },
+          { ...opts, forceFetch: force },
+        );
       }
-    }, [all, entityType, skRange, opts, isFirstFetched, opts?.forceFetch, limit]);
+    }, [
+      all,
+      entityType,
+      skRange,
+      opts,
+      isFirstFetched,
+      opts?.forceFetch,
+      limit,
+      takeForce,
+    ]);
 
     // Whether the query can find anything: a type that uses `search` needs a
     // word of two or more letters. Until then the list is shown, unsearched.
@@ -2727,13 +2796,19 @@ const initCoreActions = (
     const isLoading = useLoadStore(requestKey);
     const error = useErrorStore(requestKey);
 
+    const takeForce = useForceOnce(
+      [stateKey, opts?.customUrl, opts?.limit, opts?.params, opts?.noData],
+      opts?.forceFetch,
+    );
+
     useEffect(() => {
-      if (byEntityType && entityType && byId && (!isFirstFetched || opts?.forceFetch)) {
+      const force = takeForce();
+      if (byEntityType && entityType && byId && (!isFirstFetched || force)) {
         listEntitiesByEntity(
           byEntityType,
           entityType,
           byId,
-          { ...opts, stateKey },
+          { ...opts, forceFetch: force, stateKey },
           chainEntityQuery,
         );
       }
@@ -2747,6 +2822,7 @@ const initCoreActions = (
       stateKey,
       opts?.forceFetch,
       opts?.noData,
+      takeForce,
     ]);
 
     return {
