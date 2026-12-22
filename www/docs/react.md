@@ -183,6 +183,16 @@ const {
 } = useEntity(Entity.USER, userId, opts?);
 ```
 
+A read can lag a write by a moment. When the answer must include writes this client hasn't seen, pass `latest: true`. Cases include checking whether a create or update whose response was lost went through, or reading what another user saved after a `409`. `getEntity` with `latest` always reads from the server, skipping the cache, unless you pass `forceFetch: false`:
+
+```ts
+const { data } = await getEntity(Entity.ORDER, orderId, { latest: true });
+```
+
+On `useEntity`, `latest` sets how the read is made but doesn't force one: add `forceFetch: true` to read again on mount.
+
+`latest` makes Core read strongly consistently, which costs twice the read capacity, so use it only for reads like these. With `customUrl`, the flag is sent to that endpoint as `?latest=true`, for it to honor or ignore.
+
 ### `useEntityByUniqueField`
 
 Fetch an entity by a unique field value (e.g., email).
@@ -414,7 +424,7 @@ const onSubmit = async ({ productId, quantity }: OrderForm) => {
 | `adjustEntity(entityType, id, adjustments, opts?)` | Safely increment/decrement numeric fields. Returns `{ data }` or `{ error }`. |
 | `upsertEntity(entityType, id, data, opts?)` | Insert or full replace. Returns `{ data }` or `{ error }`. |
 | `deleteEntity(entityType, id, opts?)` | Delete entity. Returns `{ data }` or `{ error }`. |
-| `getEntity(entityType, id)` | Fetch single entity (non-hook). |
+| `getEntity(entityType, id, opts?)` | Fetch single entity (non-hook). Takes [`latest`](#useentity). |
 | `listMoreEntities(entityType, opts?)` | Load next page of entities. |
 
 ### `editEntity`

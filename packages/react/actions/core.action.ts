@@ -43,6 +43,7 @@ import {
 import type {
   CommonOptions,
   CoreService,
+  GetEntityOptions,
   ListEntitiesByTagParams,
 } from '../services/core.service';
 import type { MonoriseStore } from '../store/monorise.store';
@@ -514,7 +515,7 @@ const initCoreActions = (
   const getEntity = async <T extends Entity>(
     entityType: T,
     id: string,
-    opts: CommonOptions = {},
+    opts: GetEntityOptions = {},
   ): Promise<{
     data?: CreatedEntity<T>;
     error?: ApplicationRequestError | RequestError;
@@ -527,7 +528,9 @@ const initCoreActions = (
     const requestKey = getEntityRequestKey('get', entityType, id);
     const isLoading = checkIsLoading(requestKey);
     const error = getError(requestKey);
-    const { forceFetch } = opts;
+    // `latest` asks for the latest write, so it reads from the server rather
+    // than return the cache, unless `forceFetch: false` is passed explicitly.
+    const forceFetch = opts.forceFetch ?? opts.latest;
     const onError = opts.onError ?? defaultOnError;
 
     if (!forceFetch) {
@@ -2371,7 +2374,7 @@ const initCoreActions = (
   const useEntity = <T extends Entity>(
     entityType: T,
     id?: string,
-    opts: CommonOptions = {},
+    opts: GetEntityOptions = {},
   ): {
     entity: CreatedEntity<T> | undefined;
     isLoading: boolean;
@@ -2392,7 +2395,12 @@ const initCoreActions = (
 
     useEffect(() => {
       if (id) {
-        getEntity(entityType, id, opts);
+        // `forceFetch` explicit, so `latest` alone sets how the read is made
+        // and doesn't force a read on every render.
+        getEntity(entityType, id, {
+          ...opts,
+          forceFetch: opts.forceFetch ?? false,
+        });
       }
     }, [id, entityType, opts]);
 

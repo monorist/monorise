@@ -13,10 +13,15 @@ export class GetEntityController {
       entityId: string;
     };
 
+    // `?latest=true` reads the latest write: a strongly consistent read, at
+    // twice the read capacity. A plain read can lag a write by a moment.
+    const latest = c.req.query('latest') === 'true';
+
     try {
       const entity = await this.entityRepository.getEntity(
         entityType,
         entityId,
+        latest ? { consistentRead: true } : undefined,
       );
 
       c.status(httpStatus.OK);
