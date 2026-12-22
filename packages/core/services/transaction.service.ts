@@ -491,7 +491,8 @@ export class TransactionService {
       items: TransactItems,
       events: [
         {
-          event: EVENT.CORE.MUTUAL_UPDATED(op.byEntityType, op.entityType),
+          // As MutualService.deleteMutual sends it.
+          event: EVENT.CORE.MUTUAL_DELETED(op.byEntityType, op.entityType),
           payload: {
             byEntityType: op.byEntityType,
             byEntityId: op.byEntityId,
