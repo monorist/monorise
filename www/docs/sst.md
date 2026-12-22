@@ -1,6 +1,6 @@
 # SST SDK
 
-The SST SDK (`monorise/sst`) provides infrastructure constructs for deploying monorise on AWS using [SST v3](https://sst.dev). It exports two building blocks:
+The SST SDK (`monorise/sst`) provides infrastructure constructs for deploying monorise on AWS using [SST](https://sst.dev) 4.17.1 or later. It exports two building blocks:
 
 - **`monorise.module.Core`** — the main construct that provisions the entire monorise infrastructure
 - **`monorise.block.QFunction`** — a reusable SQS + Lambda + DLQ + alarm pattern for building your own event processors
@@ -50,7 +50,7 @@ new MonoriseCore(id: string, args?: MonoriseCoreArgs)
 | `cloudwatchDashboard` | `{ enabled?: boolean }` | Disabled | Built-in CloudWatch dashboard. Enable to create it |
 | `alarms` | `boolean` | `true` | CloudWatch alarms on the dead-letter queues, search reindex errors and analytics delivery, sent to `alarmTopic` |
 | `analytics` | `AnalyticsArgs` | Disabled | Opt-in Athena analytics for canonical entity and named mutual data — see [Analytics](#analytics) |
-| `webSocket` | `{ enabled: true, entityTypes?: string[], allowUnverifiedTokens?: boolean, handler?: { memory?, timeout? } }` | Disabled | Enable WebSocket support for real-time updates. `entityTypes` limits what's broadcast, and which writes invoke the broadcast Lambda. Connections need a ticket; `allowUnverifiedTokens` accepts `?token=` for local development. In an account and region without an API Gateway CloudWatch role, the first deploy sets one; before SST 4.17.1, that stage's next deploy or removal unsets it again: see [AWS account setup](/websocket#aws-account-setup) |
+| `webSocket` | `{ enabled: true, entityTypes?: string[], allowUnverifiedTokens?: boolean, handler?: { memory?, timeout? } }` | Disabled | Enable WebSocket support for real-time updates. `entityTypes` limits what's broadcast, and which writes invoke the broadcast Lambda. Connections need a ticket; `allowUnverifiedTokens` accepts `?token=` for local development. Without `entityTypes`, `sst deploy` warns. In an account and region without an API Gateway CloudWatch role, the first deploy sets one, and it stays when the stage is removed: see [AWS account setup](/websocket#aws-account-setup) |
 
 `cloudwatchLogRetention` is passed to SST's Lambda logging configuration for the API handler, replication processor, and built-in event processors. It accepts SST's supported retention values, for example `'1 day'`, `'1 week'`, `'1 month'`, `'1 year'`, or `'forever'`.
 

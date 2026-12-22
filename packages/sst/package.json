@@ -13,7 +13,8 @@
   "scripts": {
     "sst:install": "npx sst install",
     "build": "tsup && tsc --emitDeclarationOnly --outDir dist || true",
-    "dev": "tsup --watch"
+    "dev": "tsup --watch",
+    "test": "vitest run"
   },
   "files": [
     "dist"
@@ -22,7 +23,7 @@
   "author": "",
   "license": "ISC",
   "peerDependencies": {
-    "sst": "^4.7.3"
+    "sst": "^4.17.1"
   },
   "devDependencies": {
     "@types/aws-lambda": "8.10.149"

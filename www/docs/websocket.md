@@ -57,10 +57,9 @@ API Gateway writes WebSocket access logs through a CloudWatch role that is set o
 - **A role is already set:** SST uses it and creates nothing. That's the case in a region where a REST or WebSocket API already logs, or an earlier deploy set it.
 - **No role is set:** SST creates an IAM role whose name starts with `APIGatewayPushToCloudWatchLogsRole`, and points the account at it with an `aws:apigateway:Account` resource named `<id>-websocketAPIGatewayAccountSetup`.
 
-SST has no option to skip this. What happens next depends on your SST version:
+SST has no option to skip this. Both are created with `retainOnDelete`, so removing the stage that created them, or deploying it again, leaves them in place, and the other stages and apps in the account keep logging.
 
-- **SST 4.17.1 and later:** the role and the account setting are both created with `retainOnDelete`. Removing the stage that created them, or deploying it again, leaves them in place, and the other stages and apps in the account keep logging.
-- **Earlier versions:** only the role is retained. Once the setting is in place, SST stops declaring the account resource, so the creating stage's next deploy deletes it, and so does `sst remove`. Deleting it unsets the role for every REST and WebSocket API in that region, until a later deploy sets it again with a new role. Upgrade SST, or set the role yourself as below. If a stage already set it on an earlier version, check the setting after that stage's next deploy.
+That's why `@monorise/sst` needs SST 4.17.1 or later. Before 4.17.1 only the role was retained: once the setting was in place, SST stopped declaring the account resource, so the creating stage's next deploy deleted it, and so did `sst remove`, unsetting the role for every REST and WebSocket API in that region. If a stage set it on an earlier version, check the setting after that stage's first deploy on 4.17.1 or later.
 
 To manage the role yourself, set it once per region before the first deploy, and SST leaves it alone. The role must trust `apigateway.amazonaws.com` and have the `AmazonAPIGatewayPushToCloudWatchLogs` managed policy, as SST's does. Set it in the API Gateway console's Settings, or with `aws apigateway update-account --region <region> --patch-operations op=replace,path=/cloudwatchRoleArn,value=<role ARN>`.
 
