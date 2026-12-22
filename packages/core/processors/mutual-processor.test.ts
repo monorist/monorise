@@ -1,8 +1,17 @@
 import type { SQSEvent } from 'aws-lambda';
-import { describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { createEntityConfig, createMutualConfig } from '../../base';
 import type { Entity as EntityType } from '../../base';
+import type { DbUtils } from '../data/DbUtils';
+import { MutualRepository } from '../data/Mutual';
+import { StandardError, StandardErrorCode } from '../errors/standard-error';
+import {
+  createDynamoDbClient,
+  createTestTable,
+  deleteTestTable,
+  getTableName,
+} from '../helpers/test/test-utils';
 import type { DependencyContainer } from '../services/DependencyContainer';
 import { EVENT } from '../types/event';
 import { type EventDetailBody, handler } from './mutual-processor';
@@ -166,6 +175,7 @@ function buildContainer(
   const mutualRepository = {
     createMutualLock: vi.fn().mockResolvedValue(undefined),
     deleteMutualLock: vi.fn().mockResolvedValue(undefined),
+    expireMutualLock: vi.fn().mockResolvedValue(undefined),
     listEntitiesByEntity:
       opts.listEntitiesByEntity ?? vi.fn().mockResolvedValue({ items: [] }),
     createMutualTransactItems: vi
@@ -385,6 +395,139 @@ describe('mutual-processor handler — asEntity (declarative mutualFields path)'
       existingMutualId,
     );
     expect(createEntityEventCalls(publishEvent)).toHaveLength(0);
+  });
+});
+
+describe('mutual-processor handler — its lock', () => {
+  it('lasts as long as the Lambda has left, and releases with its owner', async () => {
+    const { container, mutualRepository } = buildContainer(
+      mutualWithoutAsEntity,
+    );
+    mutualRepository.createMutualLock.mockResolvedValue('owner-1');
+
+    const result = await handler(container)(buildEvent(), {
+      getRemainingTimeInMillis: () => 30_000,
+    });
+
+    expect(result.batchItemFailures).toEqual([]);
+    expect(mutualRepository.createMutualLock).toHaveBeenCalledWith(
+      expect.objectContaining({ expiresInSeconds: 35 }),
+    );
+    expect(mutualRepository.deleteMutualLock).toHaveBeenCalledTimes(1);
+    expect(mutualRepository.deleteMutualLock).toHaveBeenCalledWith(
+      expect.objectContaining({ owner: 'owner-1' }),
+    );
+  });
+
+  it("releases nothing when it couldn't take the lock", async () => {
+    const { container, mutualRepository } = buildContainer(
+      mutualWithoutAsEntity,
+    );
+    mutualRepository.createMutualLock.mockRejectedValue(
+      new StandardError(
+        StandardErrorCode.RETRYABLE_MUTUAL_LOCK_CONFLICT,
+        'held',
+      ),
+    );
+
+    const result = await handler(container)(buildEvent());
+
+    // Retried later, and the holder's lock is left alone.
+    expect(result.batchItemFailures).toEqual([{ itemIdentifier: 'msg-1' }]);
+    expect(mutualRepository.deleteMutualLock).not.toHaveBeenCalled();
+    expect(mutualRepository.expireMutualLock).not.toHaveBeenCalled();
+  });
+
+  // A released lock keeps the event's version, so the event's retry, at the
+  // same version, would be skipped as a duplicate. Expired, it can take it.
+  it('expires its own lock, not releases it, when processing fails', async () => {
+    const { container, mutualRepository, entityRepository } = buildContainer(
+      mutualWithoutAsEntity,
+    );
+    mutualRepository.createMutualLock.mockResolvedValue('owner-2');
+    entityRepository.getEntity.mockRejectedValue(new Error('boom'));
+
+    const result = await handler(container)(buildEvent());
+
+    expect(result.batchItemFailures).toEqual([{ itemIdentifier: 'msg-1' }]);
+    expect(mutualRepository.expireMutualLock).toHaveBeenCalledWith(
+      expect.objectContaining({ owner: 'owner-2' }),
+    );
+    expect(mutualRepository.deleteMutualLock).not.toHaveBeenCalled();
+  });
+
+  it('expires its own lock when the processed event is not sent', async () => {
+    const { container, mutualRepository, publishEvent } = buildContainer(
+      mutualWithoutAsEntity,
+    );
+    mutualRepository.createMutualLock.mockResolvedValue('owner-3');
+    publishEvent.mockRejectedValue(new Error('not sent'));
+
+    const result = await handler(container)(buildEvent());
+
+    expect(result.batchItemFailures).toEqual([{ itemIdentifier: 'msg-1' }]);
+    expect(mutualRepository.expireMutualLock).toHaveBeenCalledWith(
+      expect.objectContaining({ owner: 'owner-3' }),
+    );
+    expect(mutualRepository.deleteMutualLock).not.toHaveBeenCalled();
+  });
+});
+
+// The processor against the real lock: a run that fails after taking it must
+// not leave its retry, at the same version, skipped as a duplicate.
+describe("mutual-processor handler — a failed run's retry, against the real lock", () => {
+  const TABLE_NAME = getTableName();
+  const lockClient = createDynamoDbClient();
+  // Locks read no DbUtils.
+  const lockRepo = new MutualRepository(TABLE_NAME, lockClient, {} as DbUtils);
+
+  beforeAll(async () => {
+    await createTestTable(TABLE_NAME, lockClient);
+  }, 60000);
+
+  afterAll(async () => {
+    await deleteTestTable(TABLE_NAME, lockClient);
+  }, 60000);
+
+  it('runs the retry of a run that failed after taking the lock, then skips a duplicate', async () => {
+    const getEntity = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('boom'))
+      .mockResolvedValue({ data: {} });
+    const { container, mutualRepository, publishEvent } = buildContainer(
+      mutualWithoutAsEntity,
+      { getEntity },
+    );
+    mutualRepository.createMutualLock.mockImplementation((args) =>
+      lockRepo.createMutualLock(args),
+    );
+    mutualRepository.expireMutualLock.mockImplementation((args) =>
+      lockRepo.expireMutualLock(args),
+    );
+    mutualRepository.deleteMutualLock.mockImplementation((args) =>
+      lockRepo.deleteMutualLock(args),
+    );
+    const run = handler(container);
+    const processedEvents = () =>
+      publishEvent.mock.calls.filter(
+        ([arg]) =>
+          arg.event?.DetailType ===
+          EVENT.CORE.ENTITY_MUTUAL_PROCESSED.DetailType,
+      );
+
+    // The first run fails after taking the lock, so SQS retries the event.
+    expect((await run(buildEvent())).batchItemFailures).toEqual([
+      { itemIdentifier: 'msg-1' },
+    ]);
+    expect(processedEvents()).toHaveLength(0);
+
+    // The retry, at the same version, takes the lock and runs.
+    expect((await run(buildEvent())).batchItemFailures).toEqual([]);
+    expect(processedEvents()).toHaveLength(1);
+
+    // A duplicate of the run that succeeded is skipped.
+    expect((await run(buildEvent())).batchItemFailures).toEqual([]);
+    expect(processedEvents()).toHaveLength(1);
   });
 });
 
