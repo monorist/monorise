@@ -35,6 +35,22 @@ const defaultName = (id: string, suffix: string, max: number) => {
  */
 export type EventDelivery = 'queue' | 'direct';
 
+/**
+ * `value`, or `queue` when it's left out. Throws on anything else: SST
+ * doesn't typecheck `sst.config.ts`, and a value read two ways could name a
+ * direct rule as a queue's, which EventBridge would take as the same rule.
+ */
+export const checkEventDelivery = (
+  value: EventDelivery | undefined,
+  owner: string,
+): EventDelivery => {
+  if (value === undefined) return 'queue';
+  if (value === 'queue' || value === 'direct') return value;
+  throw new Error(
+    `[monorise] ${owner}: eventDelivery must be 'queue' or 'direct', not ${JSON.stringify(value)}.`,
+  );
+};
+
 interface QFunctionArgs extends sst.aws.FunctionArgs {
   /**
    * How the bus's events reach the function: `queue` (the default) or
@@ -86,7 +102,7 @@ export class QFunction {
     this.id = id;
 
     const {
-      eventDelivery = 'queue',
+      eventDelivery: requestedDelivery,
       visibilityTimeout,
       maxBatchingWindow,
       batchSize,
@@ -96,6 +112,11 @@ export class QFunction {
       link,
       ...functionArgs
     } = args;
+    // Checked before anything is created.
+    const eventDelivery = checkEventDelivery(
+      requestedDelivery,
+      `QFunction '${id}'`,
+    );
 
     this.dlq = new sst.aws.Queue(`${id}-queue-dlq`, {
       ...(dlqName ? { transform: { queue: { name: dlqName } } } : {}),
@@ -165,8 +186,10 @@ export class QFunction {
    * retries a failed event, by default twice, a minute and then two minutes
    * later, then sends it, with the error, to the dead-letter queue. That's
    * set on the function's own invoke config, which SST makes from `retries`,
-   * so a stage switching delivery updates that one config in place, and a
-   * `transform.eventInvokeConfig` of your own still applies after it.
+   * so the function never has two configs that could overwrite each other.
+   * A stage switching delivery creates, updates or deletes that one config
+   * with `retries`, and a `transform.eventInvokeConfig` of your own still
+   * applies after it.
    */
   private directDeliveryArgs(
     functionArgs: sst.aws.FunctionArgs,

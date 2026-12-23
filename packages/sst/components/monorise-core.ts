@@ -3,7 +3,11 @@ import path from 'node:path';
 import { EVENT, SOURCE } from '../constants/event';
 import { createFunctionWidgets } from './dashboard';
 import { Analytics, type AnalyticsArgs } from './analytics';
-import { type EventDelivery, QFunction } from './q-function';
+import {
+  type EventDelivery,
+  QFunction,
+  checkEventDelivery,
+} from './q-function';
 import { SingleTable } from './single-table';
 import { checkWebSocketEntityTypes } from './websocket-entity-types';
 
@@ -248,7 +252,10 @@ export class MonoriseCore {
     /**
      * Event Processors
      */
-    const eventDelivery = args?.eventDelivery ?? 'queue';
+    const eventDelivery = checkEventDelivery(
+      args?.eventDelivery,
+      `MonoriseCore '${id}'`,
+    );
     this.eventDelivery = eventDelivery;
     // A rule's name differs by delivery: a stage switching delivery creates
     // its new rule before it removes the old one, and EventBridge treats a

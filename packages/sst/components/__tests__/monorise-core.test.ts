@@ -80,6 +80,12 @@ describe('MonoriseCore event delivery', () => {
     }
   });
 
+  it("refuses an eventDelivery other than 'queue' or 'direct'", () => {
+    expect(
+      () => new MonoriseCore('core', { eventDelivery: 'Direct' as any }),
+    ).toThrow(/MonoriseCore 'core': eventDelivery must be 'queue' or 'direct'/);
+  });
+
   it("with 'direct', subscribes the processors themselves, under rules of their own", () => {
     const core = new MonoriseCore('core', { eventDelivery: 'direct' });
 

@@ -130,6 +130,16 @@ describe('QFunction with queue delivery (the default)', () => {
   });
 });
 
+// SST doesn't typecheck sst.config.ts, so a wrong value can reach it.
+it("refuses an eventDelivery other than 'queue' or 'direct'", () => {
+  for (const eventDelivery of ['', 'Direct', 'none']) {
+    expect(
+      () => new QFunction('email', { ...args, eventDelivery } as any),
+    ).toThrow(/QFunction 'email': eventDelivery must be 'queue' or 'direct'/);
+  }
+  expect(created).toEqual([]);
+});
+
 describe('QFunction with direct delivery', () => {
   it('has no queue to poll, only the DLQ', () => {
     const fn = new QFunction('email', { ...args, eventDelivery: 'direct' });
@@ -221,6 +231,19 @@ describe('QFunction with direct delivery', () => {
       pattern,
     );
     expect(b.subscribeQueue).not.toHaveBeenCalled();
+  });
+
+  it("keeps the function's other transforms", () => {
+    const functionTransform = { memorySize: 256 };
+    new QFunction('email', {
+      ...args,
+      eventDelivery: 'direct',
+      transform: { function: functionTransform } as any,
+    });
+
+    const { transform } = ofKind('function')[0].args;
+    expect(transform.function).toBe(functionTransform);
+    expect(transform.eventInvokeConfig).toBeTypeOf('function');
   });
 
   it('exposes its function', () => {
