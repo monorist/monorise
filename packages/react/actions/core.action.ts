@@ -1075,9 +1075,11 @@ const initCoreActions = (
 
       return { data };
     } catch (err: any) {
-      // Constraint violated — refetch entity to get latest state
+      // Condition failed, usually because another write just changed the
+      // entity: read the latest write, as a plain read can still return the
+      // copy from before it.
       if (err?.response?.status === 409) {
-        await getEntity(entityType, id, { forceFetch: true });
+        await getEntity(entityType, id, { latest: true });
       }
 
       const error = toRequestError(err);

@@ -510,7 +510,7 @@ await adjustEntity(Entity.MONTHLY_SUMMARY, summaryId, {
 
 **Type safety**: Only accepts numeric fields from the entity schema. Passing a string field results in a TypeScript error.
 
-**No optimistic update**: Unlike `editEntity`, the local cache is only updated after the server confirms success. This is because adjustments may fail (condition violations) or produce different results than expected (concurrent adjustments).
+**No optimistic update**: Unlike `editEntity`, the local cache is only updated after the server confirms success. This is because adjustments may fail (condition violations) or produce different results than expected (concurrent adjustments). When the server refuses an adjustment with a `409`, `adjustEntity` reads the entity again with `latest: true`, so the cache holds the value that made it fail, not a copy from before the write that changed it.
 
 **Conditions**: Define `adjustmentConditions` in your entity config to enforce preconditions on adjustments. When defined, the `condition` option is **required** — you must specify which condition to apply.
 
