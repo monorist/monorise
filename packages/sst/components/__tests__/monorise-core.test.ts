@@ -1,0 +1,110 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import { MonoriseCore } from '../monorise-core';
+
+// Stand-ins for SST's and Pulumi's globals. Every resource records how it
+// was made; its properties are placeholders and its method calls are
+// recorded, so Core can run without Pulumi.
+type Made = { kind: string; name: string; args: any };
+type Call = { kind: string; name: string; method: string; args: any[] };
+let made: Made[] = [];
+let calls: Call[] = [];
+
+const placeholder = (kind: string, name: string, path: string): any =>
+  new Proxy(() => {}, {
+    get: (_target, prop) => {
+      if (prop === Symbol.toPrimitive || prop === 'toString') return () => path;
+      if (prop === 'then') return undefined;
+      return placeholder(kind, name, `${path}.${String(prop)}`);
+    },
+    apply: (_target, _this, args) => {
+      calls.push({ kind, name, method: path.split('.').pop() ?? '', args });
+      return placeholder(kind, name, `${path}()`);
+    },
+  });
+
+const namespace = (prefix: string): any =>
+  new Proxy(
+    {},
+    {
+      get: (_target, prop) => {
+        const path = `${prefix}.${String(prop)}`;
+        if (typeof prop === 'string' && /^[A-Z]/.test(prop)) {
+          return function Resource(name: string, args: any) {
+            made.push({ kind: path, name, args });
+            return placeholder(path, name, `${path}:${name}`);
+          };
+        }
+        return namespace(path);
+      },
+    },
+  );
+
+beforeEach(() => {
+  made = [];
+  calls = [];
+  Object.assign(globalThis, {
+    $app: { name: 'shop', stage: 'dev' },
+    sst: namespace('sst'),
+    aws: namespace('aws'),
+  });
+});
+
+const busCalls = (method: string) =>
+  calls.filter((c) => c.kind === 'sst.aws.Bus' && c.method === method);
+const madeNamed = (kind: string) =>
+  made.filter((m) => m.kind === kind).map((m) => m.name);
+
+describe('MonoriseCore event delivery', () => {
+  it('subscribes queues by default, under the names it always had', () => {
+    const core = new MonoriseCore('core');
+
+    expect(core.eventDelivery).toBe('queue');
+    expect(
+      busCalls('subscribeQueue').map(({ args: [name, , args] }) => [
+        name,
+        args.transform.rule.name,
+      ]),
+    ).toEqual([
+      ['core-mutual-queue-rule', 'shop-dev-core-mutual-rule'],
+      ['core-tag-queue-rule', 'shop-dev-core-tag-rule'],
+      ['core-tree-queue-rule', 'shop-dev-core-tree-rule'],
+    ]);
+    expect(busCalls('subscribe')).toHaveLength(0);
+    expect(madeNamed('sst.aws.Queue')).toEqual(
+      expect.arrayContaining(['mutual-queue', 'tag-queue', 'tree-queue']),
+    );
+    expect(madeNamed('aws.lambda.FunctionEventInvokeConfig')).toEqual([]);
+  });
+
+  it("with 'direct', subscribes the processors themselves, under rules of their own", () => {
+    const core = new MonoriseCore('core', { eventDelivery: 'direct' });
+
+    expect(core.eventDelivery).toBe('direct');
+    expect(
+      busCalls('subscribe').map(({ args: [name, , args] }) => [
+        name,
+        args.transform.rule.name,
+      ]),
+    ).toEqual([
+      ['core-mutual-queue-rule', 'shop-dev-core-mutual-direct'],
+      ['core-tag-queue-rule', 'shop-dev-core-tag-direct'],
+      ['core-tree-queue-rule', 'shop-dev-core-tree-direct'],
+    ]);
+    expect(busCalls('subscribeQueue')).toHaveLength(0);
+
+    const queues = madeNamed('sst.aws.Queue');
+    expect(queues).not.toEqual(expect.arrayContaining(['mutual-queue']));
+    expect(queues).toEqual(
+      expect.arrayContaining([
+        'mutual-queue-dlq',
+        'tag-queue-dlq',
+        'tree-queue-dlq',
+      ]),
+    );
+    expect(madeNamed('aws.lambda.FunctionEventInvokeConfig')).toEqual([
+      'mutual-failed-events',
+      'tag-failed-events',
+      'tree-failed-events',
+    ]);
+  });
+});

@@ -40,6 +40,8 @@ interface QFunctionArgs extends sst.aws.FunctionArgs {
    * How the bus's events reach the function: `queue` (the default) or
    * `direct`. See {@link EventDelivery}. `visibilityTimeout`,
    * `maxBatchingWindow`, `batchSize` and `queueName` apply only to `queue`.
+   * With `direct`, `retries` (0 to 2, default 2) is how many times Lambda
+   * retries a failed event before sending it to the dead-letter queue.
    */
   eventDelivery?: EventDelivery;
   visibilityTimeout?: sst.aws.QueueArgs['visibilityTimeout'];
@@ -57,7 +59,12 @@ export class QFunction {
   public readonly eventDelivery: EventDelivery;
   public readonly dlq: sst.aws.Queue;
   private readonly mainQueue?: sst.aws.Queue;
-  private function: sst.aws.Function;
+  /**
+   * The function that processes the events. With `eventDelivery: 'direct'`,
+   * any source that invokes it asynchronously gets the same retries and
+   * dead-letter queue, so it can be subscribed to sources other than a bus.
+   */
+  public readonly function: sst.aws.Function;
 
   /**
    * The SQS queue the function reads. A QFunction with
@@ -85,6 +92,7 @@ export class QFunction {
       queueName = defaultName(id, 'queue', QUEUE_NAME_MAX),
       dlqName = defaultName(id, 'dlq', QUEUE_NAME_MAX),
       link,
+      retries,
       ...functionArgs
     } = args;
 
@@ -106,6 +114,10 @@ export class QFunction {
     const ownQueue = this.mainQueue ?? this.dlq;
     this.function = new sst.aws.Function(`${id}-processor`, {
       ...functionArgs,
+      // With `direct`, the invoke config below sets the retries: SST would
+      // make a second config for the same function, and whichever AWS
+      // applied last would win, possibly without the dead-letter queue.
+      ...(this.mainQueue && retries !== undefined ? { retries } : {}),
       name:
         functionArgs.name ?? defaultName(id, 'processor', FUNCTION_NAME_MAX),
       link: (link as any[])?.length
@@ -123,11 +135,11 @@ export class QFunction {
       });
     } else {
       // EventBridge invokes the function asynchronously: Lambda retries a
-      // failed event twice, a minute and then two minutes later, and then
-      // sends it, with the error, to the dead-letter queue.
+      // failed event, by default twice, a minute and then two minutes later,
+      // and then sends it, with the error, to the dead-letter queue.
       new aws.lambda.FunctionEventInvokeConfig(`${id}-failed-events`, {
         functionName: this.function.name,
-        maximumRetryAttempts: 2,
+        maximumRetryAttempts: retries ?? 2,
         destinationConfig: { onFailure: { destination: this.dlq.arn } },
       });
     }

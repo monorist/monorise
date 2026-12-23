@@ -63,6 +63,13 @@ describe('QFunction with queue delivery (the default)', () => {
     expect(fn.queue).toBe(queue.self);
   });
 
+  it('passes retries on to the function, as before', () => {
+    new QFunction('email', { ...args, retries: 1 });
+
+    expect(ofKind('function')[0].args.retries).toBe(1);
+    expect(ofKind('invoke-config')).toHaveLength(0);
+  });
+
   it('subscribes its queue to the bus', () => {
     const fn = new QFunction('email', args);
     const b = bus();
@@ -123,6 +130,18 @@ describe('QFunction with direct delivery', () => {
       pattern,
     );
     expect(b.subscribeQueue).not.toHaveBeenCalled();
+  });
+
+  it('takes retries for its own invoke config, so SST makes no second one', () => {
+    const fn = new QFunction('email', {
+      ...args,
+      eventDelivery: 'direct',
+      retries: 0,
+    });
+
+    expect(ofKind('invoke-config')[0].args.maximumRetryAttempts).toBe(0);
+    expect(ofKind('function')[0].args).not.toHaveProperty('retries');
+    expect(fn.function).toBe(ofKind('function')[0].self);
   });
 
   it('still alarms on the DLQ', () => {

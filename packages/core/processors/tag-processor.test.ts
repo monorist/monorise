@@ -1,7 +1,7 @@
 import type { DynamoDB } from '@aws-sdk/client-dynamodb';
 import type { Entity as EntityType } from '@monorise/base';
-import type { SQSEvent } from 'aws-lambda';
-import { afterEach, expect, it, vi } from 'vitest';
+import type { EventBridgeEvent, SQSEvent } from 'aws-lambda';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Entity, EntityRepository } from '../data/Entity';
 import type { DependencyContainer } from '../services/DependencyContainer';
 import { handler } from './tag-processor';
@@ -122,5 +122,79 @@ it("uses createLock's default lifetime without a Lambda context", async () => {
   expect(tagRepository.createLock).toHaveBeenCalledWith({
     entityType,
     entityId,
+  });
+});
+
+// What DynamoDB throws when the lock's condition fails: another worker
+// holds it.
+const lockHeld = () =>
+  Object.assign(new Error('The conditional request failed'), {
+    name: 'ConditionalCheckFailedException',
+  });
+
+it('waits for a lock another worker holds, then processes the event', async () => {
+  vi.useFakeTimers();
+  try {
+    const { tagRepository, processor, run } = makeHarness();
+    tagRepository.createLock
+      .mockRejectedValueOnce(lockHeld())
+      .mockRejectedValueOnce(lockHeld());
+
+    const result = run(event);
+    await vi.runAllTimersAsync();
+
+    expect(await result).toEqual({ batchItemFailures: [] });
+    expect(tagRepository.createLock).toHaveBeenCalledTimes(3);
+    expect(processor).toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('hands the event back once the lock stays held', async () => {
+  vi.useFakeTimers();
+  try {
+    const { getItem, tagRepository, run } = makeHarness();
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    tagRepository.createLock.mockRejectedValue(lockHeld());
+
+    const result = run(event);
+    await vi.runAllTimersAsync();
+
+    expect(await result).toEqual({
+      batchItemFailures: [{ itemIdentifier: 'event-1' }],
+    });
+    expect(tagRepository.createLock).toHaveBeenCalledTimes(4);
+    expect(getItem).not.toHaveBeenCalled();
+    expect(tagRepository.deleteLock).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+describe('delivered directly, without a queue', () => {
+  const directEvent = {
+    id: 'event-1',
+    'detail-type': 'entity-updated',
+    detail: { entityType, entityId },
+  } as unknown as EventBridgeEvent<string, unknown>;
+
+  it('processes the event', async () => {
+    const { tagRepository, processor, run } = makeHarness();
+
+    expect(await run(directEvent)).toEqual({ batchItemFailures: [] });
+    expect(processor).toHaveBeenCalledTimes(2);
+    expect(tagRepository.deleteLock).toHaveBeenCalledTimes(1);
+  });
+
+  it('throws on a failure, so Lambda retries the event', async () => {
+    const { tagRepository, processor, run } = makeHarness();
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    processor.mockImplementationOnce(() => {
+      throw new Error('Tag processor failed');
+    });
+
+    await expect(run(directEvent)).rejects.toThrow(/event-1/);
+    expect(tagRepository.deleteLock).toHaveBeenCalledTimes(1);
   });
 });

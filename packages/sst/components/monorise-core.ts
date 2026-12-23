@@ -252,10 +252,11 @@ export class MonoriseCore {
     this.eventDelivery = eventDelivery;
     // A rule's name differs by delivery: a stage switching delivery creates
     // its new rule before it removes the old one, and EventBridge treats a
-    // rule with the same name as the same rule.
+    // rule with the same name as the same rule. `-direct` is no longer than
+    // `-processor`, so a prefix that fits the function names fits the rules.
     const ruleName = (processor: string) =>
       eventDelivery === 'direct'
-        ? `${namePrefix}-${processor}-direct-rule`
+        ? `${namePrefix}-${processor}-direct`
         : `${namePrefix}-${processor}-rule`;
     const mutualProcessorName = `${namePrefix}-mutual-processor`;
     const tagProcessorName = `${namePrefix}-tag-processor`;

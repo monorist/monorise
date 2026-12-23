@@ -114,6 +114,29 @@ async function batchUpdateTags({
 // later, once the lock has expired.
 const LOCK_MARGIN_SECONDS = 5;
 
+// Another worker holding the lock usually finishes within a second, so a
+// worker waits for it a few times, with jitter so that waiting workers
+// don't collide again, before handing the event back to be retried. Events
+// delivered directly each run as their own invocation, and a retry comes a
+// minute later, so a burst of updates to one entity would otherwise use up
+// its retries and land in the dead-letter queue.
+const LOCK_ATTEMPTS = 4;
+const lockWaitMs = (attempt: number) => 500 * attempt * (0.5 + Math.random());
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const isLockHeld = (err: unknown) =>
+  (err as Error)?.name === 'ConditionalCheckFailedException';
+
+async function takeLock(createLock: () => Promise<string>): Promise<string> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await createLock();
+    } catch (err) {
+      if (!isLockHeld(err) || attempt >= LOCK_ATTEMPTS) throw err;
+      await sleep(lockWaitMs(attempt));
+    }
+  }
+}
+
 export const handler =
   (container: DependencyContainer) =>
   async (
@@ -138,15 +161,18 @@ export const handler =
           continue;
         }
 
-        const owner = await container.tagRepository.createLock({
-          entityType,
-          entityId,
-          ...(context && {
-            expiresInSeconds:
-              Math.ceil(context.getRemainingTimeInMillis() / 1000) +
-              LOCK_MARGIN_SECONDS,
+        // The lifetime is worked out at each attempt, from the time left then.
+        const owner = await takeLock(() =>
+          container.tagRepository.createLock({
+            entityType,
+            entityId,
+            ...(context && {
+              expiresInSeconds:
+                Math.ceil(context.getRemainingTimeInMillis() / 1000) +
+                LOCK_MARGIN_SECONDS,
+            }),
           }),
-        });
+        );
 
         try {
           // An eventually consistent read can also miss a just-created entity.

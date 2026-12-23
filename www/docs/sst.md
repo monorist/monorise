@@ -95,11 +95,19 @@ const core = new monorise.module.Core('core', {
 
 With `direct`:
 
-- **The dead-letter queues stay**, with their alarms. Nothing polls them, so they cost nothing while empty. A message in one is Lambda's record of the failure: the event is its `requestPayload`, and the error is in `responsePayload`. To process the event again, send `requestPayload` back to the bus. SQS's redrive doesn't apply, since there's no queue to redrive to.
-- **Events for the same entity can run at the same time.** A queue hands a processor several events together, and the tag processor runs those one at a time. Delivered directly, two quick updates to one entity can run at once: one waits for the other's lock, and its tags can settle a minute later.
+- **The dead-letter queues stay**, with their alarms. Nothing polls them, so they cost nothing while empty. A message in one is Lambda's record of the failure, with the event as its `requestPayload`; the processor's logs hold the error, logged with the event. To process the event again, invoke that processor with `requestPayload`, rather than sending it to the bus, which would also deliver it to every other subscriber:
+
+  ```sh
+  aws lambda invoke --function-name shop-dev-core-tag-processor \
+    --invocation-type Event --cli-binary-format raw-in-base64-out \
+    --payload file://event.json /dev/null
+  ```
+
+  SQS's redrive doesn't apply, since there's no queue to redrive to.
+- **Events for the same entity can run at the same time.** A queue hands a processor several events together, and the tag processor runs those one at a time. Delivered directly, quick updates to one entity run at once: the tag processor waits a few seconds for another worker's lock, then hands the event back, and Lambda retries it a minute later.
 - **Bursts aren't smoothed.** Each event is its own invocation. Lambda queues the invocations it can't run yet and retries throttled ones for up to 6 hours.
 
-Switching an existing stage creates or deletes the queues, and replaces the bus rules. Messages still in a deleted queue are lost, so switch while the stage is quiet.
+Switching an existing stage creates or deletes the queues, and replaces the bus rules. Messages still in a deleted queue are lost, so switch while the stage is quiet. While it switches, both rules are live for a moment, so an event can reach a processor twice; Core's processors already handle a repeated event, since SQS can deliver one twice too.
 
 ### Analytics
 
@@ -228,7 +236,7 @@ Core's resources share one prefix, `<app>-<stage>-<id>`, so a stage's resources 
 | Table | `shop-prod-core-table` |
 | API | `shop-prod-core-api` |
 | Event bus | `shop-prod-core-bus` |
-| Its rules | `shop-prod-core-mutual-rule`, …; with `eventDelivery: 'direct'`, `shop-prod-core-mutual-direct-rule`, … |
+| Its rules | `shop-prod-core-mutual-rule`, …; with `eventDelivery: 'direct'`, `shop-prod-core-mutual-direct`, … |
 | Mutual, tag and tree queues | `shop-prod-core-mutual-queue`, …; none with `eventDelivery: 'direct'` |
 | Their dead-letter queues | `shop-prod-core-mutual-dlq`, … |
 | Replication dead-letter queue | `shop-prod-core-replicator-dlq` |
@@ -313,6 +321,7 @@ new QFunction(id: string, args: QFunctionArgs)
 | `visibilityTimeout` | `string` | — | SQS visibility timeout. `queue` only |
 | `maxBatchingWindow` | `string` | — | SQS batching window (e.g., `'1 minute'`). `queue` only |
 | `batchSize` | `number` | — | Max messages per Lambda invocation. `queue` only |
+| `retries` | `number` | `2` with `direct` | With `direct`, how many times Lambda retries a failed event (0 to 2) before sending it to the DLQ. With `queue`, passed to the function as before |
 | `alarmTopic` | `sst.aws.SnsTopic` | — | SNS topic for DLQ alarm notifications |
 | `name` | `string` | `<app>-<stage>-<id>-processor` | The function's name |
 | `queueName` | `string` | `<app>-<stage>-<id>-queue` | The queue's name. `queue` only |
@@ -327,12 +336,13 @@ const processor = new QFunction('my-processor', { ... });
 
 processor.queue          // sst.aws.Queue — the main SQS queue; throws with eventDelivery 'direct'
 processor.dlq            // sst.aws.Queue — the Dead Letter Queue
+processor.function       // sst.aws.Function — the function that processes the events
 processor.id             // string — the construct ID
 processor.eventDelivery  // 'queue' | 'direct'
 processor.subscribe(bus, name, args)  // subscribes the queue, or the function itself, to a bus
 ```
 
-`subscribe` takes the same arguments as SST's `bus.subscribeQueue`, and works with either delivery. `bus.subscribeQueue(name, processor.queue, args)` still works with `queue`.
+`subscribe` takes the bus, then the name and arguments SST's `bus.subscribeQueue` takes, and works with either delivery. `bus.subscribeQueue(name, processor.queue, args)` still works with `queue`. With `direct`, any source that invokes `processor.function` asynchronously, such as an SNS topic or another bus, gets the same retries and DLQ.
 
 If you name the rule yourself (`transform: { rule: { name } }`), give each delivery its own name. A stage switching delivery creates its new rule before it removes the old one, and EventBridge treats a rule with the same name as the same rule.
 
