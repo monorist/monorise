@@ -1,5 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { register } from 'tsx/esm/api';
 import {
   writeAnalyticsManifest,
   type AnalyticsConfig,
@@ -23,6 +25,39 @@ import {
 // (cli.ts) and the commands use it, so a check or a generated type can't
 // exist in one and not the other.
 
+let generation = 0;
+
+/**
+ * Loads modules for one generation in a tsx namespace of its own, so the
+ * configs, and everything they import, are read as they are now. Node caches
+ * an ES module for the life of the process, and `monorise dev` regenerates in
+ * one long-lived process. Records the project files loaded (not
+ * node_modules), which `monorise dev` watches.
+ */
+export type ConfigLoader = {
+  // Typed as a native import(): what a config exports is checked at runtime.
+  load: (file: string) => ReturnType<ReturnType<typeof register>['import']>;
+  imported: Set<string>;
+  done: () => Promise<void>;
+};
+
+export function freshConfigLoader(): ConfigLoader {
+  const imported = new Set<string>();
+  const scope = register({
+    namespace: `monorise-generate-${process.pid}-${++generation}`,
+    onImport: (url) => {
+      if (!url.startsWith('file:')) return;
+      const file = fileURLToPath(url);
+      if (!file.split(path.sep).includes('node_modules')) imported.add(file);
+    },
+  });
+  return {
+    load: (file) => scope.import(pathToFileURL(file).href, import.meta.url),
+    imported,
+    done: () => scope.unregister(),
+  };
+}
+
 function kebabToCamel(str: string): string {
   return str.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
 }
@@ -40,6 +75,29 @@ export async function generateConfigFile(
   projectRoot: string = process.cwd(),
   // the `search` settings of monorise.config.ts
   searchDefaults?: unknown,
+  // generateFiles passes its own, to load monorise.config.ts in the same one
+  loader?: ConfigLoader,
+): Promise<string> {
+  const ownLoader = loader ? undefined : freshConfigLoader();
+  try {
+    return await writeConfigFile(
+      configDir,
+      monoriseOutputDir,
+      projectRoot,
+      searchDefaults,
+      (loader ?? ownLoader) as ConfigLoader,
+    );
+  } finally {
+    await ownLoader?.done();
+  }
+}
+
+async function writeConfigFile(
+  configDir: string,
+  monoriseOutputDir: string,
+  projectRoot: string,
+  searchDefaults: unknown,
+  loader: ConfigLoader,
 ): Promise<string> {
   const configOutputPath = path.join(monoriseOutputDir, 'config.ts');
   const initialConfigContent = `
@@ -84,7 +142,7 @@ export default {};
 
   for (const file of files) {
     const fullPath = path.join(configDir, file);
-    const module = await import(fullPath);
+    const module = await loader.load(fullPath);
     const config = module.default;
 
     if (typeof config?.name !== 'string') {
@@ -400,11 +458,27 @@ export const wsBroadcast = coreFactory.wsBroadcast;
   return handleOutputPath;
 }
 
-// What `monorise dev` watches: the entity configs, and the policy file,
-// which lives outside them.
-export type GeneratedFrom = { configDir: string; apiKeysFile?: string };
+// What `monorise dev` watches: the entity configs, the policy file, which
+// lives outside them, and the project files the configs import.
+export type GeneratedFrom = {
+  configDir: string;
+  apiKeysFile?: string;
+  importedFiles: string[];
+};
 
 export async function generateFiles(rootPath?: string): Promise<GeneratedFrom> {
+  const loader = freshConfigLoader();
+  try {
+    return await generate(loader, rootPath);
+  } finally {
+    await loader.done();
+  }
+}
+
+async function generate(
+  loader: ConfigLoader,
+  rootPath?: string,
+): Promise<GeneratedFrom> {
   const baseDir = rootPath ? path.resolve(rootPath) : process.cwd();
   const configFilePathTS = path.join(baseDir, 'monorise.config.ts');
   const configFilePathJS = path.join(baseDir, 'monorise.config.js');
@@ -421,7 +495,7 @@ export async function generateFiles(rootPath?: string): Promise<GeneratedFrom> {
   }
 
   const projectRoot = path.dirname(configFilePath);
-  const monoriseConfigModule = await import(configFilePath);
+  const monoriseConfigModule = await loader.load(configFilePath);
   const monoriseConfig = monoriseConfigModule.default;
 
   const configDir = path.resolve(projectRoot, monoriseConfig.configDir);
@@ -441,6 +515,7 @@ export async function generateFiles(rootPath?: string): Promise<GeneratedFrom> {
     monoriseOutputDir,
     projectRoot,
     monoriseConfig.search,
+    loader,
   );
   if (apiKeysPath) {
     const policies = await validateApiKeyPoliciesFile(
@@ -464,6 +539,7 @@ export async function generateFiles(rootPath?: string): Promise<GeneratedFrom> {
   return {
     configDir,
     apiKeysFile: apiKeysPath && apiKeysFile(apiKeysPath),
+    importedFiles: [...loader.imported],
   };
 }
 
