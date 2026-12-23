@@ -177,7 +177,7 @@ The entity feed deserves a deeper explanation since it's the primary way to add 
 
 ### What a feed receives
 
-A feed follows one entity, its ticket's `entityType` and `entityId`, and the entity types in its ticket's `feedTypes`. A change to a record B, of a type the feed follows, reaches the feed only when B is the feed's entity or is directly linked to it:
+A feed follows one entity, its ticket's `entityType` and `entityId`, and the entity types in its ticket's `feedTypes`. A change to a record B, of a type the feed follows, reaches the feed only when B is the feed's entity or is directly linked to it. A deleted link doesn't count, though DynamoDB keeps its record for up to about 48 hours:
 
 - **A change to B itself** (`entity.created`, `entity.updated`, `entity.deleted`) reaches feeds whose entity is B, or is linked to B.
 - **A change to a link from A to B** (`mutual.created`, `mutual.updated`, `mutual.deleted`, carrying B's data) reaches feeds whose entity is A, or is linked to A. It updates the `A/B` relationship list in the store.
