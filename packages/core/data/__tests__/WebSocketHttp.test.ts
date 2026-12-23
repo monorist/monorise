@@ -1,5 +1,6 @@
 import { PutCommand } from '@aws-sdk/lib-dynamodb';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { marshall } from '@aws-sdk/util-dynamodb';
 import { Hono } from 'hono';
 import {
   afterAll,
@@ -504,6 +505,105 @@ describe('WebSocket tickets, connections and feeds', () => {
       } as never);
       expect(readSubscriptions).toHaveBeenCalled();
       readSubscriptions.mockRestore();
+    });
+
+    // A broadcast sends what the HTTP API returns for the record, not the
+    // stored item: no keys, index attributes or the link's copy of the other
+    // side's data.
+    it('sends the public shape of an entity and of a relationship', async () => {
+      const { data } = await issueTicket('workspace', 'w-pub', {
+        subscriberId: 'staff-pub',
+        feedTypes: [],
+        grants: {
+          entityTypes: ['channel'],
+          mutuals: [
+            {
+              byEntityType: 'channel',
+              byEntityId: 'c-pub',
+              entityType: 'message',
+            },
+          ],
+        },
+      });
+      const { connectionId } = await connectWith({ ticket: data.ticket });
+      expect(
+        await send(connectionId, 'subscribe', { entityType: 'channel' }),
+      ).toBe(200);
+      expect(
+        await send(connectionId, 'subscribe', {
+          byEntityType: 'channel',
+          byEntityId: 'c-pub',
+          mutualEntityType: 'message',
+        }),
+      ).toBe(200);
+      calls.length = 0;
+
+      const at = '2026-12-23T00:00:00.000Z';
+      const entityItem = marshall({
+        PK: 'channel#c-pub',
+        SK: '#METADATA#',
+        R1PK: 'LIST#channel',
+        entityType: 'channel',
+        entityId: 'c-pub',
+        data: { name: 'general' },
+        createdAt: at,
+        updatedAt: at,
+      });
+      const linkItem = marshall({
+        PK: 'channel#c-pub',
+        SK: 'message#m-pub',
+        R1PK: 'message#m-pub',
+        R1SK: 'channel#c-pub',
+        R2PK: 'MUTUAL#mu-pub',
+        byEntityType: 'channel',
+        byEntityId: 'c-pub',
+        byData: { name: 'general' },
+        entityType: 'message',
+        entityId: 'm-pub',
+        mutualId: 'mu-pub',
+        data: { text: 'hello' },
+        mutualData: { pinned: true },
+        createdAt: at,
+        updatedAt: at,
+        mutualUpdatedAt: at,
+      });
+      await broadcast(container)({
+        Records: [
+          { eventName: 'MODIFY', dynamodb: { NewImage: entityItem } },
+          { eventName: 'MODIFY', dynamodb: { NewImage: linkItem } },
+        ],
+      } as never);
+
+      const sent = calls
+        .filter(
+          (c) =>
+            c.command === 'PostToConnection' &&
+            c.input.ConnectionId === connectionId,
+        )
+        .map((c) => JSON.parse(c.input.Data as string));
+      expect(
+        sent.find((m) => m.type === 'entity.updated')?.payload.data,
+      ).toEqual({
+        entityType: 'channel',
+        entityId: 'c-pub',
+        data: { name: 'general' },
+        createdAt: at,
+        updatedAt: at,
+      });
+      expect(
+        sent.find((m) => m.type === 'mutual.updated')?.payload.data,
+      ).toEqual({
+        byEntityType: 'channel',
+        byEntityId: 'c-pub',
+        entityType: 'message',
+        entityId: 'm-pub',
+        mutualId: 'mu-pub',
+        data: { text: 'hello' },
+        mutualData: { pinned: true },
+        createdAt: at,
+        updatedAt: at,
+        mutualUpdatedAt: at,
+      });
     });
 
     it('reads a subscription list once per change', async () => {
