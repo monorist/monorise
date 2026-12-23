@@ -139,6 +139,20 @@ describe('parseOperations: entities', () => {
     ],
     [
       'GET',
+      '/entity/user/unique/email/a%40b.co?latest=true',
+      undefined,
+      [
+        {
+          kind: 'entity',
+          action: 'get',
+          entityType: 'user',
+          unique: { field: 'email', value: 'a@b.co' },
+          latest: true,
+        },
+      ],
+    ],
+    [
+      'GET',
       '/entity/user/unique/email/a%40b.co',
       undefined,
       [

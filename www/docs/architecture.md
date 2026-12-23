@@ -77,7 +77,7 @@ When a write is saved but an event that follows it can't be sent, even after Cor
 |--------|-------|-------------|
 | `GET` | `/entity/:entityType` | List entities (paginated, `?limit=20&query=...`) |
 | `POST` | `/entity/:entityType` | Create entity |
-| `GET` | `/entity/:entityType/unique/:field/:value` | Get entity by unique field |
+| `GET` | `/entity/:entityType/unique/:field/:value` | Get entity by unique field. This reads the unique value's copy of the entity, which can lag a write by a moment. `?latest=true` reads the entity that holds the value now, strongly consistently (about four times the read capacity) |
 | `GET` | `/entity/:entityType/:entityId` | Get entity by ID. `?latest=true` reads the latest write (a strongly consistent read, at twice the read capacity) |
 | `PUT` | `/entity/:entityType/:entityId` | Upsert entity: sets the given fields, creating the entity if it doesn't exist |
 | `PATCH` | `/entity/:entityType/:entityId` | Update entity (partial); supports optional named `$condition` |

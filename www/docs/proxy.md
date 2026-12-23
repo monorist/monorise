@@ -155,7 +155,7 @@ Rules are written against operations, not URLs, so a different request shape can
 
 | Request | Operations |
 |---|---|
-| `GET /entity/:type/:id`, `GET /entity/:type/unique/:field/:value` | `get` on the entity; a get by ID with `?latest=true` has `latest: true` |
+| `GET /entity/:type/:id`, `GET /entity/:type/unique/:field/:value` | `get` on the entity; a get with `?latest=true` has `latest: true` |
 | `GET /entity/:type`, `GET /tag/:type/:tag` | `list` on the entity, with its `query`, `start`, `end`, `limit` and `lastKey`, and a tag listing's `tag` and `group` |
 | `POST /entity/:type` | `create` |
 | `PATCH /entity/:type/:id` | `update` |
