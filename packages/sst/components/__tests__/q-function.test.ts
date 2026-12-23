@@ -63,6 +63,51 @@ describe('QFunction with queue delivery (the default)', () => {
     expect(fn.queue).toBe(queue.self);
   });
 
+  // Everything a queue stage deploys, so a change to it shows here.
+  it('makes the same resources with the same args as before', () => {
+    const topic = { arn: 'arn:topic' };
+    new QFunction('email', {
+      ...args,
+      memory: '256 MB',
+      visibilityTimeout: '45 seconds',
+      maxBatchingWindow: '5 seconds',
+      batchSize: 5,
+      alarmTopic: topic as any,
+      link: [{ name: 'table' }],
+    });
+
+    expect(created.map((c) => [c.kind, c.name])).toEqual([
+      ['queue', 'email-queue-dlq'],
+      ['queue', 'email-queue'],
+      ['function', 'email-processor'],
+      ['alarm', 'email-dlq-message-alarm'],
+    ]);
+    const [dlq, queue] = ofKind('queue');
+    expect(dlq.args).toEqual({
+      transform: { queue: { name: 'shop-dev-email-dlq' } },
+    });
+    expect(queue.args).toEqual({
+      visibilityTimeout: '45 seconds',
+      dlq: dlq.self.arn,
+      transform: { queue: { name: 'shop-dev-email-queue' } },
+    });
+    expect(ofKind('function')[0].args).toEqual({
+      handler: 'src/email.handler',
+      memory: '256 MB',
+      name: 'shop-dev-email-processor',
+      link: [queue.self, { name: 'table' }],
+    });
+    expect(queue.self.subscribe).toHaveBeenCalledWith(
+      'arn:function:email-processor',
+      { batch: { partialResponses: true, window: '5 seconds', size: 5 } },
+    );
+    expect(ofKind('alarm')[0].args).toMatchObject({
+      name: 'shop-dev-email-dlq-alarm',
+      dimensions: { QueueName: 'email-queue-dlq-physical' },
+      alarmActions: ['arn:topic'],
+    });
+  });
+
   it('passes retries on to the function, as before', () => {
     new QFunction('email', { ...args, retries: 1 });
 
@@ -94,17 +139,63 @@ describe('QFunction with direct delivery', () => {
     expect(() => fn.queue).toThrow(/eventDelivery 'direct' and no queue/);
   });
 
-  it('retries a failed event twice, then sends it to the DLQ', () => {
+  // What SST's transform helper does with a function transform.
+  const invokeConfigOf = (functionArgs: any) => {
+    const configArgs: any = {
+      functionName: 'fn',
+      maximumRetryAttempts: functionArgs.retries,
+    };
+    functionArgs.transform.eventInvokeConfig(configArgs, {}, 'config');
+    return configArgs;
+  };
+
+  it("retries a failed event twice, then sends it to the DLQ, through the function's own invoke config", () => {
     const fn = new QFunction('email', { ...args, eventDelivery: 'direct' });
 
-    const [config] = ofKind('invoke-config');
-    expect(config.args).toEqual({
-      functionName: ofKind('function')[0].self.name,
+    const functionArgs = ofKind('function')[0].args;
+    expect(invokeConfigOf(functionArgs)).toEqual({
+      functionName: 'fn',
       maximumRetryAttempts: 2,
       destinationConfig: { onFailure: { destination: fn.dlq.arn } },
     });
+    // One config only: SST makes it from `retries`.
+    expect(ofKind('invoke-config')).toHaveLength(0);
     // Lambda sends to the DLQ with the function's role.
-    expect(ofKind('function')[0].args.link).toEqual([fn.dlq]);
+    expect(functionArgs.link).toEqual([fn.dlq]);
+  });
+
+  it('applies an eventInvokeConfig transform of your own after its own', () => {
+    new QFunction('email', {
+      ...args,
+      eventDelivery: 'direct',
+      retries: 0,
+      transform: { eventInvokeConfig: { maximumEventAgeInSeconds: 3600 } },
+    });
+    new QFunction('sms', {
+      ...args,
+      eventDelivery: 'direct',
+      transform: {
+        eventInvokeConfig: (configArgs: any) => {
+          configArgs.qualifier = 'live';
+          return undefined;
+        },
+      },
+    });
+
+    const [email, sms] = ofKind('function').map((f) => invokeConfigOf(f.args));
+    expect(email).toMatchObject({
+      maximumRetryAttempts: 0,
+      maximumEventAgeInSeconds: 3600,
+      destinationConfig: {
+        onFailure: { destination: 'arn:queue:email-queue-dlq' },
+      },
+    });
+    expect(sms).toMatchObject({
+      qualifier: 'live',
+      destinationConfig: {
+        onFailure: { destination: 'arn:queue:sms-queue-dlq' },
+      },
+    });
   });
 
   it("keeps the function's own links", () => {
@@ -132,15 +223,9 @@ describe('QFunction with direct delivery', () => {
     expect(b.subscribeQueue).not.toHaveBeenCalled();
   });
 
-  it('takes retries for its own invoke config, so SST makes no second one', () => {
-    const fn = new QFunction('email', {
-      ...args,
-      eventDelivery: 'direct',
-      retries: 0,
-    });
+  it('exposes its function', () => {
+    const fn = new QFunction('email', { ...args, eventDelivery: 'direct' });
 
-    expect(ofKind('invoke-config')[0].args.maximumRetryAttempts).toBe(0);
-    expect(ofKind('function')[0].args).not.toHaveProperty('retries');
     expect(fn.function).toBe(ofKind('function')[0].self);
   });
 

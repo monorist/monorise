@@ -132,44 +132,18 @@ const lockHeld = () =>
     name: 'ConditionalCheckFailedException',
   });
 
-it('waits for a lock another worker holds, then processes the event', async () => {
-  vi.useFakeTimers();
-  try {
-    const { tagRepository, processor, run } = makeHarness();
-    tagRepository.createLock
-      .mockRejectedValueOnce(lockHeld())
-      .mockRejectedValueOnce(lockHeld());
+// A queue's batch runs its records one after another, so waits would add up
+// past the function's timeout: a held lock fails the record at once.
+it('through a queue, hands back a record whose lock is held without waiting', async () => {
+  const { getItem, tagRepository, run } = makeHarness();
+  vi.spyOn(console, 'log').mockImplementation(() => {});
+  tagRepository.createLock.mockRejectedValue(lockHeld());
 
-    const result = run(event);
-    await vi.runAllTimersAsync();
-
-    expect(await result).toEqual({ batchItemFailures: [] });
-    expect(tagRepository.createLock).toHaveBeenCalledTimes(3);
-    expect(processor).toHaveBeenCalled();
-  } finally {
-    vi.useRealTimers();
-  }
-});
-
-it('hands the event back once the lock stays held', async () => {
-  vi.useFakeTimers();
-  try {
-    const { getItem, tagRepository, run } = makeHarness();
-    vi.spyOn(console, 'log').mockImplementation(() => {});
-    tagRepository.createLock.mockRejectedValue(lockHeld());
-
-    const result = run(event);
-    await vi.runAllTimersAsync();
-
-    expect(await result).toEqual({
-      batchItemFailures: [{ itemIdentifier: 'event-1' }],
-    });
-    expect(tagRepository.createLock).toHaveBeenCalledTimes(4);
-    expect(getItem).not.toHaveBeenCalled();
-    expect(tagRepository.deleteLock).not.toHaveBeenCalled();
-  } finally {
-    vi.useRealTimers();
-  }
+  expect(await run(event)).toEqual({
+    batchItemFailures: [{ itemIdentifier: 'event-1' }],
+  });
+  expect(tagRepository.createLock).toHaveBeenCalledTimes(1);
+  expect(getItem).not.toHaveBeenCalled();
 });
 
 describe('delivered directly, without a queue', () => {
@@ -196,5 +170,52 @@ describe('delivered directly, without a queue', () => {
 
     await expect(run(directEvent)).rejects.toThrow(/event-1/);
     expect(tagRepository.deleteLock).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits for a lock another worker holds, then processes the event', async () => {
+    vi.useFakeTimers();
+    try {
+      const { tagRepository, processor, run } = makeHarness();
+      tagRepository.createLock
+        .mockRejectedValueOnce(lockHeld())
+        .mockRejectedValueOnce(lockHeld());
+
+      const result = run(directEvent);
+      await vi.runAllTimersAsync();
+
+      expect(await result).toEqual({ batchItemFailures: [] });
+      expect(tagRepository.createLock).toHaveBeenCalledTimes(3);
+      expect(processor).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('throws after four tries if the lock stays held', async () => {
+    vi.useFakeTimers();
+    try {
+      const { getItem, tagRepository, run } = makeHarness();
+      vi.spyOn(console, 'log').mockImplementation(() => {});
+      tagRepository.createLock.mockRejectedValue(lockHeld());
+
+      const result = run(directEvent).catch((err: unknown) => err);
+      await vi.runAllTimersAsync();
+
+      expect(await result).toBeInstanceOf(Error);
+      expect(tagRepository.createLock).toHaveBeenCalledTimes(4);
+      expect(getItem).not.toHaveBeenCalled();
+      expect(tagRepository.deleteLock).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('waits only for a held lock, not on other errors', async () => {
+    const { tagRepository, run } = makeHarness();
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    tagRepository.createLock.mockRejectedValue(new Error('throttled'));
+
+    await expect(run(directEvent)).rejects.toThrow(/event-1/);
+    expect(tagRepository.createLock).toHaveBeenCalledTimes(1);
   });
 });

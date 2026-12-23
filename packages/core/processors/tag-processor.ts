@@ -5,6 +5,7 @@ import { StandardError, StandardErrorCode } from '../errors/standard-error';
 import {
   type ProcessorEvent,
   deliveredRecords,
+  isQueueDelivery,
   parseSQSBusEvent,
   reportFailures,
 } from '../helpers/event';
@@ -114,24 +115,30 @@ async function batchUpdateTags({
 // later, once the lock has expired.
 const LOCK_MARGIN_SECONDS = 5;
 
-// Another worker holding the lock usually finishes within a second, so a
-// worker waits for it a few times, with jitter so that waiting workers
-// don't collide again, before handing the event back to be retried. Events
-// delivered directly each run as their own invocation, and a retry comes a
-// minute later, so a burst of updates to one entity would otherwise use up
-// its retries and land in the dead-letter queue.
+// Delivered directly, each event runs as its own invocation and its retry
+// comes a minute later, so a burst of updates to one entity would use up its
+// retries and land in the dead-letter queue. Another worker holding the lock
+// usually finishes within a second, so a direct event waits for it a few
+// times, at most about 4.5 seconds, with jitter so that waiting workers don't
+// collide again. Through a queue it fails at once, as it always has: a batch
+// runs its records one after another, so waits would add up past the
+// function's timeout, and SQS retries the record after its visibility
+// timeout.
 const LOCK_ATTEMPTS = 4;
 const lockWaitMs = (attempt: number) => 500 * attempt * (0.5 + Math.random());
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const isLockHeld = (err: unknown) =>
   (err as Error)?.name === 'ConditionalCheckFailedException';
 
-async function takeLock(createLock: () => Promise<string>): Promise<string> {
+async function takeLock(
+  createLock: () => Promise<string>,
+  attempts: number,
+): Promise<string> {
   for (let attempt = 1; ; attempt++) {
     try {
       return await createLock();
     } catch (err) {
-      if (!isLockHeld(err) || attempt >= LOCK_ATTEMPTS) throw err;
+      if (!isLockHeld(err) || attempt >= attempts) throw err;
       await sleep(lockWaitMs(attempt));
     }
   }
@@ -162,16 +169,18 @@ export const handler =
         }
 
         // The lifetime is worked out at each attempt, from the time left then.
-        const owner = await takeLock(() =>
-          container.tagRepository.createLock({
-            entityType,
-            entityId,
-            ...(context && {
-              expiresInSeconds:
-                Math.ceil(context.getRemainingTimeInMillis() / 1000) +
-                LOCK_MARGIN_SECONDS,
+        const owner = await takeLock(
+          () =>
+            container.tagRepository.createLock({
+              entityType,
+              entityId,
+              ...(context && {
+                expiresInSeconds:
+                  Math.ceil(context.getRemainingTimeInMillis() / 1000) +
+                  LOCK_MARGIN_SECONDS,
+              }),
             }),
-          }),
+          isQueueDelivery(ev) ? 1 : LOCK_ATTEMPTS,
         );
 
         try {

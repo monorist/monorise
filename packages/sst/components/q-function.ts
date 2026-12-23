@@ -41,7 +41,8 @@ interface QFunctionArgs extends sst.aws.FunctionArgs {
    * `direct`. See {@link EventDelivery}. `visibilityTimeout`,
    * `maxBatchingWindow`, `batchSize` and `queueName` apply only to `queue`.
    * With `direct`, `retries` (0 to 2, default 2) is how many times Lambda
-   * retries a failed event before sending it to the dead-letter queue.
+   * retries a failed event before sending it to the dead-letter queue, and a
+   * `role` of your own needs `sqs:SendMessage` on the dead-letter queue.
    */
   eventDelivery?: EventDelivery;
   visibilityTimeout?: sst.aws.QueueArgs['visibilityTimeout'];
@@ -61,8 +62,9 @@ export class QFunction {
   private readonly mainQueue?: sst.aws.Queue;
   /**
    * The function that processes the events. With `eventDelivery: 'direct'`,
-   * any source that invokes it asynchronously gets the same retries and
-   * dead-letter queue, so it can be subscribed to sources other than a bus.
+   * another source that invokes it asynchronously with EventBridge events,
+   * such as a rule on another bus, gets the same retries and dead-letter
+   * queue.
    */
   public readonly function: sst.aws.Function;
 
@@ -92,7 +94,6 @@ export class QFunction {
       queueName = defaultName(id, 'queue', QUEUE_NAME_MAX),
       dlqName = defaultName(id, 'dlq', QUEUE_NAME_MAX),
       link,
-      retries,
       ...functionArgs
     } = args;
 
@@ -114,10 +115,7 @@ export class QFunction {
     const ownQueue = this.mainQueue ?? this.dlq;
     this.function = new sst.aws.Function(`${id}-processor`, {
       ...functionArgs,
-      // With `direct`, the invoke config below sets the retries: SST would
-      // make a second config for the same function, and whichever AWS
-      // applied last would win, possibly without the dead-letter queue.
-      ...(this.mainQueue && retries !== undefined ? { retries } : {}),
+      ...(this.mainQueue ? {} : this.directDeliveryArgs(functionArgs)),
       name:
         functionArgs.name ?? defaultName(id, 'processor', FUNCTION_NAME_MAX),
       link: (link as any[])?.length
@@ -125,24 +123,13 @@ export class QFunction {
         : [ownQueue],
     });
 
-    if (this.mainQueue) {
-      this.mainQueue.subscribe(this.function.arn, {
-        batch: {
-          partialResponses: true,
-          window: maxBatchingWindow,
-          size: batchSize,
-        },
-      });
-    } else {
-      // EventBridge invokes the function asynchronously: Lambda retries a
-      // failed event, by default twice, a minute and then two minutes later,
-      // and then sends it, with the error, to the dead-letter queue.
-      new aws.lambda.FunctionEventInvokeConfig(`${id}-failed-events`, {
-        functionName: this.function.name,
-        maximumRetryAttempts: retries ?? 2,
-        destinationConfig: { onFailure: { destination: this.dlq.arn } },
-      });
-    }
+    this.mainQueue?.subscribe(this.function.arn, {
+      batch: {
+        partialResponses: true,
+        window: maxBatchingWindow,
+        size: batchSize,
+      },
+    });
 
     if (alarmTopic) {
       const dlqMessageAlarm = new aws.cloudwatch.MetricAlarm(
@@ -171,6 +158,34 @@ export class QFunction {
         },
       );
     }
+  }
+
+  /**
+   * EventBridge invokes a directly delivered function asynchronously: Lambda
+   * retries a failed event, by default twice, a minute and then two minutes
+   * later, then sends it, with the error, to the dead-letter queue. That's
+   * set on the function's own invoke config, which SST makes from `retries`,
+   * so a stage switching delivery updates that one config in place, and a
+   * `transform.eventInvokeConfig` of your own still applies after it.
+   */
+  private directDeliveryArgs(
+    functionArgs: sst.aws.FunctionArgs,
+  ): Partial<sst.aws.FunctionArgs> {
+    const own = functionArgs.transform?.eventInvokeConfig;
+    return {
+      retries: functionArgs.retries ?? 2,
+      transform: {
+        ...functionArgs.transform,
+        eventInvokeConfig: (configArgs, opts, name) => {
+          configArgs.destinationConfig = {
+            onFailure: { destination: this.dlq.arn },
+          };
+          if (typeof own === 'function') own(configArgs, opts, name);
+          else Object.assign(configArgs, own);
+          return undefined;
+        },
+      },
+    };
   }
 
   /**

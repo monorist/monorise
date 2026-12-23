@@ -74,6 +74,10 @@ describe('MonoriseCore event delivery', () => {
       expect.arrayContaining(['mutual-queue', 'tag-queue', 'tree-queue']),
     );
     expect(madeNamed('aws.lambda.FunctionEventInvokeConfig')).toEqual([]);
+    for (const m of made.filter((m) => m.name.endsWith('-processor'))) {
+      expect(m.args).not.toHaveProperty('retries');
+      expect(m.args).not.toHaveProperty('transform');
+    }
   });
 
   it("with 'direct', subscribes the processors themselves, under rules of their own", () => {
@@ -101,10 +105,17 @@ describe('MonoriseCore event delivery', () => {
         'tree-queue-dlq',
       ]),
     );
-    expect(madeNamed('aws.lambda.FunctionEventInvokeConfig')).toEqual([
-      'mutual-failed-events',
-      'tag-failed-events',
-      'tree-failed-events',
+    // Each processor retries through its own invoke config.
+    const processors = made.filter(
+      (m) => m.kind === 'sst.aws.Function' && m.name.endsWith('-processor'),
+    );
+    expect(processors.map((m) => [m.name, m.args.retries])).toEqual([
+      ['mutual-processor', 2],
+      ['tag-processor', 2],
+      ['tree-processor', 2],
     ]);
+    for (const { args } of processors) {
+      expect(args.transform.eventInvokeConfig).toBeTypeOf('function');
+    }
   });
 });

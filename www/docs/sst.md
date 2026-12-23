@@ -104,7 +104,7 @@ With `direct`:
   ```
 
   SQS's redrive doesn't apply, since there's no queue to redrive to.
-- **Events for the same entity can run at the same time.** A queue hands a processor several events together, and the tag processor runs those one at a time. Delivered directly, quick updates to one entity run at once: the tag processor waits a few seconds for another worker's lock, then hands the event back, and Lambda retries it a minute later.
+- **Every event runs on its own.** A queue hands a processor up to 10 events at a time, and the tag processor runs a batch's events one after another, though batches can run at the same time. Delivered directly, quick updates to one entity all run at once: the tag processor waits up to a few seconds for another worker's lock, then hands the event back, and Lambda retries it a minute later.
 - **Bursts aren't smoothed.** Each event is its own invocation. Lambda queues the invocations it can't run yet and retries throttled ones for up to 6 hours.
 
 Switching an existing stage creates or deletes the queues, and replaces the bus rules. Messages still in a deleted queue are lost, so switch while the stage is quiet. While it switches, both rules are live for a moment, so an event can reach a processor twice; Core's processors already handle a repeated event, since SQS can deliver one twice too.
@@ -342,7 +342,9 @@ processor.eventDelivery  // 'queue' | 'direct'
 processor.subscribe(bus, name, args)  // subscribes the queue, or the function itself, to a bus
 ```
 
-`subscribe` takes the bus, then the name and arguments SST's `bus.subscribeQueue` takes, and works with either delivery. `bus.subscribeQueue(name, processor.queue, args)` still works with `queue`. With `direct`, any source that invokes `processor.function` asynchronously, such as an SNS topic or another bus, gets the same retries and DLQ.
+`subscribe` takes the bus, then the name and arguments SST's `bus.subscribeQueue` takes, and works with either delivery. `bus.subscribeQueue(name, processor.queue, args)` still works with `queue`. With `direct`, another source that invokes `processor.function` asynchronously with EventBridge events, such as a rule on another bus, gets the same retries and DLQ.
+
+With `direct`, Lambda sends failed events to the DLQ with the function's role. `QFunction` links the DLQ for that, but SST adds no linked permissions to a `role` of your own: give it `sqs:SendMessage` on the DLQ, or the deploy fails.
 
 If you name the rule yourself (`transform: { rule: { name } }`), give each delivery its own name. A stage switching delivery creates its new rule before it removes the old one, and EventBridge treats a rule with the same name as the same rule.
 
@@ -374,7 +376,7 @@ export const handler = async (event: ProcessorEvent) => {
 };
 ```
 
-`deliveredRecords` returns SQS records either way: an event delivered directly becomes one record whose `body` is the event and whose `messageId` is the event's ID. `reportFailures` returns `{ batchItemFailures }` for a queue, and throws for a failed direct event, so Lambda retries it.
+`deliveredRecords` returns SQS records either way: an event delivered directly becomes one record whose `body` is the event and whose `messageId` is the event's ID. It reads SQS messages and EventBridge events only, and throws on anything else, such as an SNS or S3 event. `reportFailures` returns `{ batchItemFailures }` for a queue, and throws for a failed direct event, so Lambda retries it.
 
 ### Names
 

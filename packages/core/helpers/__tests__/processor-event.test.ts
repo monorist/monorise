@@ -43,6 +43,18 @@ describe('deliveredRecords', () => {
     expect(records[0].messageId).toBe('event-1');
   });
 
+  // SNS and S3 events have Records too, without a message body.
+  it('throws on an event it does not read, so its failure is not lost', () => {
+    const snsEvent = {
+      Records: [{ EventSource: 'aws:sns', Sns: { Message: '{}' } }],
+    } as unknown as SQSEvent;
+
+    expect(() => deliveredRecords(snsEvent)).toThrow(
+      /SQS messages or an EventBridge event/,
+    );
+    expect(() => deliveredRecords({} as unknown as SQSEvent)).toThrow();
+  });
+
   it('reads the same either way', () => {
     const [direct] = deliveredRecords(busEvent);
     const [queued] = deliveredRecords(sqsEvent);
@@ -66,6 +78,14 @@ describe('reportFailures', () => {
     expect(reportFailures(sqsEvent, failures)).toEqual({
       batchItemFailures: failures,
     });
+  });
+
+  it("throws for a failure in an SNS event, which Lambda doesn't read failures from", () => {
+    const snsEvent = {
+      Records: [{ EventSource: 'aws:sns', Sns: { Message: '{}' } }],
+    } as unknown as SQSEvent;
+
+    expect(() => reportFailures(snsEvent, [{ itemIdentifier: 'x' }])).toThrow();
   });
 
   it('returns nothing to retry for a direct event that succeeded', () => {

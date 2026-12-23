@@ -48,20 +48,33 @@ export function parseSQSBusEvent<T>(
  */
 export type ProcessorEvent = SQSEvent | EventBridgeEvent<string, unknown>;
 
-const isQueueDelivery = (ev: ProcessorEvent): ev is SQSEvent =>
-  Array.isArray((ev as SQSEvent).Records);
+/**
+ * Whether `ev` is a batch of SQS messages. SNS and S3 events also have
+ * `Records`, but theirs carry no message `body`.
+ */
+export const isQueueDelivery = (ev: ProcessorEvent): ev is SQSEvent =>
+  Array.isArray((ev as SQSEvent).Records) &&
+  (ev as SQSEvent).Records.every((record) => typeof record?.body === 'string');
+
+const isBusEvent = (
+  ev: ProcessorEvent,
+): ev is EventBridgeEvent<string, unknown> =>
+  typeof (ev as EventBridgeEvent<string, unknown>)['detail-type'] === 'string';
 
 /**
  * The records to process, shaped as SQS records either way. An event that
  * EventBridge delivered directly becomes one record whose `body` is the event
- * and whose `messageId` is the event's ID.
+ * and whose `messageId` is the event's ID. Throws on anything else, such as
+ * an SNS or S3 event, so that a failure can't go unreported.
  */
 export function deliveredRecords(
   ev: ProcessorEvent,
 ): Pick<SQSRecord, 'messageId' | 'body'>[] {
-  return isQueueDelivery(ev)
-    ? ev.Records
-    : [{ messageId: ev.id, body: JSON.stringify(ev) }];
+  if (isQueueDelivery(ev)) return ev.Records;
+  if (isBusEvent(ev)) return [{ messageId: ev.id, body: JSON.stringify(ev) }];
+  throw new Error(
+    '[monorise] Expected a batch of SQS messages or an EventBridge event.',
+  );
 }
 
 /**
