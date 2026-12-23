@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { act, renderHook } from '@testing-library/react';
+import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { initMonoriseStore } from '../../store/monorise.store';
 import { initWebSocketActions } from '../websocket.action';
@@ -13,12 +13,20 @@ const managers = vi.hoisted(
       url: string;
       emit: (state: State) => void;
       disconnect: () => void;
+      getState: () => State;
+      // Ephemeral channels subscribed, sends, and incoming messages.
+      ephemeral: Set<string>;
+      sent: { channel: string; data: unknown }[];
+      message: (msg: unknown) => void;
     }[],
 );
 vi.mock('../../websocket', () => ({
   WebSocketManager: class {
     disableAutoReconnect = false;
     private stateHandlers: ((state: State) => void)[] = [];
+    private messageHandlers: ((msg: unknown) => void)[] = [];
+    ephemeral = new Set<string>();
+    sent: { channel: string; data: unknown }[] = [];
     private state: State = 'disconnected';
     constructor(public url: string) {
       managers.push(this as never);
@@ -27,8 +35,22 @@ vi.mock('../../websocket', () => ({
       this.stateHandlers.push(handler);
       return () => {};
     }
-    onMessage() {
+    onMessage(handler: (msg: unknown) => void) {
+      this.messageHandlers.push(handler);
       return () => {};
+    }
+    message(msg: unknown) {
+      for (const handler of this.messageHandlers) handler(msg);
+    }
+    subscribeEphemeral(channel: string) {
+      this.ephemeral.add(channel);
+      return `ephemeral:${channel}`;
+    }
+    unsubscribeEphemeral(subKey: string) {
+      this.ephemeral.delete(subKey.replace(/^ephemeral:/, ''));
+    }
+    sendEphemeral(channel: string, data: unknown) {
+      this.sent.push({ channel, data });
     }
     connect() {
       this.state = 'connecting';
@@ -106,7 +128,7 @@ const setup = (
   );
   const refetched = () =>
     refetchMutuals.mock.calls.map(([by, type, id]) => `${by}/${id}/${type}`);
-  return { hook, refetchMutuals, refetched, onConnected, fetchMock };
+  return { hook, actions, refetchMutuals, refetched, onConnected, fetchMock };
 };
 
 // Lets the ticket fetch and the dynamic import settle.
@@ -138,6 +160,7 @@ describe('useEntityFeed', () => {
   });
 
   afterEach(() => {
+    cleanup();
     vi.useRealTimers();
     vi.unstubAllGlobals();
   });
@@ -287,5 +310,149 @@ describe('useEntityFeed', () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(hook.result.current.error?.code).toBe('TICKET_UNAUTHORIZED');
+  });
+});
+
+// With no shared socket (initializeWebSocketManager), useEphemeralSocket uses
+// the most recently mounted feed's connection, so an app with a feed needs no
+// second socket. How apps call either hook doesn't change.
+describe('useEphemeralSocket over a feed', () => {
+  beforeEach(() => {
+    managers.length = 0;
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  const typing = (id: string, channel = 'typing:c1', senderId = 'u2') => ({
+    type: 'ephemeral',
+    id,
+    payload: { channel, data: { typing: true }, senderId },
+  });
+
+  it("subscribes, sends and receives on the feed's connection", async () => {
+    const { actions } = setup();
+    await settle();
+    await act(async () => latest().emit('connected'));
+    const onMessage = vi.fn();
+    const ephemeral = renderHook(() =>
+      actions.useEphemeralSocket('typing:c1', { onMessage }),
+    );
+
+    expect(ephemeral.result.current.isSubscribed).toBe(true);
+    expect([...latest().ephemeral]).toEqual(['typing:c1']);
+
+    act(() => ephemeral.result.current.send({ typing: true }));
+    expect(latest().sent).toEqual([
+      { channel: 'typing:c1', data: { typing: true } },
+    ]);
+
+    await act(async () => latest().message(typing('e1')));
+    await act(async () => latest().message(typing('e2', 'typing:other')));
+    expect(onMessage).toHaveBeenCalledTimes(1);
+    expect(onMessage).toHaveBeenCalledWith({ typing: true }, 'u2');
+  });
+
+  // A child's effects run before its parent's, so the hook often starts
+  // before the feed, whose socket exists only once its ticket arrives.
+  it('waits for a feed mounted after it', async () => {
+    const { monoriseStore: store } = initMonoriseStore();
+    const early = initWebSocketActions(store, {
+      listEntities: vi.fn(),
+      listEntitiesByEntity: vi.fn(),
+      refetchMutuals: vi.fn(),
+    });
+    const ephemeral = renderHook(() => early.useEphemeralSocket('typing:c1'));
+    expect(ephemeral.result.current.isSubscribed).toBe(false);
+
+    setup();
+    await settle();
+
+    expect(ephemeral.result.current.isSubscribed).toBe(true);
+    expect([...latest().ephemeral]).toEqual(['typing:c1']);
+  });
+
+  it('carries its channels over to each new socket the feed opens', async () => {
+    const { actions } = setup();
+    await settle();
+    await act(async () => latest().emit('connected'));
+    const onMessage = vi.fn();
+    renderHook(() => actions.useEphemeralSocket('typing:c1', { onMessage }));
+
+    // A drop, then the reconnect's new socket.
+    await act(async () => latest().emit('disconnected'));
+    await waitSteps(5_000);
+    expect(managers).toHaveLength(2);
+    expect([...latest().ephemeral]).toEqual(['typing:c1']);
+
+    await act(async () => latest().emit('connected'));
+    await act(async () => latest().message(typing('e1')));
+    expect(onMessage).toHaveBeenCalledTimes(1);
+  });
+
+  // While a renewal's socket opens beside the old one, both deliver.
+  it('passes on a message once when two of the feed’s sockets deliver it', async () => {
+    const { actions } = setup();
+    await settle();
+    await act(async () => latest().emit('connected'));
+    const onMessage = vi.fn();
+    renderHook(() => actions.useEphemeralSocket('typing:c1', { onMessage }));
+
+    await act(async () => latest().message(typing('e1')));
+    await act(async () => latest().message(typing('e1')));
+
+    expect(onMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses the most recently mounted feed, and the earlier one once it unmounts', async () => {
+    const { actions } = setup();
+    await settle();
+    const first = managers[0];
+    const second = renderHook(() =>
+      actions.useEntityFeed({
+        entityType: 'workspace' as never,
+        entityId: 'w2',
+      }),
+    );
+    await settle();
+    const secondSocket = latest();
+    const ephemeral = renderHook(() => actions.useEphemeralSocket('typing:c1'));
+
+    expect([...secondSocket.ephemeral]).toEqual(['typing:c1']);
+    expect([...first.ephemeral]).toEqual([]);
+
+    second.unmount();
+
+    expect(ephemeral.result.current.isSubscribed).toBe(true);
+    expect([...first.ephemeral]).toEqual(['typing:c1']);
+  });
+
+  it('unsubscribes when the last hook on a channel unmounts', async () => {
+    const { actions } = setup();
+    await settle();
+    const a = renderHook(() => actions.useEphemeralSocket('typing:c1'));
+    const b = renderHook(() => actions.useEphemeralSocket('typing:c1'));
+
+    a.unmount();
+    expect([...latest().ephemeral]).toEqual(['typing:c1']);
+    b.unmount();
+    expect([...latest().ephemeral]).toEqual([]);
+  });
+
+  it('is not subscribed with no feed and no shared socket', () => {
+    const { monoriseStore: store } = initMonoriseStore();
+    const actions = initWebSocketActions(store, {
+      listEntities: vi.fn(),
+      listEntitiesByEntity: vi.fn(),
+      refetchMutuals: vi.fn(),
+    });
+    const ephemeral = renderHook(() => actions.useEphemeralSocket('typing:c1'));
+    expect(ephemeral.result.current.isSubscribed).toBe(false);
+    // Sending with nowhere to send does nothing, as before.
+    act(() => ephemeral.result.current.send({ typing: true }));
   });
 });
