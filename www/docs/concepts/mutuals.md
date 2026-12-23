@@ -432,6 +432,8 @@ When `asEntity` is set, creating the mutual also creates a real `Entity`: `entit
 
 That entity is written in the **same DynamoDB transaction** as the mutual itself, and its `afterCreateEntityHook` (tags/mutualFields wiring) fires immediately after the commit. Either both records land or neither does, so a business flow can read the materialized entity the moment `createMutual` returns — an immediate redirect to `GET /entity/enrollment/:id` is safe — and there is never a committed mutual whose projection is missing.
 
+When a relationship field creates the mutual (the mutual processor), and the run fails after the transaction commits but before the hook has sent the projection's events, the retry runs the hook again for the projection already written. A run can fail after the hook too, so the projection's `ENTITY_CREATED` and relationship events can arrive twice. Like any event, handle them idempotently.
+
 The cost is honest but real: a `TransactWriteItems` consumes **2x the write capacity** of a plain write and adds some latency. The transaction stays small regardless of how many relationships you're wiring — the declarative `mutualFields` processor issues one transaction per mutual, so it's roughly 5 items against DynamoDB's 100-item transaction limit, not one giant transaction for the whole array. That extra WCU buys a projection that cannot silently diverge from the edge it projects.
 
 ::: warning The synthetic entity is read-only — never update or delete it directly
