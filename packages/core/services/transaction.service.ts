@@ -36,6 +36,7 @@ import type { EntityServiceLifeCycle } from './entity-service-lifecycle';
 import { type MutualService, entityInTransactionKey } from './mutual.service';
 import {
   resolveAdjustmentCondition,
+  resolveLegacyAdjustmentConstraints,
   resolveUpdateCondition,
 } from './resolve-condition';
 
@@ -837,6 +838,19 @@ export class TransactionService {
         StandardErrorCode.INVALID_CONDITION,
         `Entity '${op.entityType}' has no adjustmentConditions defined`,
       );
+    } else if (config.adjustmentConstraints) {
+      // The deprecated constraints, applied as the standalone adjust does.
+      conditionOpts = await resolveLegacyAdjustmentConstraints({
+        constraints: config.adjustmentConstraints,
+        adjustments: op.adjustments,
+        getEntityData: async () => {
+          const entity = await this.entityRepository.getEntity(
+            op.entityType,
+            op.entityId,
+          );
+          return entity?.data ?? {};
+        },
+      });
     }
 
     const entity = new Entity(op.entityType, op.entityId);

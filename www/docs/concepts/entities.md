@@ -157,7 +157,7 @@ await adjustEntity(Entity.EVENT, eventId, { seatsTaken: 1 }, {
 - A plain name still works for every condition that needs no args.
 
 ::: warning Legacy conditions
-`adjustmentConstraints` and raw `$where` are deprecated compatibility mechanisms. `$where` is disabled by default; prefer named `adjustmentConditions` and `updateConditions` for all new code.
+`adjustmentConstraints` and raw `$where` are deprecated compatibility mechanisms. An entity's `adjustmentConstraints` apply when it has no `adjustmentConditions`, to its adjustments on their own and in transactions alike. `$where` is disabled by default; prefer named `adjustmentConditions` and `updateConditions` for all new code.
 :::
 
 ## Advanced validation
