@@ -115,7 +115,7 @@ Every data-fetching hook returns at least:
 |----------|------|-------------|
 | `isLoading` | `boolean` | Whether a request is in flight |
 | `isFirstFetched` | `boolean` | Whether data has been fetched at least once |
-| `error` | `ApplicationRequestError \| undefined` | Error from the last request |
+| `error` | `ApplicationRequestError \| undefined` | Error from the last request: the server's `code` and `message`, its `status`, and the whole body as `data` |
 | `requestKey` | `string` | Unique key for this request (useful with `useLoadStore`/`useErrorStore`) |
 | `refetch` | `() => Promise<...>` | Force a fresh fetch from the API |
 
@@ -324,7 +324,7 @@ Every mutation hook returns:
 |----------|------|-------------|
 | `mutate` | `(...args) => Promise<{ data } \| { error }>` | Runs the corresponding mutation action. `error` is a `RequestError`: an `Error` with the server's `status`, `code` and `data` when it answered, e.g. `409` and `'UNIQUE_VALUE_EXISTS'`. |
 | `isLoading` | `boolean` | Whether a matching mutation is in flight. |
-| `error` | `ApplicationRequestError \| undefined` | Normalized error from the last matching mutation. A later success clears it. |
+| `error` | `ApplicationRequestError \| undefined` | Normalized error from the last matching mutation: the server's `code` and `message` (e.g. `'UNIQUE_VALUE_EXISTS'`), its `status`, and the whole body as `data`. A later success clears it. |
 | `clearError` | `() => void` | Explicitly clears the stored error. It does not cancel a request or change cached data. |
 | `requestKey` | `string` | Stable key used to observe this logical mutation. |
 

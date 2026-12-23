@@ -173,15 +173,32 @@ const injectAxiosInterceptor = (
 
       return Promise.resolve(response);
     },
-    (error: AxiosError<string>) => {
+    (error: AxiosError<unknown>) => {
       const config = error.config as AxiosRequestConfig;
       settleLoading(config);
 
-      const appError = error.response?.data
+      // The server's own code and message, as the RequestError a mutation's
+      // `mutate()` resolves with carries; the status text when the body has
+      // none. The whole body is kept as `data`.
+      const { response } = error;
+      const body = response?.data as
+        | { code?: unknown; message?: unknown }
+        | string
+        | undefined;
+      const appError: ApplicationRequestError = response?.data
         ? {
-            code: error.response?.statusText,
-            status: error.response?.status,
-            message: error.response?.data,
+            status: response.status,
+            code:
+              typeof body === 'object' && typeof body.code === 'string'
+                ? body.code
+                : response.statusText,
+            message:
+              typeof body === 'string'
+                ? body
+                : typeof body?.message === 'string'
+                  ? body.message
+                  : response.statusText,
+            data: response.data,
           }
         : unknownError;
       for (const errorKey of getErrorKeys(config)) {
