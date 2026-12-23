@@ -284,7 +284,7 @@ This calls `DELETE /core/ws/subscriber/:subscriberId/connections`, which takes a
 
 ### Catching up
 
-The server doesn't replay broadcasts. A change made before the socket opens, such as while the ticket is fetched just after a page loaded its lists, or while it's down, is only seen by reading again. So on every connect, the first included, the feed refills the relationship lists it updates that were already loaded:
+The server doesn't replay broadcasts. A change made before the socket opens, such as while the ticket is fetched just after a page loaded its lists, or while it's down, is only seen by reading again. So on every connect, the first included, the feed refills the relationship lists it updates that were already loaded. A ticket renewal that took over from a socket still open is the exception (see [Ticket refresh](#ticket-refresh)): nothing was missed, so nothing is read again, and `onConnected` isn't called.
 
 - lists keyed by the feed's own entity;
 - lists of a type in the ticket's `feedTypes`, which the ticket response returns, such as `channel/C/message` for a feed that follows messages.
@@ -316,7 +316,7 @@ A ticket route that answers 401 or 403 sets `'TICKET_UNAUTHORIZED'` and isn't re
 
 ### Ticket refresh
 
-Tickets expire after 30 minutes. The hook refreshes proactively (2 minutes before expiry). If the proactive refresh fails, the server closes the connection on expiry and the hook reconnects with a fresh ticket.
+A ticket is checked when the socket connects, and expires after 30 minutes. The hook renews it 2 minutes before then, by opening a new socket with a fresh ticket, which picks up any change to what the ticket route grants. The old socket keeps delivering until the new one opens, then closes, so no broadcast falls between them, and the lists aren't read again. If the old socket dropped before the new one opened, the hook refills them as after any reconnect. If the new socket doesn't open, the old one keeps delivering and the hook tries again a minute later. API Gateway closes any socket after 2 hours, so renewing also keeps a long session from reaching that limit.
 
 The developer never manages refresh. If the user's auth session expires, the proxy returns 401 and `error.code` becomes `'TICKET_UNAUTHORIZED'` — show a login screen.
 
