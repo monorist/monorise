@@ -4,6 +4,7 @@ import {
   broadcast,
   broadcastToFeedSubscribers,
   mayFollow,
+  mutualEventType,
 } from './websocket-processor';
 
 /**
@@ -308,5 +309,47 @@ describe('broadcast record filtering', () => {
     } as never);
 
     expect(wsRepo.querySubscriptionsByKey).toHaveBeenCalled();
+  });
+});
+
+// A deleted relationship isn't removed: it gets an expiresAt, and TTL removes
+// the row later. Every read treats an expiring record as gone, so its
+// broadcast must too, or clients put a deleted link back.
+describe('mutualEventType', () => {
+  const live = { PK: { S: 'channel#c1' }, SK: { S: 'message#m1' } };
+  const expiring = { ...live, expiresAt: { N: '1797000000' } };
+
+  it('sends a delete that marks the record expiring as mutual.deleted', () => {
+    expect(mutualEventType('MODIFY', expiring, live)).toBe('mutual.deleted');
+  });
+
+  it('sends a record inserted already expiring as mutual.deleted', () => {
+    expect(mutualEventType('INSERT', expiring, undefined)).toBe(
+      'mutual.deleted',
+    );
+  });
+
+  it('sends a change to a record still expiring as mutual.deleted', () => {
+    expect(mutualEventType('MODIFY', expiring, expiring)).toBe(
+      'mutual.deleted',
+    );
+  });
+
+  it('sends a link revived from a delete as mutual.created', () => {
+    expect(mutualEventType('MODIFY', live, expiring)).toBe('mutual.created');
+  });
+
+  it('sends a plain change as mutual.updated, and a NULL expiresAt is no expiry', () => {
+    expect(mutualEventType('MODIFY', live, live)).toBe('mutual.updated');
+    expect(
+      mutualEventType('MODIFY', { ...live, expiresAt: { NULL: true } }, live),
+    ).toBe('mutual.updated');
+  });
+
+  it('sends a TTL removal, and any other removal, as mutual.deleted', () => {
+    expect(mutualEventType('REMOVE', undefined, expiring)).toBe(
+      'mutual.deleted',
+    );
+    expect(mutualEventType('INSERT', live, undefined)).toBe('mutual.created');
   });
 });

@@ -64,6 +64,13 @@ const STABLE_AFTER_MS = 5000;
 // How long a feed whose socket is still open waits to renew its ticket again.
 const RENEW_RETRY_MS = 60_000;
 
+// A relationship whose data carries `expiresAt` has been deleted: deleting
+// one sets it, the server's reads leave it out, and so must the store. A
+// server from before deletes were broadcast as such sends it as
+// `mutual.updated`, with that data.
+const isDeletedLink = (data: unknown) =>
+  (data as { expiresAt?: unknown } | null | undefined)?.expiresAt != null;
+
 let globalWsManager: WebSocketManager | null = null;
 let wsEndpoint: string | undefined;
 
@@ -411,7 +418,13 @@ export const initWebSocketActions = (
               msg.type === 'mutual.created' ||
               msg.type === 'mutual.updated'
             ) {
-              if (payload.data) {
+              if (isDeletedLink(payload.data)) {
+                monoriseStore.setState(
+                  produce((state) => {
+                    state.mutual[mutualKey]?.dataMap.delete(payload.entityId);
+                  }),
+                );
+              } else if (payload.data) {
                 monoriseStore.setState(
                   produce((state) => {
                     if (!state.mutual[mutualKey]) {
@@ -804,8 +817,14 @@ export const initWebSocketActions = (
             entityId: string;
             data?: any;
           };
-          if (payload.data) {
-            const mutualKey = `${payload.byEntityType}/${payload.byEntityId}/${payload.mutualEntityType}`;
+          const mutualKey = `${payload.byEntityType}/${payload.byEntityId}/${payload.mutualEntityType}`;
+          if (isDeletedLink(payload.data)) {
+            monoriseStore.setState(
+              produce((state) => {
+                state.mutual[mutualKey]?.dataMap?.delete(payload.entityId);
+              }),
+            );
+          } else if (payload.data) {
             monoriseStore.setState(
               produce((state) => {
                 if (!state.mutual[mutualKey]) {

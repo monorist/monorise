@@ -506,6 +506,79 @@ describe('WebSocket tickets, connections and feeds', () => {
       readSubscriptions.mockRestore();
     });
 
+    it('sends a deleted link as mutual.deleted with no data, to subscribers and feeds', async () => {
+      // A workspace feed that follows messages, through channel c-del.
+      await put({ PK: 'channel#c-del', SK: 'workspace#w-del' });
+      const feed = await issueTicket('workspace', 'w-del', {
+        subscriberId: 'staff-feed-del',
+        feedTypes: ['message'],
+      });
+      const { connectionId: feedConnection } = await connectWith({
+        ticket: feed.data.ticket,
+      });
+      // And a connection following the channel's message list.
+      const sub = await issueTicket('workspace', 'w-other', {
+        subscriberId: 'staff-sub-del',
+        feedTypes: [],
+        grants: {
+          mutuals: [
+            {
+              byEntityType: 'channel',
+              byEntityId: 'c-del',
+              entityType: 'message',
+            },
+          ],
+        },
+      });
+      const { connectionId: subConnection } = await connectWith({
+        ticket: sub.data.ticket,
+      });
+      expect(
+        await send(subConnection, 'subscribe', {
+          byEntityType: 'channel',
+          byEntityId: 'c-del',
+          mutualEntityType: 'message',
+        }),
+      ).toBe(200);
+      calls.length = 0;
+
+      // A relationship delete: the record gains an expiresAt.
+      const keys = { PK: { S: 'channel#c-del' }, SK: { S: 'message#m1' } };
+      const data = { M: { text: { S: 'hello' } } };
+      await broadcast(container)({
+        Records: [
+          {
+            eventName: 'MODIFY',
+            dynamodb: {
+              Keys: keys,
+              OldImage: { ...keys, data },
+              NewImage: { ...keys, data, expiresAt: { N: '1797000000' } },
+            },
+          },
+        ],
+      } as never);
+
+      const sent = calls
+        .filter((c) => c.command === 'PostToConnection')
+        .map((c) => ({
+          to: c.input.ConnectionId,
+          message: JSON.parse(c.input.Data as string),
+        }));
+      expect(sent.map((s) => s.to).sort()).toEqual(
+        [feedConnection, subConnection].sort(),
+      );
+      for (const { message } of sent) {
+        expect(message.type).toBe('mutual.deleted');
+        expect(message.payload).toMatchObject({
+          byEntityType: 'channel',
+          byEntityId: 'c-del',
+          mutualEntityType: 'message',
+          entityId: 'm1',
+        });
+        expect(message.payload.data).toBeUndefined();
+      }
+    });
+
     it('reads a subscription list once per change', async () => {
       const { data } = await issueTicket('workspace', 'w-once', {
         subscriberId: 'staff-once',
