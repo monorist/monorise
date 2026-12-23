@@ -162,7 +162,7 @@ Rules are written against operations, not URLs, so a different request shape can
 | `POST /entity/:type/:id/adjust` | `adjust`, with `adjustments` |
 | `PUT /entity/:type/:id` | `create` and `update` |
 | `DELETE /entity/:type/:id` | `delete` |
-| `/mutual/:by/:byId/:type[/:id]` | relationship `read`, `create`, `update` or `delete`; a `create` that materializes an entity is also that entity's `create`. A listing has its `limit` and `lastKey` |
+| `/mutual/:by/:byId/:type[/:id]` | relationship `read`, `create`, `update` or `delete`; a `create` that materializes an entity is also that entity's `create`. A listing has its `limit` and `lastKey`, and a `read` with `?latest=true` has `latest: true` |
 | `POST /transaction` | each entry as above, each with its `operationIndex` |
 | `/app/...` | a [custom route](#custom-routes) |
 

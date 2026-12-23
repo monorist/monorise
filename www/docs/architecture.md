@@ -88,9 +88,9 @@ When a write is saved but an event that follows it can't be sent, even after Cor
 
 | Method | Route | Description |
 |--------|-------|-------------|
-| `GET` | `/mutual/:byEntityType/:byEntityId/:entityType` | List mutuals (entities related to a given entity) |
+| `GET` | `/mutual/:byEntityType/:byEntityId/:entityType` | List mutuals (entities related to a given entity). `?latest=true` reads the latest write, as on an entity get; a chain query reads every hop so |
 | `POST` | `/mutual/:byEntityType/:byEntityId/:entityType/:entityId` | Create mutual relationship |
-| `GET` | `/mutual/:byEntityType/:byEntityId/:entityType/:entityId` | Get specific mutual |
+| `GET` | `/mutual/:byEntityType/:byEntityId/:entityType/:entityId` | Get specific mutual. `?latest=true` reads the latest write, as on an entity get |
 | `PATCH` | `/mutual/:byEntityType/:byEntityId/:entityType/:entityId` | Update mutual data |
 | `DELETE` | `/mutual/:byEntityType/:byEntityId/:entityType/:entityId` | Delete mutual relationship |
 
