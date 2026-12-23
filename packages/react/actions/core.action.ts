@@ -609,6 +609,22 @@ const initCoreActions = (
     }
   };
 
+  // A lookup by unique field stores the entity under a 'field/value' slot as
+  // well as its ID. Edits, adjustments, transactions, deletes and live events
+  // update only the ID slot, so read through to it: nothing once the entity
+  // is deleted, or no longer holds the value.
+  const readUniqueSlot = <T extends Entity>(
+    dataMap: Map<string, CreatedEntity<T>> | undefined,
+    fieldName: string,
+    value: string,
+  ): CreatedEntity<T> | undefined => {
+    const looked = dataMap?.get(getUniqueFieldStateKey(fieldName, value));
+    const current = looked && dataMap?.get(looked.entityId);
+    if (!current) return undefined;
+    const held = (current.data as Record<string, unknown>)[fieldName];
+    return typeof held !== 'string' || held === value ? current : undefined;
+  };
+
   const getEntityByUniqueField = async <T extends Entity>(
     entityType: T,
     fieldName: string,
@@ -620,7 +636,7 @@ const initCoreActions = (
     const { dataMap } = entityState;
     const entityService = makeEntityService(entityType);
     const stateKey = getUniqueFieldStateKey(fieldName, value);
-    let entity = dataMap.get(stateKey);
+    let entity = readUniqueSlot(dataMap, fieldName, value);
     const requestKey = getUniqueFieldRequestKey(entityType, fieldName, value);
     const isLoading = checkIsLoading(requestKey);
     const error = getError(requestKey);
@@ -2528,7 +2544,7 @@ const initCoreActions = (
     }, [fieldName, value, entityType, opts, takeForce]);
 
     return {
-      entity: value ? dataMap.get(`${stateKey}`) : undefined,
+      entity: value ? readUniqueSlot(dataMap, fieldName, value) : undefined,
       isLoading,
       error,
       requestKey,
