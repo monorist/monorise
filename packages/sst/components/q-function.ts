@@ -20,7 +20,28 @@ const defaultName = (id: string, suffix: string, max: number) => {
     : undefined;
 };
 
+/**
+ * How a bus's events reach a function.
+ *
+ * - `queue`: through an SQS queue, which absorbs bursts, hands the function
+ *   batches of messages, and retries a failed message twice, a visibility
+ *   timeout apart (30 seconds for Core's processors), before moving it to the
+ *   dead-letter queue. Lambda polls the queue even while it's empty, and SQS
+ *   bills every poll, so each queue costs money on a stage nobody is using.
+ * - `direct`: EventBridge invokes the function with one event at a time.
+ *   There is no queue to poll, so an idle stage costs nothing for it. Lambda
+ *   retries a failed event twice, a minute and then two minutes later, then
+ *   sends it to the dead-letter queue.
+ */
+export type EventDelivery = 'queue' | 'direct';
+
 interface QFunctionArgs extends sst.aws.FunctionArgs {
+  /**
+   * How the bus's events reach the function: `queue` (the default) or
+   * `direct`. See {@link EventDelivery}. `visibilityTimeout`,
+   * `maxBatchingWindow`, `batchSize` and `queueName` apply only to `queue`.
+   */
+  eventDelivery?: EventDelivery;
   visibilityTimeout?: sst.aws.QueueArgs['visibilityTimeout'];
   maxBatchingWindow?: DurationMinutes;
   batchSize?: number;
@@ -33,14 +54,30 @@ interface QFunctionArgs extends sst.aws.FunctionArgs {
 
 export class QFunction {
   public readonly id: string;
-  public readonly queue: sst.aws.Queue;
+  public readonly eventDelivery: EventDelivery;
   public readonly dlq: sst.aws.Queue;
+  private readonly mainQueue?: sst.aws.Queue;
   private function: sst.aws.Function;
+
+  /**
+   * The SQS queue the function reads. A QFunction with
+   * `eventDelivery: 'direct'` has none: subscribe it to a bus with
+   * `subscribe`, which works with either delivery.
+   */
+  public get queue(): sst.aws.Queue {
+    if (!this.mainQueue) {
+      throw new Error(
+        `[monorise] QFunction '${this.id}' has eventDelivery 'direct' and no queue. Subscribe it with its subscribe(bus, name, args) instead of bus.subscribeQueue.`,
+      );
+    }
+    return this.mainQueue;
+  }
 
   constructor(id: string, args: QFunctionArgs) {
     this.id = id;
 
     const {
+      eventDelivery = 'queue',
       visibilityTimeout,
       maxBatchingWindow,
       batchSize,
@@ -55,28 +92,45 @@ export class QFunction {
       ...(dlqName ? { transform: { queue: { name: dlqName } } } : {}),
     });
 
-    this.queue = new sst.aws.Queue(`${id}-queue`, {
-      visibilityTimeout,
-      dlq: this.dlq.arn,
-      ...(queueName ? { transform: { queue: { name: queueName } } } : {}),
-    });
+    this.eventDelivery = eventDelivery;
+    if (eventDelivery === 'queue') {
+      this.mainQueue = new sst.aws.Queue(`${id}-queue`, {
+        visibilityTimeout,
+        dlq: this.dlq.arn,
+        ...(queueName ? { transform: { queue: { name: queueName } } } : {}),
+      });
+    }
 
+    // Delivered directly, Lambda sends a failed event to the dead-letter
+    // queue itself, with the function's role, so the function links it.
+    const ownQueue = this.mainQueue ?? this.dlq;
     this.function = new sst.aws.Function(`${id}-processor`, {
       ...functionArgs,
       name:
         functionArgs.name ?? defaultName(id, 'processor', FUNCTION_NAME_MAX),
       link: (link as any[])?.length
-        ? [this.queue, ...(link as any[])]
-        : [this.queue],
+        ? [ownQueue, ...(link as any[])]
+        : [ownQueue],
     });
 
-    this.queue.subscribe(this.function.arn, {
-      batch: {
-        partialResponses: true,
-        window: maxBatchingWindow,
-        size: batchSize,
-      },
-    });
+    if (this.mainQueue) {
+      this.mainQueue.subscribe(this.function.arn, {
+        batch: {
+          partialResponses: true,
+          window: maxBatchingWindow,
+          size: batchSize,
+        },
+      });
+    } else {
+      // EventBridge invokes the function asynchronously: Lambda retries a
+      // failed event twice, a minute and then two minutes later, and then
+      // sends it, with the error, to the dead-letter queue.
+      new aws.lambda.FunctionEventInvokeConfig(`${id}-failed-events`, {
+        functionName: this.function.name,
+        maximumRetryAttempts: 2,
+        destinationConfig: { onFailure: { destination: this.dlq.arn } },
+      });
+    }
 
     if (alarmTopic) {
       const dlqMessageAlarm = new aws.cloudwatch.MetricAlarm(
@@ -105,5 +159,24 @@ export class QFunction {
         },
       );
     }
+  }
+
+  /**
+   * Sends the bus's events that match `args.pattern` to the function: into
+   * its queue, or, with `eventDelivery: 'direct'`, straight to the function.
+   *
+   * If you name the rule (`args.transform.rule.name`), give each delivery its
+   * own name. A stage switching delivery creates its new rule before it
+   * removes the old one, and EventBridge treats a rule with the same name as
+   * the same rule.
+   */
+  public subscribe(
+    bus: sst.aws.Bus,
+    name: string,
+    args?: sst.aws.BusSubscriberArgs,
+  ) {
+    return this.mainQueue
+      ? bus.subscribeQueue(name, this.mainQueue, args)
+      : bus.subscribe(name, this.function.arn, args);
   }
 }

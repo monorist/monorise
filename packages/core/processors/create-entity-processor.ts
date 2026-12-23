@@ -1,7 +1,12 @@
 import type { Entity } from '@monorise/base';
-import type { SQSBatchItemFailure, SQSEvent } from 'aws-lambda';
+import type { SQSBatchItemFailure } from 'aws-lambda';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
-import { parseSQSBusEvent } from '../helpers/event';
+import {
+  type ProcessorEvent,
+  deliveredRecords,
+  parseSQSBusEvent,
+  reportFailures,
+} from '../helpers/event';
 import type { DependencyContainer } from '../services/DependencyContainer';
 
 type EventDetailBody = {
@@ -15,11 +20,11 @@ type EventDetailBody = {
 };
 
 export const handler =
-  (container: DependencyContainer) => async (ev: SQSEvent) => {
+  (container: DependencyContainer) => async (ev: ProcessorEvent) => {
     const { entityService } = container;
     const batchItemFailures: SQSBatchItemFailure[] = [];
 
-    for (const record of ev.Records) {
+    for (const record of deliveredRecords(ev)) {
       const errorContext: Record<string, unknown> = {};
       const body = parseSQSBusEvent<EventDetailBody>(record.body);
       const { detail } = body;
@@ -59,5 +64,5 @@ export const handler =
       }
     }
 
-    return { batchItemFailures };
+    return reportFailures(ev, batchItemFailures);
   };

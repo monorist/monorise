@@ -49,6 +49,7 @@ new MonoriseCore(id: string, args?: MonoriseCoreArgs)
 | `cloudwatchLogRetention` | `sst.aws.FunctionArgs['logging']['retention']` | `'1 month'` | CloudWatch log retention period for Monorise-owned Lambda functions |
 | `cloudwatchDashboard` | `{ enabled?: boolean }` | Disabled | Built-in CloudWatch dashboard. Enable to create it |
 | `alarms` | `boolean` | `true` | CloudWatch alarms on the dead-letter queues, search reindex errors and analytics delivery, sent to `alarmTopic` |
+| `eventDelivery` | `'queue' \| 'direct'` | `'queue'` | How the bus's events reach the mutual, tag and tree processors: through an SQS queue each, or with EventBridge invoking them directly — see [Event delivery](#event-delivery) |
 | `analytics` | `AnalyticsArgs` | Disabled | Opt-in Athena analytics for canonical entity and named mutual data — see [Analytics](#analytics) |
 | `webSocket` | `{ enabled: true, entityTypes?: string[], allowUnverifiedTokens?: boolean, handler?: { memory?, timeout? } }` | Disabled | Enable WebSocket support for real-time updates. `entityTypes` limits what's broadcast, and which writes invoke the broadcast Lambda. Connections need a ticket; `allowUnverifiedTokens` accepts `?token=` for local development. Without `entityTypes`, `sst deploy` warns. In an account and region without an API Gateway CloudWatch role, the first deploy sets one, and it stays when the stage is removed: see [AWS account setup](/websocket#aws-account-setup) |
 
@@ -73,6 +74,32 @@ new monorise.module.Core('core', {
 ```
 
 The alarm topic is created either way, so processors of your own can still use it.
+
+### Event delivery
+
+`eventDelivery` decides how the bus's events reach Core's mutual, tag and tree processors.
+
+- **`queue`** (the default): each processor reads an SQS queue. The queue absorbs bursts, hands the function up to 10 events at a time, and retries a failed event twice, 30 seconds apart, before moving it to the dead-letter queue.
+- **`direct`**: EventBridge invokes each processor with one event at a time, and there are no queues. Lambda retries a failed event twice, a minute and then two minutes later, then sends it to the dead-letter queue.
+
+Lambda polls a queue even while it's empty, and SQS bills every poll, so each queue costs money on a stage nobody is using. A stage per developer, branch or worktree pays that for each of its queues, all the time. `direct` has nothing to poll, so an idle stage costs nothing for it. Keep `queue` where its buffering and batching matter, usually production:
+
+```ts
+const core = new monorise.module.Core('core', {
+  eventDelivery: $app.stage === 'production' ? 'queue' : 'direct',
+  alarms: $app.stage === 'production',
+});
+```
+
+`core.eventDelivery` holds the choice, so your own [QFunctions](#qfunction) can follow it.
+
+With `direct`:
+
+- **The dead-letter queues stay**, with their alarms. Nothing polls them, so they cost nothing while empty. A message in one is Lambda's record of the failure: the event is its `requestPayload`, and the error is in `responsePayload`. To process the event again, send `requestPayload` back to the bus. SQS's redrive doesn't apply, since there's no queue to redrive to.
+- **Events for the same entity can run at the same time.** A queue hands a processor several events together, and the tag processor runs those one at a time. Delivered directly, two quick updates to one entity can run at once: one waits for the other's lock, and its tags can settle a minute later.
+- **Bursts aren't smoothed.** Each event is its own invocation. Lambda queues the invocations it can't run yet and retries throttled ones for up to 6 hours.
+
+Switching an existing stage creates or deletes the queues, and replaces the bus rules. Messages still in a deleted queue are lost, so switch while the stage is quiet.
 
 ### Analytics
 
@@ -174,6 +201,7 @@ bus.subscribe('custom-handler', {
 | `table` | `SingleTable` | DynamoDB single table with GSIs and replication |
 | `table.table` | `sst.aws.Dynamo` | The underlying DynamoDB table resource |
 | `alarmTopic` | `sst.aws.SnsTopic` | SNS topic for DLQ alarms — connected to Slack webhook notifications when `slackWebhook` is configured. Reuse this when creating custom `QFunction` processors to get alerts in the same Slack channel |
+| `eventDelivery` | `'queue' \| 'direct'` | How the bus's events reach Core's processors. Pass it to your own `QFunction`s so they follow the same choice |
 | `websocket` | `sst.aws.ApiGatewayWebSocket \| undefined` | WebSocket API Gateway — only present when `webSocket.enabled` is set. Provides `.url` (client connection URL) and `.managementEndpoint` (server-side push URL) |
 
 ### What it provisions
@@ -183,7 +211,7 @@ Under the hood, `MonoriseCore` creates:
 - **API Gateway v2** with CORS configuration
 - **DynamoDB single table** with primary index (`PK`/`SK`) and two GSIs for replication (`R1PK`/`R1SK`, `R2PK`/`R2SK`)
 - **EventBridge bus** for publishing entity events
-- **3 QFunction processors** (mutual, tag, tree) — each with SQS queue, Lambda, DLQ, and CloudWatch alarm
+- **3 QFunction processors** (mutual, tag, tree) — each with an SQS queue (unless `eventDelivery` is `'direct'`), Lambda, DLQ, and CloudWatch alarm
 - **Replication processor** — DynamoDB stream subscriber that keeps denormalized data in sync, including the search index
 - **Search reindex function** (when an entity uses `search`) — builds the index for existing entities on deploy, whenever the search config changes, with a CloudWatch alarm on its errors
 - **Analytics delivery** (when enabled) — a second DynamoDB Stream subscriber, Firehose delivery to S3, and daily Athena/Glue materialization
@@ -200,8 +228,8 @@ Core's resources share one prefix, `<app>-<stage>-<id>`, so a stage's resources 
 | Table | `shop-prod-core-table` |
 | API | `shop-prod-core-api` |
 | Event bus | `shop-prod-core-bus` |
-| Its rules | `shop-prod-core-mutual-rule`, … |
-| Mutual, tag and tree queues | `shop-prod-core-mutual-queue`, … |
+| Its rules | `shop-prod-core-mutual-rule`, …; with `eventDelivery: 'direct'`, `shop-prod-core-mutual-direct-rule`, … |
+| Mutual, tag and tree queues | `shop-prod-core-mutual-queue`, …; none with `eventDelivery: 'direct'` |
 | Their dead-letter queues | `shop-prod-core-mutual-dlq`, … |
 | Replication dead-letter queue | `shop-prod-core-replicator-dlq` |
 | Functions | `shop-prod-core-app-handler`, `shop-prod-core-mutual-processor`, `shop-prod-core-replicator`, … |
@@ -240,25 +268,26 @@ TTL is always enabled on the `expiresAt` attribute — it isn't user-configurabl
 
 ## QFunction
 
-`monorise.block.QFunction` is a reusable construct that pairs an SQS queue with a Lambda function, a Dead Letter Queue, and an optional CloudWatch alarm. Monorise uses it internally for all processors, but you can also use it for your own event-driven workloads.
+`monorise.block.QFunction` is a reusable construct that pairs an SQS queue with a Lambda function, a Dead Letter Queue, and an optional CloudWatch alarm. Monorise uses it internally for all processors, but you can also use it for your own event-driven workloads. With `eventDelivery: 'direct'`, it has no queue: EventBridge invokes the function directly (see [Event delivery](#event-delivery)).
 
 ```ts
 const { monorise } = await import('monorise/sst');
-const { bus, alarmTopic } = new monorise.module.Core('core', { ... });
+const core = new monorise.module.Core('core', { ... });
 
 const emailProcessor = new monorise.block.QFunction('email', {
   handler: 'src/handlers/email.handler',
   memory: '256 MB',
   timeout: '30 seconds',
   visibilityTimeout: '30 seconds',
-  alarmTopic, // reuse monorise's alarm topic
+  eventDelivery: core.eventDelivery, // follow Core's choice
+  alarmTopic: core.alarmTopic, // reuse monorise's alarm topic
   environment: {
     SMTP_HOST: process.env.SMTP_HOST!,
   },
 });
 
-// Subscribe to events
-bus.subscribeQueue('email-rule', emailProcessor.queue, {
+// Subscribe to events, through the queue or directly
+emailProcessor.subscribe(core.bus, 'email-rule', {
   pattern: {
     source: ['my-app'],
     detailType: ['ORDER_CONFIRMED'],
@@ -280,12 +309,13 @@ new QFunction(id: string, args: QFunctionArgs)
 | `handler` | `string` | — | Lambda handler path |
 | `memory` | `string` | — | Lambda memory (e.g., `'512 MB'`) |
 | `timeout` | `string` | — | Lambda timeout (e.g., `'30 seconds'`) |
-| `visibilityTimeout` | `string` | — | SQS visibility timeout |
-| `maxBatchingWindow` | `string` | — | SQS batching window (e.g., `'1 minute'`) |
-| `batchSize` | `number` | — | Max messages per Lambda invocation |
+| `eventDelivery` | `'queue' \| 'direct'` | `'queue'` | Through an SQS queue, or with EventBridge invoking the function — see [Event delivery](#event-delivery) |
+| `visibilityTimeout` | `string` | — | SQS visibility timeout. `queue` only |
+| `maxBatchingWindow` | `string` | — | SQS batching window (e.g., `'1 minute'`). `queue` only |
+| `batchSize` | `number` | — | Max messages per Lambda invocation. `queue` only |
 | `alarmTopic` | `sst.aws.SnsTopic` | — | SNS topic for DLQ alarm notifications |
 | `name` | `string` | `<app>-<stage>-<id>-processor` | The function's name |
-| `queueName` | `string` | `<app>-<stage>-<id>-queue` | The queue's name |
+| `queueName` | `string` | `<app>-<stage>-<id>-queue` | The queue's name. `queue` only |
 | `dlqName` | `string` | `<app>-<stage>-<id>-dlq` | The dead-letter queue's name |
 | `link` | `any[]` | — | SST resources to link to the Lambda |
 | `environment` | `Record<string, string>` | — | Lambda environment variables |
@@ -295,10 +325,46 @@ new QFunction(id: string, args: QFunctionArgs)
 ```ts
 const processor = new QFunction('my-processor', { ... });
 
-processor.queue  // sst.aws.Queue — the main SQS queue
-processor.dlq    // sst.aws.Queue — the Dead Letter Queue
-processor.id     // string — the construct ID
+processor.queue          // sst.aws.Queue — the main SQS queue; throws with eventDelivery 'direct'
+processor.dlq            // sst.aws.Queue — the Dead Letter Queue
+processor.id             // string — the construct ID
+processor.eventDelivery  // 'queue' | 'direct'
+processor.subscribe(bus, name, args)  // subscribes the queue, or the function itself, to a bus
 ```
+
+`subscribe` takes the same arguments as SST's `bus.subscribeQueue`, and works with either delivery. `bus.subscribeQueue(name, processor.queue, args)` still works with `queue`.
+
+If you name the rule yourself (`transform: { rule: { name } }`), give each delivery its own name. A stage switching delivery creates its new rule before it removes the old one, and EventBridge treats a rule with the same name as the same rule.
+
+### Handling events either way
+
+Through a queue, the function receives a batch of SQS messages, each holding one event, and reports the ones that failed. Delivered directly, it receives the event itself, and fails by throwing. `deliveredRecords` and `reportFailures` from `monorise/core` handle both, so one handler works with either delivery:
+
+```ts
+import type { SQSBatchItemFailure } from 'aws-lambda';
+import {
+  deliveredRecords,
+  type ProcessorEvent,
+  reportFailures,
+} from 'monorise/core';
+
+export const handler = async (event: ProcessorEvent) => {
+  const batchItemFailures: SQSBatchItemFailure[] = [];
+
+  for (const record of deliveredRecords(event)) {
+    try {
+      const { detail } = JSON.parse(record.body);
+      await sendEmail(detail);
+    } catch {
+      batchItemFailures.push({ itemIdentifier: record.messageId });
+    }
+  }
+
+  return reportFailures(event, batchItemFailures);
+};
+```
+
+`deliveredRecords` returns SQS records either way: an event delivered directly becomes one record whose `body` is the event and whose `messageId` is the event's ID. `reportFailures` returns `{ batchItemFailures }` for a queue, and throws for a failed direct event, so Lambda retries it.
 
 ### Names
 
@@ -317,9 +383,9 @@ A `QFunction` deployed before Monorise 2.0 had generated names. On its next depl
 
 ### How it works
 
-1. Messages arrive in the **SQS queue**
+1. Messages arrive in the **SQS queue**, or, with `eventDelivery: 'direct'`, EventBridge invokes the function with each event
 2. The **Lambda function** processes messages (with `partialResponses` enabled for batch processing)
-3. Failed messages are retried, then moved to the **DLQ**
+3. Failed messages are retried, then moved to the **DLQ**: by SQS with a queue, by Lambda when delivered directly
 4. If an `alarmTopic` is provided, a **CloudWatch alarm** fires when the DLQ has messages (`ApproximateNumberOfMessagesVisible >= 1`)
 5. The alarm triggers the SNS topic (e.g., Slack notification)
 

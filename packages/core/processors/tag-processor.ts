@@ -1,8 +1,13 @@
 import type { CreatedEntity, Entity as EntityType } from '@monorise/base';
-import type { Context, SQSBatchItemFailure, SQSEvent } from 'aws-lambda';
+import type { Context, SQSBatchItemFailure } from 'aws-lambda';
 import type { Entity } from '../data/Entity';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
-import { parseSQSBusEvent } from '../helpers/event';
+import {
+  type ProcessorEvent,
+  deliveredRecords,
+  parseSQSBusEvent,
+  reportFailures,
+} from '../helpers/event';
 import type { DependencyContainer } from '../services/DependencyContainer';
 import type { Tag } from '../types/entity.type';
 
@@ -105,14 +110,19 @@ async function batchUpdateTags({
 // A timed-out worker's event becomes visible again about when the worker
 // stops (the tag queue's visibility timeout equals the function's timeout),
 // so its first retry still finds the lock held and a later one finds it free.
+// Delivered directly, without a queue, the event's first retry comes a minute
+// later, once the lock has expired.
 const LOCK_MARGIN_SECONDS = 5;
 
 export const handler =
   (container: DependencyContainer) =>
-  async (ev: SQSEvent, context?: Pick<Context, 'getRemainingTimeInMillis'>) => {
+  async (
+    ev: ProcessorEvent,
+    context?: Pick<Context, 'getRemainingTimeInMillis'>,
+  ) => {
     const batchItemFailures: SQSBatchItemFailure[] = [];
 
-    for (const record of ev.Records) {
+    for (const record of deliveredRecords(ev)) {
       const body = parseSQSBusEvent<EventDetailBody>(record.body);
       const { detail } = body;
       const { entityType, entityId } = detail;
@@ -192,5 +202,5 @@ export const handler =
       }
     }
 
-    return { batchItemFailures };
+    return reportFailures(ev, batchItemFailures);
   };
