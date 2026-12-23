@@ -54,7 +54,7 @@ refetch();
 const { entities } = useEntities(Entity.USER, { limit: 20 }, { forceFetch: true });
 ```
 
-Outside a component, `refetchMutuals(byEntityType, entityType, byEntityId)` reads a relationship list again as `useMutuals`' `refetch` does, for example from `useEntityFeed`'s `onConnected`.
+Outside a component, `refetchMutuals(byEntityType, entityType, byEntityId)` reads a relationship list again as `useMutuals`' `refetch` does, with the `limit`, `params` and `customUrl` its first page was read with, for example from `useEntityFeed`'s `onConnected`.
 
 The `forceFetch` option works on `useEntities`, `useEntity`, `useEntityByUniqueField`, `useMutuals` and `useTaggedEntities`. It reads again once each time the component mounts, and again when what the hook reads changes, such as its ID, `params`, `limit` or `customUrl`. Meanwhile the hook keeps showing what was read before, and it stores the answer as `refetch()` does: stale-while-revalidate. Options can be written inline: a new options object with the same values doesn't read again.
 

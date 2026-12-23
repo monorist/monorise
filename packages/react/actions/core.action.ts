@@ -1390,6 +1390,15 @@ const initCoreActions = (
     }
   };
 
+  // The options each relationship list's first page was read with, by state
+  // key: what shapes the request (limit, params, customUrl, noData), so a
+  // refill (refetchMutuals) reads the same page again. Without them Core
+  // returns the whole list.
+  const listReadOptions = new Map<
+    string,
+    Pick<CommonOptions, 'limit' | 'params' | 'customUrl' | 'noData'>
+  >();
+
   const readEntitiesByEntity = async <B extends Entity, T extends Entity>(
     byEntityType: B,
     entityType: T,
@@ -1445,6 +1454,15 @@ const initCoreActions = (
         opts,
         chainEntityQuery,
       );
+      if (!opts.params?.lastKey) {
+        const { lastKey: _cursor, ...params } = opts.params ?? {};
+        listReadOptions.set(selfKey, {
+          ...(opts.limit !== undefined && { limit: opts.limit }),
+          ...(Object.keys(params).length > 0 && { params }),
+          ...(opts.customUrl && { customUrl: opts.customUrl }),
+          ...(opts.noData !== undefined && { noData: opts.noData }),
+        });
+      }
       const { entities: fetched, lastKey } = data;
       // A record's `updatedAt` is its data's version, or the time the link
       // was made when that's later, so a server copy newer than it holds
@@ -3066,8 +3084,9 @@ const initCoreActions = (
 
   /**
    * Read a relationship list's first page again and replace the list with it,
-   * as `useMutuals`' own `refetch` does: links this client changed a moment
-   * ago are kept as it left them, and a newer copy of an entity is kept.
+   * as `useMutuals`' own `refetch` does: with the options its first page was
+   * read with (`limit`, `params`, `customUrl`), links this client changed a
+   * moment ago kept as it left them, and a newer copy of an entity kept.
    */
   const refetchMutuals = <B extends Entity, T extends Entity>(
     byEntityType: B,
@@ -3075,6 +3094,9 @@ const initCoreActions = (
     byEntityId: string,
   ) =>
     listEntitiesByEntity(byEntityType, entityType, byEntityId, {
+      ...listReadOptions.get(
+        getMutualStateKey(byEntityType, byEntityId, entityType),
+      ),
       forceFetch: true,
     });
 
