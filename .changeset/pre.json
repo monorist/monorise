@@ -67,6 +67,7 @@
     "sst-floor-and-ws-warning",
     "stale-unique-lookups-and-tag-events",
     "tag-lock-expiry",
+    "tag-lock-pending",
     "transaction-adjust-legacy-constraints",
     "transaction-adjust-unknown-condition",
     "transaction-consistent-readback",
