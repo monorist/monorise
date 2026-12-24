@@ -65,6 +65,8 @@ To manage the role yourself, set it once per region before the first deploy, and
 
 ## Subscription Types
 
+An entity or relationship event carries the record as the HTTP API returns it, in `payload.data`. For an entity that's `entityType`, `entityId`, `data`, `createdAt` and `updatedAt`. A relationship adds `byEntityType`, `byEntityId`, `mutualId`, `mutualData` and `mutualUpdatedAt`. A delete carries no data. Every field of the entity is sent to every connection allowed to receive its type, so keep fields that some of those users mustn't see in a separate entity type.
+
 Monorise supports four subscription types, from low-level to high-level:
 
 | Type | Hook | Purpose | Ticket |

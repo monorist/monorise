@@ -2,7 +2,7 @@ import {
   ApiGatewayManagementApiClient,
   PostToConnectionCommand,
 } from '@aws-sdk/client-apigatewaymanagementapi';
-import { unmarshall } from '@aws-sdk/util-dynamodb';
+import type { AttributeValue as ItemAttributeValue } from '@aws-sdk/client-dynamodb';
 import type {
   AttributeValue,
   APIGatewayProxyResultV2,
@@ -11,6 +11,8 @@ import type {
   DynamoDBStreamHandler,
 } from 'aws-lambda';
 import { ulid } from 'ulid';
+import { Entity } from '../data/Entity';
+import { Mutual } from '../data/Mutual';
 import {
   type ConnectionRecord,
   SUBSCRIBER_PREFIX,
@@ -23,6 +25,20 @@ import type { DependencyContainer } from '../services/DependencyContainer';
 type WebSocketConnectEvent = APIGatewayProxyWebsocketEventV2 & {
   queryStringParameters?: Record<string, string | undefined>;
   headers?: Record<string, string | undefined>;
+};
+
+/**
+ * A changed record as the HTTP API returns it: an entity's or a
+ * relationship's public fields, without the item's keys, index attributes or
+ * a relationship's copy of the other side's data.
+ */
+export const publicData = (
+  image: Record<string, AttributeValue>,
+  isMutual: boolean,
+) => {
+  // A stream image is a table item; the two packages type it apart.
+  const item = image as unknown as Record<string, ItemAttributeValue>;
+  return (isMutual ? Mutual.fromItem(item) : Entity.fromItem(item)).toJSON();
 };
 
 const CONN_PREFIX = 'CONN#';
@@ -625,7 +641,7 @@ export const broadcast =
         : undefined;
       const mutualData =
         mutualType && mutualType !== 'mutual.deleted'
-          ? unmarshall(image as Record<string, any>)
+          ? publicData(image, isMutual)
           : undefined;
 
       try {
@@ -677,9 +693,7 @@ export const broadcast =
               payload: {
                 entityType,
                 entityId,
-                data: isRemove
-                  ? undefined
-                  : unmarshall(image as Record<string, any>),
+                data: isRemove ? undefined : publicData(image, isMutual),
               },
             };
 
@@ -722,9 +736,7 @@ export const broadcast =
                 payload: {
                   entityType,
                   entityId,
-                  data: isRemove
-                    ? undefined
-                    : unmarshall(image as Record<string, any>),
+                  data: isRemove ? undefined : publicData(image, isMutual),
                 },
               },
           feedEntityTypes,
