@@ -41,7 +41,9 @@ export interface UseEntityFeedOptions {
    * Called each time the feed connects, after it has started refilling the
    * relationship lists it follows. The server doesn't replay broadcasts, so
    * use it to refetch anything else you show that the feed updates, such as
-   * a `useEntities` list. `isReconnect` is false on the first connect.
+   * a `useEntities` list. `isReconnect` is false on the first connect. Not
+   * called when a ticket renewal takes over from a socket that was still
+   * open, since nothing was missed.
    */
   onConnected?: (info: { isReconnect: boolean }) => void;
 }
@@ -603,6 +605,9 @@ export const initWebSocketActions = (
       await Promise.all(refills);
     };
     const wsManagerRef = useRef<WebSocketManager | null>(null);
+    // A ticket renewal's socket, until it opens and takes over from the one
+    // in wsManagerRef, which keeps delivering meanwhile.
+    const renewalRef = useRef<WebSocketManager | null>(null);
     const isMountedRef = useRef(true);
     const connectingRef = useRef(false);
     const reconnectCountRef = useRef(0);
@@ -680,6 +685,13 @@ export const initWebSocketActions = (
     const connectWithTicket = useCallback(async () => {
       if (connectingRef.current) return;
       connectingRef.current = true;
+      // Renew the ticket again later, while the socket still delivers.
+      const renewLater = () => {
+        if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
+        refreshTimerRef.current = setTimeout(() => {
+          if (isMountedRef.current) connectRef.current();
+        }, RENEW_RETRY_MS);
+      };
 
       const result = await fetchTicket();
       if (!isMountedRef.current) {
@@ -701,10 +713,7 @@ export const initWebSocketActions = (
           // A ticket renewal failed, but the socket still delivers: renew
           // again later, as the renewal timer does, without counting it
           // toward giving up.
-          if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
-          refreshTimerRef.current = setTimeout(() => {
-            if (isMountedRef.current) connectRef.current();
-          }, RENEW_RETRY_MS);
+          renewLater();
           return;
         }
         retryOrGiveUp(result.error.message);
@@ -714,12 +723,19 @@ export const initWebSocketActions = (
       setError(null);
       const { ticket, wsUrl, expiresIn, feedTypes } = result.data;
       feedTypesRef.current = feedTypes;
-      // Replace the existing connection. The ref is cleared first, so the old
-      // manager's `disconnected` reads as its own stale event, not a drop to
-      // recover from.
-      const previous = wsManagerRef.current;
-      wsManagerRef.current = null;
-      previous?.disconnect();
+      // A renewal replaces a socket that still delivers: the new one opens
+      // first, and takes over once open, so no broadcast falls between them.
+      // Otherwise the connection is replaced now. The ref is cleared first, so
+      // the old manager's `disconnected` reads as its own stale event, not a
+      // drop to recover from.
+      const renewing = isOpen();
+      renewalRef.current?.disconnect();
+      renewalRef.current = null;
+      if (!renewing) {
+        const previous = wsManagerRef.current;
+        wsManagerRef.current = null;
+        previous?.disconnect();
+      }
 
       const { WebSocketManager: WsManagerClass } = await import('../websocket');
 
@@ -733,12 +749,14 @@ export const initWebSocketActions = (
       // accessor at it makes those hooks subscribe on the wrong socket while
       // this hook is mounted, and leaves them holding a disconnected manager
       // after it unmounts, since cleanup only clears the local ref.
-      wsManagerRef.current = manager;
+      if (renewing) renewalRef.current = manager;
+      else wsManagerRef.current = manager;
 
       manager.onStateChange((state: ConnectionState) => {
         if (!isMountedRef.current) return;
+        const isRenewal = renewalRef.current === manager;
         // Ignore events from old managers (stale callbacks)
-        if (wsManagerRef.current !== manager) return;
+        if (wsManagerRef.current !== manager && !isRenewal) return;
 
         if (state === 'connected') {
           connectingRef.current = false;
@@ -751,6 +769,17 @@ export const initWebSocketActions = (
             reconnectCountRef.current = 0;
           }, STABLE_AFTER_MS);
 
+          if (isRenewal) {
+            // The renewal's socket takes over. When the old one was still
+            // open, no broadcast fell between them: nothing to read again.
+            renewalRef.current = null;
+            const old = wsManagerRef.current;
+            const seamless = old?.getState() === 'connected';
+            wsManagerRef.current = manager;
+            old?.disconnect();
+            if (seamless) return;
+          }
+
           // Broadcasts sent before the socket opened, or while it was down,
           // are gone -- the server doesn't replay them -- so every connect,
           // the first included, refills the lists the feed updates.
@@ -759,7 +788,23 @@ export const initWebSocketActions = (
           void resyncFromHttp();
           onConnectedRef.current?.({ isReconnect });
         } else if (state === 'disconnected') {
+          if (!isRenewal && renewalRef.current) {
+            // The old socket dropped while a renewal's opens: that one takes
+            // over, and refills what this gap may have missed. Still
+            // connecting, so nothing else starts a connection meanwhile.
+            setIsConnected(false);
+            return;
+          }
           connectingRef.current = false;
+          if (isRenewal) {
+            // The renewal's socket didn't open. While the old one delivers,
+            // renew again later; if it's gone too, recover as from a drop.
+            renewalRef.current = null;
+            if (isOpen()) {
+              renewLater();
+              return;
+            }
+          }
           setIsConnected(false);
           if (stableTimerRef.current) {
             clearTimeout(stableTimerRef.current);
@@ -896,6 +941,9 @@ export const initWebSocketActions = (
           const asleep = wsManagerRef.current;
           wsManagerRef.current = null;
           asleep.disconnect();
+          const renewal = renewalRef.current;
+          renewalRef.current = null;
+          renewal?.disconnect();
           connectingRef.current = false;
           reconnectCountRef.current = 0;
           connectRef.current();
@@ -929,6 +977,8 @@ export const initWebSocketActions = (
           wsManagerRef.current.disconnect();
           wsManagerRef.current = null;
         }
+        renewalRef.current?.disconnect();
+        renewalRef.current = null;
       };
     }, [entityType, entityId]);
 
