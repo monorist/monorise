@@ -163,6 +163,11 @@ export type RelationshipOperation<
    * from another `byEntityId` or entity type. Absent on chain queries.
    */
   lastKey?: string;
+  /**
+   * A `read` of the latest write (`?latest=true`), at twice the read
+   * capacity. On a chain query, every hop is read so.
+   */
+  latest?: boolean;
   operationIndex?: number;
 };
 
@@ -648,6 +653,11 @@ export const parseOperations = ({
 
   if (root === 'mutual') {
     const [byEntityType, byEntityId, entityType, entityId] = rest;
+    // As the relationship controllers read it.
+    const latest =
+      verb === 'GET' && searchParams.get('latest') === 'true'
+        ? { latest: true }
+        : {};
     if (rest.length === 3 && verb === 'GET') {
       // A chain query reads every relationship along the chain. Only the
       // first hop's byEntityId is known before Core runs the query.
@@ -668,6 +678,7 @@ export const parseOperations = ({
             entityType: to,
             // A chain query reads every hop in full.
             ...(chain ? {} : page()),
+            ...latest,
           }),
         ),
       };
@@ -694,6 +705,7 @@ export const parseOperations = ({
           ...(payload === undefined || action === 'read' || action === 'delete'
             ? {}
             : { payload }),
+          ...latest,
         };
         return {
           ok: true,
