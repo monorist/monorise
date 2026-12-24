@@ -8,7 +8,6 @@ import type {
   createEntityConfig,
 } from '@monorise/base';
 import type { AttributeValue } from '@aws-sdk/client-dynamodb';
-import { marshall } from '@aws-sdk/util-dynamodb';
 import { z } from 'zod';
 import type { EntityRepository } from '../data/Entity';
 import { buildConditionExpression } from '../data/utils/build-condition-expression';
@@ -23,6 +22,7 @@ import { EVENT } from '../types/event';
 import type { EntityServiceLifeCycle } from './entity-service-lifecycle';
 import {
   resolveAdjustmentCondition,
+  resolveLegacyAdjustmentConstraints,
   resolveUpdateCondition,
 } from './resolve-condition';
 
@@ -159,29 +159,15 @@ export class EntityService {
         `Entity '${entityType}' has no adjustmentConditions defined`,
       );
     } else if (rawConstraints) {
-      deprecationWarnOnce(
-        'adjustmentConstraints',
-        '[monorise] adjustmentConstraints is deprecated. Use adjustmentConditions instead.',
-      );
       // Legacy adjustmentConstraints — backward compatibility
-      let resolvedConstraints = rawConstraints;
-      const hasDynamicFields = Object.values(rawConstraints).some(
-        (c: any) => c.minField || c.maxField,
-      );
-      if (hasDynamicFields) {
-        const currentEntity = await this.entityRepository.getEntity(entityType, entityId);
-        const data = currentEntity?.data ?? {};
-        resolvedConstraints = {};
-        for (const [field, constraint] of Object.entries(rawConstraints)) {
-          const resolved: { min?: number; max?: number } = {};
-          if ((constraint as any).min !== undefined) resolved.min = (constraint as any).min;
-          if ((constraint as any).max !== undefined) resolved.max = (constraint as any).max;
-          if ((constraint as any).minField) resolved.min = data[(constraint as any).minField] ?? 0;
-          if ((constraint as any).maxField) resolved.max = data[(constraint as any).maxField] ?? Number.MAX_SAFE_INTEGER;
-          resolvedConstraints[field] = resolved;
-        }
-      }
-      opts = this.buildLegacyAdjustCondition(adjustments, resolvedConstraints);
+      opts = await resolveLegacyAdjustmentConstraints({
+        constraints: rawConstraints,
+        adjustments,
+        getEntityData: async () => {
+          const entity = await this.entityRepository.getEntity(entityType, entityId);
+          return entity?.data ?? {};
+        },
+      });
     }
 
     const entity = await this.entityRepository.adjustEntity(
@@ -398,43 +384,6 @@ export class EntityService {
       throw error;
     }
   };
-
-  /** @deprecated Converts legacy adjustmentConstraints to condition expression opts. */
-  private buildLegacyAdjustCondition(
-    adjustments: Record<string, number>,
-    constraints: Record<string, { min?: number; max?: number }>,
-  ) {
-    const conditionParts: string[] = [];
-    const names: Record<string, string> = { '#data': 'data' };
-    const values: Record<string, unknown> = {};
-
-    for (const [field, constraint] of Object.entries(constraints)) {
-      const delta = adjustments[field];
-      if (delta === undefined) continue;
-      const namePlaceholder = `#where_${field}`;
-      names[namePlaceholder] = field;
-      const fieldRef = `#data.${namePlaceholder}`;
-
-      if (constraint.min !== undefined && delta < 0) {
-        const valKey = `:where_${field}_min_threshold`;
-        conditionParts.push(`${fieldRef} >= ${valKey}`);
-        values[valKey] = constraint.min - delta;
-      }
-      if (constraint.max !== undefined && delta > 0) {
-        const valKey = `:where_${field}_max_threshold`;
-        conditionParts.push(`${fieldRef} <= ${valKey}`);
-        values[valKey] = constraint.max - delta;
-      }
-    }
-
-    if (conditionParts.length === 0) return undefined;
-
-    return {
-      ConditionExpression: conditionParts.join(' AND '),
-      ExpressionAttributeNames: names,
-      ExpressionAttributeValues: marshall(values) as Record<string, AttributeValue>,
-    };
-  }
 
   deleteEntity = async <T extends EntityType>({
     entityType,
