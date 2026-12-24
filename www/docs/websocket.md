@@ -182,6 +182,8 @@ A feed follows one entity, its ticket's `entityType` and `entityId`, and the ent
 - **A change to B itself** (`entity.created`, `entity.updated`, `entity.deleted`) reaches feeds whose entity is B, or is linked to B.
 - **A change to a link from A to B** (`mutual.created`, `mutual.updated`, `mutual.deleted`, carrying B's data) reaches feeds whose entity is A, or is linked to A. It updates the `A/B` relationship list in the store.
 
+Deleting a relationship doesn't remove its record at once: the record gets an `expiresAt`, and DynamoDB removes it later. Core reads leave an expiring record out, and broadcasts treat it as gone too: the delete arrives as `mutual.deleted` with no data, and the record's removal later sends `mutual.deleted` again, which changes nothing. The React hooks also take any `mutual.created` or `mutual.updated` whose data carries `expiresAt` as a delete, as a server from before this sends one.
+
 Nothing travels further than one link. Take a workspace feed with `feedTypes: [channel, message]`, where the workspace is linked to its channels and each channel to its messages:
 
 - A new message M in channel C arrives as `mutual.created` on the `channel/C/message` list, because the workspace is linked to C. Its own `entity.created` doesn't arrive, because the workspace isn't linked to M.
