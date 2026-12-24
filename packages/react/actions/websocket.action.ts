@@ -77,6 +77,26 @@ let globalWsManager: WebSocketManager | null = null;
 let wsEndpoint: string | undefined;
 
 /**
+ * The ephemeral side of each mounted `useEntityFeed`'s connection, most
+ * recently mounted last. With no shared socket, `useEphemeralSocket` uses the
+ * last one, so an app with a feed needs no second socket. Kept apart from
+ * `globalWsManager`: the entity and relationship hooks must not subscribe on
+ * a feed's socket.
+ */
+type FeedEphemeral = {
+  subscribe: (
+    channel: string,
+    handler: (data: unknown, senderId?: string) => void,
+  ) => () => void;
+  send: (channel: string, data: unknown) => void;
+};
+const feedEphemerals: FeedEphemeral[] = [];
+const feedEphemeralListeners = new Set<() => void>();
+const announceFeeds = () => {
+  for (const listener of feedEphemeralListeners) listener();
+};
+
+/**
  * Start the shared socket behind `useEntitySocket`, `useMutualSocket` and
  * `useEphemeralSocket`. Pass `{ getTicket }` to connect with a fresh ticket
  * from your server route each time; its grants say what these hooks may
@@ -489,11 +509,46 @@ export const initWebSocketActions = (
     send: (data: T) => void;
   } => {
     const [isSubscribed, setIsSubscribed] = useState(false);
+    // The latest handler, so a re-render's handler is the one called.
+    const onMessageRef = useRef(opts?.onMessage);
+    onMessageRef.current = opts?.onMessage;
+    // The feed connection in use, when there's no shared socket.
+    const feedRef = useRef<FeedEphemeral | undefined>(undefined);
 
     useEffect(() => {
-      if (!globalWsManager || !channel) {
+      if (!channel) {
         setIsSubscribed(false);
         return;
+      }
+
+      if (!globalWsManager) {
+        // No shared socket: the most recently mounted feed's connection,
+        // followed as feeds mount and unmount. A child's effects run before
+        // its parent's, so the feed often mounts after this.
+        let attached: FeedEphemeral | undefined;
+        let detach: (() => void) | undefined;
+        const follow = () => {
+          const feed = feedEphemerals[feedEphemerals.length - 1];
+          if (feed === attached) return;
+          detach?.();
+          detach = undefined;
+          attached = feed;
+          feedRef.current = feed;
+          if (feed) {
+            detach = feed.subscribe(channel, (data, senderId) =>
+              onMessageRef.current?.(data as T, senderId),
+            );
+          }
+          setIsSubscribed(!!feed);
+        };
+        follow();
+        feedEphemeralListeners.add(follow);
+        return () => {
+          feedEphemeralListeners.delete(follow);
+          detach?.();
+          feedRef.current = undefined;
+          setIsSubscribed(false);
+        };
       }
 
       const subKey = globalWsManager.subscribeEphemeral(channel);
@@ -508,7 +563,7 @@ export const initWebSocketActions = (
               senderId?: string;
             };
             if (payload.channel !== channel) return;
-            opts?.onMessage?.(payload.data, payload.senderId);
+            onMessageRef.current?.(payload.data, payload.senderId);
           }
         },
       );
@@ -522,8 +577,12 @@ export const initWebSocketActions = (
 
     const send = useCallback(
       (data: T) => {
-        if (!globalWsManager || !channel) return;
-        globalWsManager.sendEphemeral(channel, data);
+        if (!channel) return;
+        if (globalWsManager) {
+          globalWsManager.sendEphemeral(channel, data);
+          return;
+        }
+        feedRef.current?.send(channel, data);
       },
       [channel],
     );
@@ -608,6 +667,15 @@ export const initWebSocketActions = (
     // A ticket renewal's socket, until it opens and takes over from the one
     // in wsManagerRef, which keeps delivering meanwhile.
     const renewalRef = useRef<WebSocketManager | null>(null);
+    // The ephemeral channels useEphemeralSocket subscribed on this feed's
+    // connection, with their handlers. Every socket the feed opens subscribes
+    // them, since each renewal and reconnect opens a new one.
+    const ephemeralRef = useRef(
+      new Map<string, Set<(data: unknown, senderId?: string) => void>>(),
+    );
+    // Recent ephemeral message IDs: while a renewal's socket opens beside the
+    // old one, both can deliver the same message.
+    const seenEphemeralRef = useRef<string[]>([]);
     const isMountedRef = useRef(true);
     const connectingRef = useRef(false);
     const reconnectCountRef = useRef(0);
@@ -742,6 +810,10 @@ export const initWebSocketActions = (
       const wsUrlWithTicket = `${wsUrl}?ticket=${encodeURIComponent(ticket)}`;
       const manager = new WsManagerClass(wsUrlWithTicket, '');
       manager.disableAutoReconnect = true;
+      // Sent once the socket opens.
+      for (const channel of ephemeralRef.current.keys()) {
+        manager.subscribeEphemeral(channel);
+      }
       // Deliberately NOT assigned to `globalWsManager`. That global is the
       // shared socket behind `useEntitySocket`/`useMutualSocket` and the public
       // `getWebSocketManager()`. This one is a different connection: ticket
@@ -892,6 +964,19 @@ export const initWebSocketActions = (
               state.mutual[mutualKey]?.dataMap?.delete(payload.entityId);
             }),
           );
+        } else if (msg.type === 'ephemeral') {
+          const payload = msg.payload as {
+            channel: string;
+            data: unknown;
+            senderId?: string;
+          };
+          const seen = seenEphemeralRef.current;
+          if (seen.includes(msg.id)) return;
+          seen.push(msg.id);
+          if (seen.length > 50) seen.shift();
+          for (const handler of ephemeralRef.current.get(payload.channel) ?? []) {
+            handler(payload.data, payload.senderId);
+          }
         }
       });
 
@@ -925,7 +1010,35 @@ export const initWebSocketActions = (
     useEffect(() => {
       isMountedRef.current = true;
 
+      // Offer this feed's connection to useEphemeralSocket.
+      const channels = ephemeralRef.current;
+      const ephemeral: FeedEphemeral = {
+        subscribe: (channel, handler) => {
+          let handlers = channels.get(channel);
+          if (!handlers) {
+            handlers = new Set();
+            channels.set(channel, handlers);
+            wsManagerRef.current?.subscribeEphemeral(channel);
+            // And a renewal's socket still opening, which takes over later.
+            renewalRef.current?.subscribeEphemeral(channel);
+          }
+          const subscribed = handlers;
+          subscribed.add(handler);
+          return () => {
+            subscribed.delete(handler);
+            if (subscribed.size || channels.get(channel) !== subscribed) return;
+            channels.delete(channel);
+            // The key WebSocketManager gives an ephemeral subscription.
+            wsManagerRef.current?.unsubscribeEphemeral(`ephemeral:${channel}`);
+            renewalRef.current?.unsubscribeEphemeral(`ephemeral:${channel}`);
+          };
+        },
+        send: (channel, data) => wsManagerRef.current?.sendEphemeral(channel, data),
+      };
+
       if (entityId) {
+        feedEphemerals.push(ephemeral);
+        announceFeeds();
         connectRef.current();
       }
 
@@ -962,6 +1075,11 @@ export const initWebSocketActions = (
 
       return () => {
         isMountedRef.current = false;
+        const offered = feedEphemerals.indexOf(ephemeral);
+        if (offered >= 0) {
+          feedEphemerals.splice(offered, 1);
+          announceFeeds();
+        }
         clearInterval(sleepCheckInterval);
         window.removeEventListener('online', handleOnline);
         if (refreshTimerRef.current) {

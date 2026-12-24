@@ -137,6 +137,13 @@ send({ userId: currentUserId, type: 'typing' });
 
 Use cases: typing indicators, live cursors, presence, any transient state that doesn't need persistence.
 
+`useEphemeralSocket` uses the shared socket when the app started one with `initializeWebSocketManager`. Without one, it uses the connection of the most recently mounted [`useEntityFeed`](#entity-feed), so an app with a feed needs no second socket. Neither hook is called differently. The feed's ticket must grant the channel in `grants.channels`, for example `channels: ['typing:*']`.
+
+- `isSubscribed` is `false` until a feed is mounted, and the hook subscribes once one is, whichever mounts first.
+- The hook follows the feed's connection across ticket renewals and reconnects, and moves to the earlier feed if the most recent one unmounts.
+- A message sent while the feed is between sockets can be lost, as ephemeral messages can be.
+- The server leaves the sending connection out, and `senderId` is the ticket's `subscriberId`.
+
 ### Entity feed
 
 Subscribe to **everything relevant to an entity** based on the mutual graph. This is the recommended approach for most apps.
