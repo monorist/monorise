@@ -103,8 +103,8 @@ export type EntityOperation<
   /** The field and value of a get by unique field. */
   unique?: { field: string; value: string };
   /**
-   * A `get` by ID that reads the latest write (`?latest=true`), at twice the
-   * read capacity.
+   * A `get` that reads the latest write (`?latest=true`): by ID at twice the
+   * read capacity, by unique field at about four times.
    */
   latest?: boolean;
   /** The tag a `list` queries. */
@@ -589,6 +589,8 @@ export const parseOperations = ({
         action: 'get',
         entityType,
         unique: { field: third, value: fourth },
+        // As GetEntityByUniqueFieldValueController reads it.
+        ...(searchParams.get('latest') === 'true' ? { latest: true } : {}),
       });
     }
     if (rest.length === 3 && third === 'adjust' && verb === 'POST') {
