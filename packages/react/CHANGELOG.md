@@ -1,5 +1,54 @@
 # @monorise/react
 
+## 9.0.0-dev.7
+
+### Minor Changes
+
+- 6603b97: `useEphemeralSocket` now works over a feed's connection. It used only the shared socket from `initializeWebSocketManager`, while `useEntityFeed` keeps a connection of its own. So an app with a feed had to open a second socket for typing indicators and other ephemeral channels, and that socket's ticket followed a feed too, receiving every feed change twice.
+
+  With no shared socket, `useEphemeralSocket` now uses the most recently mounted `useEntityFeed`'s connection. Neither hook is called differently.
+
+  - The feed's ticket must grant the channel in `grants.channels`, e.g. `channels: ['typing:*']`.
+  - `isSubscribed` is `false` until a feed is mounted, whichever mounts first.
+  - The hook's channels carry over to each new socket the feed opens on renewal or reconnect.
+  - A message both of a feed's sockets deliver is passed on once.
+  - With a shared socket, nothing changes.
+
+  The hook also now calls the `onMessage` from its latest render, not the one from when it subscribed.
+
+- f41ba26: A hook's `error` now carries the server's own `code` and `message`, as the `RequestError` that `mutate()` resolves with does. The error store kept `{ code: statusText, status, message: body }`, so `error.code` was the HTTP status text (`'Conflict'`), and `error.message` was the whole response body, an object, though it's typed as a string. Now:
+
+  - `code` is the body's `code` (e.g. `'UNIQUE_VALUE_EXISTS'`), or the status text when the body has none;
+  - `message` is the body's `message`, the body itself when it's text, or the status text;
+  - the new `data` holds the whole body.
+
+  **Behaviour change:** code comparing a hook's `error.code` with status texts such as `'Conflict'` must compare with the server's codes instead (or check `error.status`), and code reading fields of `error.message` should read `error.data`.
+
+### Patch Changes
+
+- 87c7da0: When `adjustEntity` is refused with a `409` (its condition failed), it now reads the entity again with `latest: true`. A 409 usually means another write just changed the entity, and the eventually consistent read it made before could still return the copy from before that write, so the screen kept showing a stale value. The strongly consistent read costs twice a plain one, and happens only on a conflict.
+- 491c521: Entities no longer vanish from the React store.
+
+  - **Snapshots:** `useEntities`' listing and `getMutual` rebuilt the entity map from a copy taken before their request, so an entity fetched or written while the request was in flight disappeared when it answered. Both now write into the store as it is when the answer arrives.
+  - **Ranges:** a listing with `skRange` replaced the whole entity map with the rows in its range, so every other entity disappeared, including the ones `useEntity` and `useEntityByUniqueField` were showing. It now merges into the cache, and `useEntities` with `skRange` lists the cached entities whose IDs are in the range. A range read in full (no `lastKey`) still drops cached entities in the range that it didn't return.
+  - **Duplicates:** `useEntities` listed every value in the map, so an entity looked up by unique field, which is also stored under its `field/value`, appeared twice. It now lists entities by ID only.
+
+- d85fb0a: A live feed's refill, and `refetchMutuals`, read a relationship list again with the options its first page was read with (`limit`, `params`, `customUrl`). They read with no limit, and Core then returns every item, so on every connect a list opened with `{ limit: 50 }` came back whole, its entire history.
+- d6982cc: `useEntityFeed` no longer re-reads every list it follows on each ticket renewal. It renews its ticket about every 28 minutes by opening a new socket, and since the feed catch-up change every connect refilled each loaded list the feed follows, so every open client re-read all of them every renewal, though nothing was missed. A renewal now opens the new socket before closing the old one. The old one keeps delivering until the new one opens, so no broadcast falls between them, and neither the refill nor `onConnected` runs.
+
+  - If the old socket drops before the new one opens, the hook refills as after any reconnect, and calls `onConnected` with `isReconnect: true`.
+  - If the new socket doesn't open, the old one keeps delivering, `isConnected` stays `true`, and the hook tries again a minute later.
+  - The first connect and real reconnects refill as before.
+
+- ef71a07: A deleted relationship no longer comes back in live clients.
+
+  - **Core:** deleting a relationship gives its record an `expiresAt` (DynamoDB removes it later), which the stream reports as a change, so the WebSocket broadcast sent it as `mutual.updated` with the record's data. It now sends a change that leaves a relationship record expiring as `mutual.deleted` with no data, as Core's reads already treat such a record as gone. A link revived from a delete is sent as `mutual.created`. The record's later removal still sends `mutual.deleted`, which changes nothing.
+  - **React:** `useEntityFeed` and `useMutualSocket` stored any `mutual.created` or `mutual.updated` that had data, so about a second after `deleteMutual` the link was back in the store until the next refetch. They now take a link whose data carries `expiresAt` as deleted, which also covers servers from before this change.
+  - **Behaviour change:** code listening to raw WebSocket messages sees a deleted relationship as `mutual.deleted` rather than `mutual.updated`.
+
+- 3a60299: `useEntityByUniqueField` now shows edits made after its lookup. A lookup stores the entity under its ID and under a `field/value` slot, and the hook read the slot, which edits, adjustments, transactions, deletes and live events don't update. So a page that read by unique field kept showing the pre-edit copy, and an entity after it was deleted, until it fetched again. The hook, and the cache check before a lookup, now read through to the entity's ID slot. When the entity was deleted, or no longer holds the value, they find nothing, and the lookup asks Core again.
+- 057dbc6: `useEntities`' `refetch()` now reads again with the hook's `limit`. It passed only `skRange` and `all`, so a hook created with `{ limit: 20 }` refetched without a page size, and Core returned its default page instead of the 20 the hook asked for.
+
 ## 9.0.0-dev.6
 
 ### Minor Changes

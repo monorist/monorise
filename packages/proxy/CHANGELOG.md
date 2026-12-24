@@ -1,5 +1,18 @@
 # @monorise/proxy
 
+## 3.2.0-dev.4
+
+### Minor Changes
+
+- 2f660e4: Relationship reads can read the latest write, as entity gets can.
+
+  - `GET /mutual/:by/:byId/:type/:id?latest=true` and `GET /mutual/:by/:byId/:type?latest=true` read strongly consistently, at twice the read capacity. A chain query with `?latest=true` reads every hop so. Use it for a check made right after a link was created, or a route that writes per-link values back from a list.
+  - `MutualRepository.listEntitiesByEntity` takes `consistentRead`, as `getMutual` already did.
+  - The mutual processor now lists a record's current links strongly consistently. It writes each kept link back with what the `mutualDataProcessor` makes of its stored copy, and an eventually consistent list could return a copy from before a direct `PATCH /mutual` made just before the field update, undoing it. This doubles that one query's read cost.
+  - The proxy marks such a relationship `read` with `latest: true`, so a rule can see or limit it.
+
+- 18f1bc5: A lookup by unique field can read the latest write. `GET /entity/:type/unique/:field/:value` reads the unique value's row, whose copy of the entity replication updates after each write, so a lookup right after an update returned the old data. With `?latest=true` it reads the row strongly consistently, then the entity the row points to, also strongly consistently: about four times the read capacity of a plain lookup. `EntityRepository.getEntityByUniqueField` takes `consistentRead` for the same. If the entity no longer holds the value (it moved between the two reads), the lookup answers 404. The proxy marks such a get with `latest: true`.
+
 ## 3.2.0-dev.3
 
 ### Patch Changes
