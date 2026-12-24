@@ -210,6 +210,8 @@ const {
 } = useEntityByUniqueField(Entity.USER, 'email', 'alice@example.com', opts?);
 ```
 
+`entity` follows the entity after it's looked up: edits, adjustments, transactions and live updates show, as in `useEntity`. Once the entity is deleted, or changes the field to another value, `entity` is `undefined` and the hook asks Core again.
+
 ### `useMutuals`
 
 Fetch entities related to a given entity via mutual relationships.
