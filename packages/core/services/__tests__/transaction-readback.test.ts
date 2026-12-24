@@ -1,3 +1,4 @@
+import { TransactionCanceledException } from '@aws-sdk/client-dynamodb';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { type Entity as EntityType, createEntityConfig } from '../../../base';
@@ -133,5 +134,70 @@ describe('TransactionService — post-commit read-back', () => {
       operation: 'updateMutual',
       mutualData: { name: 'Ada' },
     });
+  });
+});
+
+// Commit-ordered updatedAt: an update whose stamp lost to one a write that
+// started later committed runs again, stamped past the stored stamp the
+// failed condition returned, with no extra read.
+describe('TransactionService: commit-ordered updatedAt', () => {
+  it('runs again past a stamp that committed first', async () => {
+    const ahead = new Date(Date.now() + 60_000).toISOString();
+    const transactWriteItems = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new TransactionCanceledException({
+          message: 'Transaction cancelled',
+          $metadata: {},
+          CancellationReasons: [
+            {
+              Code: 'ConditionalCheckFailed',
+              Item: { updatedAt: { S: ahead } },
+            },
+          ],
+        }),
+      )
+      .mockResolvedValueOnce({});
+    const entityRepository = {
+      TABLE_NAME: 't',
+      toUpdate: vi.fn((input: { updatedAt: string }) => ({
+        UpdateExpression: 'SET #data.#label = :label, #updatedAt = :updatedAt',
+        ExpressionAttributeNames: {
+          '#data': 'data',
+          '#label': 'label',
+          '#updatedAt': 'updatedAt',
+        },
+        ExpressionAttributeValues: {
+          ':label': { S: 'Main' },
+          ':updatedAt': { S: input.updatedAt },
+        },
+      })),
+      getEntity: vi.fn(async () => ({ data: { label: 'Main' } })),
+    };
+    const service = new TransactionService(
+      EntityConfig,
+      [],
+      entityRepository as never,
+      { transactWriteItems } as never,
+      vi.fn(async () => {}) as never,
+      {} as never,
+      {} as never,
+    );
+
+    await service.executeTransaction([
+      {
+        operation: 'updateEntity',
+        entityType: wallet,
+        entityId: 'w1',
+        payload: { label: 'Main' },
+      },
+    ]);
+
+    expect(transactWriteItems).toHaveBeenCalledTimes(2);
+    const second = transactWriteItems.mock.calls[1][0].TransactItems[0].Update;
+    expect(second.ExpressionAttributeValues[':updatedAt'].S).toBe(
+      new Date(Date.parse(ahead) + 1).toISOString(),
+    );
+    expect(second.ConditionExpression).toContain('#updatedAt < :updatedAt');
   });
 });
