@@ -118,6 +118,9 @@ export class TaggedEntity<T extends EntityType> extends Entity<T> {
   }
 }
 
+const isConditionFailed = (error: unknown) =>
+  (error as Error)?.name === 'ConditionalCheckFailedException';
+
 export class TagRepository extends Repository {
   constructor(
     private readonly TABLE_NAME: string,
@@ -463,6 +466,105 @@ export class TagRepository extends Repository {
     });
 
     return owner;
+  }
+
+  /**
+   * Marks the entity's held lock pending: the entity changed again, so the
+   * holder processes it once more before releasing. False when the lock is
+   * free or expired, so the caller can take it instead. Only a held lock is
+   * marked, so a mark can't outlive its holder.
+   */
+  async markLockPending({
+    entityType,
+    entityId,
+  }: {
+    entityType: EntityType;
+    entityId: string;
+  }): Promise<boolean> {
+    try {
+      await this.dynamodbClient.updateItem({
+        TableName: this.TABLE_NAME,
+        Key: {
+          PK: { S: `TAG#${entityType}#${entityId}` },
+          SK: { S: '#LOCK#' },
+        },
+        UpdateExpression: 'SET #pending = :pending',
+        ConditionExpression: 'attribute_exists(PK) AND #expiresAt >= :now',
+        ExpressionAttributeNames: {
+          '#pending': 'pending',
+          '#expiresAt': 'expiresAt',
+        },
+        ExpressionAttributeValues: {
+          ':pending': { BOOL: true },
+          ':now': { N: `${Math.floor(Date.now() / 1000)}` },
+        },
+      });
+      return true;
+    } catch (error) {
+      if (isConditionFailed(error)) return false;
+      throw error;
+    }
+  }
+
+  /**
+   * Releases the entity's tag lock if `owner` holds it and nothing is
+   * pending. The check and the delete are one write, so a mark can't land
+   * between them. False otherwise: a mark asks for another pass, or the lock
+   * was lost.
+   */
+  async releaseLock({
+    entityType,
+    entityId,
+    owner,
+  }: {
+    entityType: EntityType;
+    entityId: string;
+    owner: string;
+  }): Promise<boolean> {
+    try {
+      await this.dynamodbClient.deleteItem({
+        TableName: this.TABLE_NAME,
+        Key: {
+          PK: { S: `TAG#${entityType}#${entityId}` },
+          SK: { S: '#LOCK#' },
+        },
+        ConditionExpression:
+          '#owner = :owner AND attribute_not_exists(#pending)',
+        ExpressionAttributeNames: { '#owner': 'owner', '#pending': 'pending' },
+        ExpressionAttributeValues: { ':owner': { S: owner } },
+      });
+      return true;
+    } catch (error) {
+      if (isConditionFailed(error)) return false;
+      throw error;
+    }
+  }
+
+  /**
+   * Clears the pending mark, before the holder reads the entity again: a
+   * mark after this makes its next release fail. Throws if `owner` no longer
+   * holds the lock.
+   */
+  async clearLockPending({
+    entityType,
+    entityId,
+    owner,
+  }: {
+    entityType: EntityType;
+    entityId: string;
+    owner: string;
+  }): Promise<void> {
+    await this.dynamodbClient.updateItem({
+      TableName: this.TABLE_NAME,
+      Key: {
+        PK: { S: `TAG#${entityType}#${entityId}` },
+        SK: { S: '#LOCK#' },
+      },
+      UpdateExpression: 'REMOVE #pending',
+      ConditionExpression: '#owner = :owner',
+      ExpressionAttributeNames: { '#owner': 'owner', '#pending': 'pending' },
+      ExpressionAttributeValues: { ':owner': { S: owner } },
+    });
   }
 
   /**

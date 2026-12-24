@@ -5,7 +5,6 @@ import { StandardError, StandardErrorCode } from '../errors/standard-error';
 import {
   type ProcessorEvent,
   deliveredRecords,
-  isQueueDelivery,
   parseSQSBusEvent,
   reportFailures,
 } from '../helpers/event';
@@ -115,34 +114,19 @@ async function batchUpdateTags({
 // later, once the lock has expired.
 const LOCK_MARGIN_SECONDS = 5;
 
-// Delivered directly, each event runs as its own invocation and its retry
-// comes a minute later, so a burst of updates to one entity would use up its
-// retries and land in the dead-letter queue. Another worker holding the lock
-// usually finishes within a second, so a direct event waits for it a few
-// times, at most about 4.5 seconds, with jitter so that waiting workers don't
-// collide again. Through a queue it fails at once, as it always has: a batch
-// runs its records one after another, so waits would add up past the
-// function's timeout, and SQS retries the record after its visibility
-// timeout.
-const LOCK_ATTEMPTS = 4;
-const lockWaitMs = (attempt: number) => 500 * attempt * (0.5 + Math.random());
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+// A worker that finds an entity's lock held doesn't wait for it: it marks
+// the lock pending and finishes, and the holder processes the entity once
+// more before releasing. Nothing waits and nothing is retried, through a
+// queue or delivered directly, and a burst of updates costs the holder one
+// extra pass per round of marks. The holder clears the mark before reading
+// again: a mark after the clear fails its next release, so it goes round
+// again, and one before it is in what it reads.
+//
+// An entity that is still changing after this many passes is left to its
+// event's retry, which reads it again.
+const MAX_PASSES = 5;
 const isLockHeld = (err: unknown) =>
   (err as Error)?.name === 'ConditionalCheckFailedException';
-
-async function takeLock(
-  createLock: () => Promise<string>,
-  attempts: number,
-): Promise<string> {
-  for (let attempt = 1; ; attempt++) {
-    try {
-      return await createLock();
-    } catch (err) {
-      if (!isLockHeld(err) || attempt >= attempts) throw err;
-      await sleep(lockWaitMs(attempt));
-    }
-  }
-}
 
 export const handler =
   (container: DependencyContainer) =>
@@ -168,22 +152,32 @@ export const handler =
           continue;
         }
 
+        const { tagRepository } = container;
+        const lock = { entityType, entityId };
         // The lifetime is worked out at each attempt, from the time left then.
-        const owner = await takeLock(
-          () =>
-            container.tagRepository.createLock({
-              entityType,
-              entityId,
-              ...(context && {
-                expiresInSeconds:
-                  Math.ceil(context.getRemainingTimeInMillis() / 1000) +
-                  LOCK_MARGIN_SECONDS,
-              }),
+        const takeLock = () =>
+          tagRepository.createLock({
+            ...lock,
+            ...(context && {
+              expiresInSeconds:
+                Math.ceil(context.getRemainingTimeInMillis() / 1000) +
+                LOCK_MARGIN_SECONDS,
             }),
-          isQueueDelivery(ev) ? 1 : LOCK_ATTEMPTS,
-        );
+          });
 
+        let owner: string;
         try {
+          owner = await takeLock();
+        } catch (err) {
+          if (!isLockHeld(err)) throw err;
+          // Another worker holds it: have it process the entity again.
+          if (await tagRepository.markLockPending(lock)) continue;
+          // Released in between: take it. Held again, this fails the event,
+          // which is retried, as before.
+          owner = await takeLock();
+        }
+
+        const writeTags = async () => {
           // An eventually consistent read can also miss a just-created entity.
           // Only acknowledge a missing entity after reading its canonical row.
           const entity = await container.entityRepository
@@ -197,12 +191,12 @@ export const handler =
               }
               throw err;
             });
-          if (!entity) continue;
+          if (!entity) return;
           errorContext.entity = entity;
 
           for (const { name, processor } of tagConfigs) {
             errorContext.tagName = name;
-            const existingTags = await container.tagRepository.getExistingTags({
+            const existingTags = await tagRepository.getExistingTags({
               entityType,
               entityId,
               tagName: name,
@@ -219,12 +213,25 @@ export const handler =
 
             await batchUpdateTags({ container, tagName: name, entity, diff });
           }
-        } finally {
-          await container.tagRepository.deleteLock({
-            entityType,
-            entityId,
-            owner,
-          });
+        };
+
+        try {
+          for (let pass = 1; ; pass++) {
+            await writeTags();
+            if (await tagRepository.releaseLock({ ...lock, owner })) break;
+            if (pass === MAX_PASSES) {
+              throw new Error(
+                `The entity kept changing over ${MAX_PASSES} passes; its retry reads it again`,
+              );
+            }
+            // Throws if the lock was lost, which fails the event.
+            await tagRepository.clearLockPending({ ...lock, owner });
+          }
+        } catch (err) {
+          // Released as before, pending or not: this event is retried, and
+          // its retry reads the entity again.
+          await tagRepository.deleteLock({ ...lock, owner });
+          throw err;
         }
       } catch (err) {
         console.log(

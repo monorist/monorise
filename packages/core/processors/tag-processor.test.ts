@@ -29,6 +29,9 @@ const makeHarness = () => {
   );
   const tagRepository = {
     createLock: vi.fn().mockResolvedValue('lock-owner'),
+    markLockPending: vi.fn().mockResolvedValue(true),
+    releaseLock: vi.fn().mockResolvedValue(true),
+    clearLockPending: vi.fn().mockResolvedValue(undefined),
     deleteLock: vi.fn().mockResolvedValue(undefined),
     getExistingTags: vi.fn().mockResolvedValue([]),
   };
@@ -61,12 +64,13 @@ it('acknowledges a deleted entity after a consistent read and releases its lock'
     expect.objectContaining({ ConsistentRead: true }),
   );
   expect(processor).not.toHaveBeenCalled();
-  // Released only while this worker still holds it.
-  expect(tagRepository.deleteLock).toHaveBeenCalledWith({
+  // Released only while this worker still holds it, with nothing pending.
+  expect(tagRepository.releaseLock).toHaveBeenCalledWith({
     entityType,
     entityId,
     owner: 'lock-owner',
   });
+  expect(tagRepository.deleteLock).not.toHaveBeenCalled();
 });
 
 it('releases the lock after a processing failure and retries the event', async () => {
@@ -79,10 +83,17 @@ it('releases the lock after a processing failure and retries the event', async (
   expect(await run(event)).toEqual({
     batchItemFailures: [{ itemIdentifier: 'event-1' }],
   });
-  expect(tagRepository.deleteLock).toHaveBeenCalledTimes(1);
+  // On a failure, released as before, pending or not: the retry reads the
+  // entity again.
+  expect(tagRepository.deleteLock).toHaveBeenCalledWith({
+    entityType,
+    entityId,
+    owner: 'lock-owner',
+  });
   expect(await run(event)).toEqual({ batchItemFailures: [] });
   expect(getItem).toHaveBeenCalledTimes(2);
-  expect(tagRepository.deleteLock).toHaveBeenCalledTimes(2);
+  expect(tagRepository.releaseLock).toHaveBeenCalledTimes(1);
+  expect(tagRepository.deleteLock).toHaveBeenCalledTimes(1);
 });
 
 it('does not release the lock when acquiring it failed', async () => {
@@ -132,18 +143,94 @@ const lockHeld = () =>
     name: 'ConditionalCheckFailedException',
   });
 
-// A queue's batch runs its records one after another, so waits would add up
-// past the function's timeout: a held lock fails the record at once.
-it('through a queue, hands back a record whose lock is held without waiting', async () => {
+// A worker that finds the lock held doesn't wait: it marks the lock
+// pending and finishes, and the holder processes the entity once more.
+it('marks a lock another worker holds and finishes, with no processing and no retry', async () => {
+  const { getItem, tagRepository, run } = makeHarness();
+  tagRepository.createLock.mockRejectedValue(lockHeld());
+
+  expect(await run(event)).toEqual({ batchItemFailures: [] });
+  expect(tagRepository.markLockPending).toHaveBeenCalledWith({
+    entityType,
+    entityId,
+  });
+  expect(getItem).not.toHaveBeenCalled();
+  expect(tagRepository.releaseLock).not.toHaveBeenCalled();
+});
+
+it('takes the lock itself when it was released before the mark', async () => {
+  const { tagRepository, processor, run } = makeHarness();
+  tagRepository.createLock.mockRejectedValueOnce(lockHeld());
+  tagRepository.markLockPending.mockResolvedValueOnce(false);
+
+  expect(await run(event)).toEqual({ batchItemFailures: [] });
+  expect(tagRepository.createLock).toHaveBeenCalledTimes(2);
+  expect(processor).toHaveBeenCalledTimes(2);
+  expect(tagRepository.releaseLock).toHaveBeenCalledTimes(1);
+});
+
+it('fails as before when the lock is held again after a failed mark', async () => {
   const { getItem, tagRepository, run } = makeHarness();
   vi.spyOn(console, 'log').mockImplementation(() => {});
   tagRepository.createLock.mockRejectedValue(lockHeld());
+  tagRepository.markLockPending.mockResolvedValue(false);
 
   expect(await run(event)).toEqual({
     batchItemFailures: [{ itemIdentifier: 'event-1' }],
   });
-  expect(tagRepository.createLock).toHaveBeenCalledTimes(1);
   expect(getItem).not.toHaveBeenCalled();
+  expect(tagRepository.deleteLock).not.toHaveBeenCalled();
+});
+
+it('processes again when another worker marked the lock, clearing the mark first', async () => {
+  const { getItem, tagRepository, processor, run } = makeHarness();
+  tagRepository.releaseLock
+    .mockResolvedValueOnce(false)
+    .mockResolvedValueOnce(true);
+
+  expect(await run(event)).toEqual({ batchItemFailures: [] });
+  expect(getItem).toHaveBeenCalledTimes(2);
+  expect(processor).toHaveBeenCalledTimes(4);
+  expect(tagRepository.clearLockPending).toHaveBeenCalledWith({
+    entityType,
+    entityId,
+    owner: 'lock-owner',
+  });
+  // Cleared before the second read: a mark after the clear fails the next
+  // release, and one before it is in what the second read sees.
+  expect(
+    tagRepository.clearLockPending.mock.invocationCallOrder[0],
+  ).toBeLessThan(getItem.mock.invocationCallOrder[1]);
+  expect(tagRepository.deleteLock).not.toHaveBeenCalled();
+});
+
+it('leaves an entity that keeps changing to the retry after five passes', async () => {
+  const { getItem, tagRepository, run } = makeHarness();
+  vi.spyOn(console, 'log').mockImplementation(() => {});
+  tagRepository.releaseLock.mockResolvedValue(false);
+
+  expect(await run(event)).toEqual({
+    batchItemFailures: [{ itemIdentifier: 'event-1' }],
+  });
+  expect(getItem).toHaveBeenCalledTimes(5);
+  expect(tagRepository.clearLockPending).toHaveBeenCalledTimes(4);
+  expect(tagRepository.deleteLock).toHaveBeenCalledWith({
+    entityType,
+    entityId,
+    owner: 'lock-owner',
+  });
+});
+
+it('fails, releasing as before, when its lock was taken over', async () => {
+  const { tagRepository, run } = makeHarness();
+  vi.spyOn(console, 'log').mockImplementation(() => {});
+  tagRepository.releaseLock.mockResolvedValue(false);
+  tagRepository.clearLockPending.mockRejectedValue(lockHeld());
+
+  expect(await run(event)).toEqual({
+    batchItemFailures: [{ itemIdentifier: 'event-1' }],
+  });
+  expect(tagRepository.deleteLock).toHaveBeenCalledTimes(1);
 });
 
 describe('delivered directly, without a queue', () => {
@@ -158,7 +245,7 @@ describe('delivered directly, without a queue', () => {
 
     expect(await run(directEvent)).toEqual({ batchItemFailures: [] });
     expect(processor).toHaveBeenCalledTimes(2);
-    expect(tagRepository.deleteLock).toHaveBeenCalledTimes(1);
+    expect(tagRepository.releaseLock).toHaveBeenCalledTimes(1);
   });
 
   it('throws on a failure, so Lambda retries the event', async () => {
@@ -172,50 +259,22 @@ describe('delivered directly, without a queue', () => {
     expect(tagRepository.deleteLock).toHaveBeenCalledTimes(1);
   });
 
-  it('waits for a lock another worker holds, then processes the event', async () => {
-    vi.useFakeTimers();
-    try {
-      const { tagRepository, processor, run } = makeHarness();
-      tagRepository.createLock
-        .mockRejectedValueOnce(lockHeld())
-        .mockRejectedValueOnce(lockHeld());
+  it('marks a held lock and finishes, so Lambda retries nothing', async () => {
+    const { getItem, tagRepository, run } = makeHarness();
+    tagRepository.createLock.mockRejectedValue(lockHeld());
 
-      const result = run(directEvent);
-      await vi.runAllTimersAsync();
-
-      expect(await result).toEqual({ batchItemFailures: [] });
-      expect(tagRepository.createLock).toHaveBeenCalledTimes(3);
-      expect(processor).toHaveBeenCalled();
-    } finally {
-      vi.useRealTimers();
-    }
+    expect(await run(directEvent)).toEqual({ batchItemFailures: [] });
+    expect(tagRepository.markLockPending).toHaveBeenCalledTimes(1);
+    expect(getItem).not.toHaveBeenCalled();
   });
 
-  it('throws after four tries if the lock stays held', async () => {
-    vi.useFakeTimers();
-    try {
-      const { getItem, tagRepository, run } = makeHarness();
-      vi.spyOn(console, 'log').mockImplementation(() => {});
-      tagRepository.createLock.mockRejectedValue(lockHeld());
-
-      const result = run(directEvent).catch((err: unknown) => err);
-      await vi.runAllTimersAsync();
-
-      expect(await result).toBeInstanceOf(Error);
-      expect(tagRepository.createLock).toHaveBeenCalledTimes(4);
-      expect(getItem).not.toHaveBeenCalled();
-      expect(tagRepository.deleteLock).not.toHaveBeenCalled();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('waits only for a held lock, not on other errors', async () => {
+  it('marks only a held lock, and fails on other errors', async () => {
     const { tagRepository, run } = makeHarness();
     vi.spyOn(console, 'log').mockImplementation(() => {});
     tagRepository.createLock.mockRejectedValue(new Error('throttled'));
 
     await expect(run(directEvent)).rejects.toThrow(/event-1/);
     expect(tagRepository.createLock).toHaveBeenCalledTimes(1);
+    expect(tagRepository.markLockPending).not.toHaveBeenCalled();
   });
 });

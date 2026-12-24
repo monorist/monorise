@@ -119,4 +119,104 @@ describe('TagRepository lock', () => {
       tagRepository.createLock({ entityType, entityId: 'u3' }),
     ).resolves.toEqual(expect.any(String));
   });
+
+  // A worker that finds the lock held marks it pending instead of waiting;
+  // the holder sees the mark when it tries to release, and processes again.
+  describe('pending', () => {
+    it('marks a held lock, but not a free or expired one', async () => {
+      await tagRepository.createLock({ entityType, entityId: 'p1' });
+      expect(
+        await tagRepository.markLockPending({ entityType, entityId: 'p1' }),
+      ).toBe(true);
+      expect((await readLock('p1'))?.pending?.BOOL).toBe(true);
+
+      expect(
+        await tagRepository.markLockPending({ entityType, entityId: 'p-none' }),
+      ).toBe(false);
+      expect(await readLock('p-none')).toBeUndefined();
+
+      await putLock('p2', nowInSeconds() - 5);
+      expect(
+        await tagRepository.markLockPending({ entityType, entityId: 'p2' }),
+      ).toBe(false);
+    });
+
+    it('releases only for the owner, and only with nothing pending', async () => {
+      const owner = await tagRepository.createLock({
+        entityType,
+        entityId: 'p3',
+      });
+      expect(
+        await tagRepository.releaseLock({
+          entityType,
+          entityId: 'p3',
+          owner: 'someone-else',
+        }),
+      ).toBe(false);
+      await tagRepository.markLockPending({ entityType, entityId: 'p3' });
+
+      expect(
+        await tagRepository.releaseLock({ entityType, entityId: 'p3', owner }),
+      ).toBe(false);
+      expect((await readLock('p3'))?.owner?.S).toBe(owner);
+
+      await tagRepository.clearLockPending({
+        entityType,
+        entityId: 'p3',
+        owner,
+      });
+      expect((await readLock('p3'))?.pending).toBeUndefined();
+      expect(
+        await tagRepository.releaseLock({ entityType, entityId: 'p3', owner }),
+      ).toBe(true);
+      expect(await readLock('p3')).toBeUndefined();
+    });
+
+    it('clears the mark only for the owner', async () => {
+      await tagRepository.createLock({ entityType, entityId: 'p4' });
+      await tagRepository.markLockPending({ entityType, entityId: 'p4' });
+
+      await expect(
+        tagRepository.clearLockPending({
+          entityType,
+          entityId: 'p4',
+          owner: 'someone-else',
+        }),
+      ).rejects.toBeInstanceOf(ConditionalCheckFailedException);
+      expect((await readLock('p4'))?.pending?.BOOL).toBe(true);
+    });
+
+    // DynamoDB applies writes to one item one at a time, so a mark and a
+    // release land in one of two orders, and in both the change is handled.
+    it('loses no mark whichever of a mark and a release lands first', async () => {
+      const a = await tagRepository.createLock({ entityType, entityId: 'p5' });
+      expect(
+        await tagRepository.markLockPending({ entityType, entityId: 'p5' }),
+      ).toBe(true);
+      // Mark first: the holder's release fails, so it processes again.
+      expect(
+        await tagRepository.releaseLock({
+          entityType,
+          entityId: 'p5',
+          owner: a,
+        }),
+      ).toBe(false);
+
+      const b = await tagRepository.createLock({ entityType, entityId: 'p6' });
+      expect(
+        await tagRepository.releaseLock({
+          entityType,
+          entityId: 'p6',
+          owner: b,
+        }),
+      ).toBe(true);
+      // Release first: the mark fails, so the late worker takes the lock.
+      expect(
+        await tagRepository.markLockPending({ entityType, entityId: 'p6' }),
+      ).toBe(false);
+      await expect(
+        tagRepository.createLock({ entityType, entityId: 'p6' }),
+      ).resolves.toEqual(expect.any(String));
+    });
+  });
 });

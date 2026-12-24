@@ -104,7 +104,7 @@ With `direct`:
   ```
 
   SQS's redrive doesn't apply, since there's no queue to redrive to.
-- **Every event runs on its own.** A queue hands a processor up to 10 events at a time, and the tag processor runs a batch's events one after another, though batches can run at the same time. Delivered directly, quick updates to one entity all run at once: the tag processor waits up to a few seconds for another worker's lock, then hands the event back, and Lambda retries it a minute later.
+- **Every event runs on its own.** A queue hands a processor up to 10 events at a time, and the tag processor runs a batch's events one after another, though batches can run at the same time. Delivered directly, quick updates to one entity all run at once. The tag processor doesn't make them wait for each other: a worker that finds the entity's tag lock held marks it and finishes, and the worker holding it processes the entity once more before releasing. Through a queue the same happens between batches.
 - **Bursts aren't smoothed.** Each event is its own invocation. Lambda queues the invocations it can't run yet and retries throttled ones for up to 6 hours.
 
 Switching an existing stage creates or deletes the queues, and replaces the bus rules. Messages still in a deleted queue are lost, so switch while the stage is quiet. While it switches, both rules are live for a moment, so an event can reach a processor twice; Core's processors already handle a repeated event, since SQS can deliver one twice too.
