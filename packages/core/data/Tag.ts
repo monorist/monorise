@@ -439,12 +439,17 @@ export class TagRepository extends Repository {
     entityType,
     entityId,
     expiresInSeconds = 15 * 60,
+    stopsAt,
   }: {
     entityType: EntityType;
     entityId: string;
     // Must outlast the holder: once it expires, another worker can take it.
     // The default is Lambda's longest timeout.
     expiresInSeconds?: number;
+    // Until when (epoch seconds) another worker may mark the lock pending:
+    // before the holder stops, so a mark never relies on a holder that won't
+    // finish. Without it the lock is never marked.
+    stopsAt?: number;
   }): Promise<string> {
     const now = Math.floor(Date.now() / 1000);
     const owner = ulid();
@@ -456,6 +461,7 @@ export class TagRepository extends Repository {
         SK: { S: '#LOCK#' },
         expiresAt: { N: `${now + expiresInSeconds}` },
         owner: { S: owner },
+        ...(stopsAt !== undefined && { stopsAt: { N: `${stopsAt}` } }),
       },
       // An expired lock counts as free. DynamoDB's TTL can take days to
       // delete it, and a lock left behind by a crashed or timed-out worker
@@ -470,9 +476,10 @@ export class TagRepository extends Repository {
 
   /**
    * Marks the entity's held lock pending: the entity changed again, so the
-   * holder processes it once more before releasing. False when the lock is
-   * free or expired, so the caller can take it instead. Only a held lock is
-   * marked, so a mark can't outlive its holder.
+   * holder processes it once more before releasing. Only before the lock's
+   * `stopsAt`, so the holder still has time for that pass. False otherwise:
+   * the lock is free, or its holder may stop first, and the caller takes the
+   * lock or is retried instead.
    */
   async markLockPending({
     entityType,
@@ -489,10 +496,10 @@ export class TagRepository extends Repository {
           SK: { S: '#LOCK#' },
         },
         UpdateExpression: 'SET #pending = :pending',
-        ConditionExpression: 'attribute_exists(PK) AND #expiresAt >= :now',
+        ConditionExpression: 'attribute_exists(PK) AND #stopsAt > :now',
         ExpressionAttributeNames: {
           '#pending': 'pending',
-          '#expiresAt': 'expiresAt',
+          '#stopsAt': 'stopsAt',
         },
         ExpressionAttributeValues: {
           ':pending': { BOOL: true },

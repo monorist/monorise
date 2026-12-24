@@ -155,15 +155,25 @@ export const handler =
         const { tagRepository } = container;
         const lock = { entityType, entityId };
         // The lifetime is worked out at each attempt, from the time left then.
-        const takeLock = () =>
-          tagRepository.createLock({
+        // Other workers may mark the lock only until a margin before this one
+        // stops: a queue can redeliver an event while its first worker is
+        // still running, since the visibility timeout starts before the
+        // worker does, and that copy mustn't be acknowledged on the strength
+        // of a worker about to time out. Past that, or without a Lambda
+        // context, a held lock fails the event, which is retried, as before.
+        const takeLock = () => {
+          const remainingMs = context?.getRemainingTimeInMillis();
+          return tagRepository.createLock({
             ...lock,
-            ...(context && {
+            ...(remainingMs !== undefined && {
               expiresInSeconds:
-                Math.ceil(context.getRemainingTimeInMillis() / 1000) +
+                Math.ceil(remainingMs / 1000) + LOCK_MARGIN_SECONDS,
+              stopsAt:
+                Math.floor((Date.now() + remainingMs) / 1000) -
                 LOCK_MARGIN_SECONDS,
             }),
           });
+        };
 
         let owner: string;
         try {

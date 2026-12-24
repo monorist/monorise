@@ -50,6 +50,9 @@ const container = new DependencyContainer({
 // biome-ignore lint/suspicious/noExplicitAny: test injection
 (container as any)._instanceCache.set('DynamoDB', dynamodbClient);
 
+// A Lambda context with time left, so the holder takes marks.
+const lambda = { getRemainingTimeInMillis: () => 30_000 };
+
 const tagEvent = (entityId: string, messageId: string) =>
   ({
     Records: [
@@ -76,14 +79,14 @@ describe('two tag events for one entity at once', () => {
     const id = entityId as string;
 
     // A takes the lock, reads DRAFT, and is held in the tag processor.
-    const first = handler(container)(tagEvent(id, 'first'));
+    const first = handler(container)(tagEvent(id, 'first'), lambda);
     await vi.waitFor(() => expect(calls).toBe(1));
 
     // The entity changes, and its event arrives while A holds the lock.
     await container.entityRepository.updateEntity(ITEM, id, {
       data: { status: 'OPEN' },
     });
-    expect(await handler(container)(tagEvent(id, 'second'))).toEqual({
+    expect(await handler(container)(tagEvent(id, 'second'), lambda)).toEqual({
       batchItemFailures: [],
     });
 
