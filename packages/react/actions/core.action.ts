@@ -143,6 +143,11 @@ const stableKey = (value: unknown) =>
       : item;
   });
 
+// Whether an entity ID is in a listing's range. Core compares the list rows'
+// `type#id` sort keys, which orders IDs the same way.
+const inRange = (id: string, range: { start: string; end: string }) =>
+  id >= range.start && id <= range.end;
+
 const initCoreActions = (
   monoriseStore: MonoriseStore,
   appActions: AppActions,
@@ -213,18 +218,33 @@ const initCoreActions = (
         'entityId',
       );
 
-      const mergedMap = new Map([
-        ...newEntityMap,
-        ...store.entity[entityType].dataMap,
-      ]);
-
+      // Into the cache as it is now, so entities read or written while this
+      // was in flight stay, and so do those outside a range.
       monoriseStore.setState(
         produce((state) => {
-          state.entity[entityType] = {
-            dataMap: params.skRange ? newEntityMap : mergedMap,
-            isFirstFetched: true,
-            lastKey: result.lastKey,
-          };
+          state.entity[entityType] ??= { dataMap: new Map() };
+          const slice = state.entity[entityType];
+          for (const [id, fetched] of newEntityMap) {
+            // A copy already cached is kept, as before; a range takes the
+            // server's, as it did when it replaced the cache.
+            if (skRange || !slice.dataMap.has(id)) {
+              slice.dataMap.set(id, fetched);
+            }
+          }
+          // A range read in full: what it didn't return in the range is gone.
+          if (skRange && !result.lastKey) {
+            for (const [key, cached] of slice.dataMap) {
+              if (
+                key === cached.entityId &&
+                inRange(key, skRange) &&
+                !newEntityMap.has(key)
+              ) {
+                slice.dataMap.delete(key);
+              }
+            }
+          }
+          slice.isFirstFetched = true;
+          slice.lastKey = result.lastKey;
         }),
         undefined,
         `mr/entity/list/${entityType}`,
@@ -1699,23 +1719,15 @@ const initCoreActions = (
       };
     }
 
-    const newMutualDataMap = new Map(store.mutual[selfKey]?.dataMap);
-    newMutualDataMap.set(mutual.entityId, mutual as Mutual<B, T>);
-
     if (!hasRequestFailed) {
-      const entityState = store.entity[entityType];
-      const { dataMap: entityDataMap } = entityState;
-
-      const newEntityDataMap = new Map(entityDataMap);
-      newEntityDataMap.set(mutual.entityId, mutual as any);
-
+      // Into the store as it is now, not a copy from before the request.
       monoriseStore.setState(
         produce((state) => {
-          state.mutual[selfKey] = {
-            ...(state.mutual[selfKey] || {}),
-            dataMap: newMutualDataMap,
-          };
-          state.entity[entityType].dataMap = newEntityDataMap;
+          state.mutual[selfKey] ??= {};
+          state.mutual[selfKey].dataMap ??= new Map();
+          state.mutual[selfKey].dataMap.set(mutual.entityId, mutual);
+          state.entity[entityType] ??= { dataMap: new Map() };
+          state.entity[entityType].dataMap.set(mutual.entityId, mutual);
         }),
         undefined,
         `mr/mutual/get/${getMutualStateKey(
@@ -2707,10 +2719,24 @@ const initCoreActions = (
     // array keeps its identity until the store replaces that map, which it
     // does on any write to the slice, including a refetch that returns the
     // same data.
+    // Entities by ID only: a lookup by unique field also stores one under
+    // its 'field/value'. With a range, those in the range: the cache also
+    // holds entities read elsewhere.
+    const rangeStart = skRange?.start;
+    const rangeEnd = skRange?.end;
     const listed = useMemo(
       () =>
-        Array.from(dataMap.values()).sort(byEntityId) as CreatedEntity<T>[],
-      [dataMap],
+        Array.from(dataMap.entries())
+          .filter(
+            ([key, entity]) =>
+              key === entity.entityId &&
+              (rangeStart === undefined ||
+                rangeEnd === undefined ||
+                inRange(key, { start: rangeStart, end: rangeEnd })),
+          )
+          .map(([, entity]) => entity)
+          .sort(byEntityId) as CreatedEntity<T>[],
+      [dataMap, rangeStart, rangeEnd],
     );
     const entities = searchable
       ? (searchResults as CreatedEntity<T>[] | undefined)

@@ -145,7 +145,7 @@ const {
 } = useEntities(Entity.USER, { limit: 100 }, opts?);
 ```
 
-The second argument accepts `{ limit?, all?, skRange? }`. The `limit` controls how many entities are fetched per page (default: 20). `listMore` respects the same limit.
+The second argument accepts `{ limit?, all?, skRange? }`. The `limit` controls how many entities are fetched per page (default: 20). `listMore` respects the same limit. With `skRange: { start, end }`, the hook lists the entities whose IDs fall in that range, and other entities stay cached for `useEntity` and other lists. A listing merges into the cache, so entities fetched or written while it was in flight stay.
 
 ```ts
 // Fetch all entities (no limit)
