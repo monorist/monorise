@@ -434,7 +434,7 @@ async function runInitCommand(rootPath?: string) {
 }
 
 async function runDevCommand(
-  { configDir, apiKeysFile }: GeneratedFrom,
+  { configDir, apiKeysFile, importedFiles }: GeneratedFrom,
   rootPath?: string,
 ) {
   console.log(MONORISE_LOGO);
@@ -460,32 +460,30 @@ async function runDevCommand(
     ignoreInitial: true,
   });
 
-  watcher.on('add', async (filePath) => {
-    console.log(`File ${filePath} has been added. Regenerating...`);
-    try {
-      await generateFiles(rootPath);
-    } catch (err) {
-      console.error('Regeneration failed:', err);
-    }
-  });
+  // The project files the configs import from outside configDir, such as
+  // shared mutual configs and monorise.config.ts: an edit to one regenerates
+  // too. Never the generated .monorise files, which each generation rewrites.
+  const watchImports = (files: string[]) => {
+    const outside = files.filter(
+      (file) =>
+        path.relative(configDir, file).startsWith('..') &&
+        !file.split(path.sep).includes('.monorise'),
+    );
+    if (outside.length) watcher.add(outside);
+  };
+  watchImports(importedFiles);
 
-  watcher.on('change', async (filePath) => {
-    console.log(`File ${filePath} has been changed. Regenerating...`);
+  const regenerate = async (filePath: string, what: string) => {
+    console.log(`File ${filePath} has been ${what}. Regenerating...`);
     try {
-      await generateFiles(rootPath);
+      watchImports((await generateFiles(rootPath)).importedFiles);
     } catch (err) {
       console.error('Regeneration failed:', err);
     }
-  });
-
-  watcher.on('unlink', async (filePath) => {
-    console.log(`File ${filePath} has been removed. Regenerating...`);
-    try {
-      await generateFiles(rootPath);
-    } catch (err) {
-      console.error('Regeneration failed:', err);
-    }
-  });
+  };
+  watcher.on('add', (filePath) => regenerate(filePath, 'added'));
+  watcher.on('change', (filePath) => regenerate(filePath, 'changed'));
+  watcher.on('unlink', (filePath) => regenerate(filePath, 'removed'));
 
   process.on('SIGINT', () => {
     console.log('Monorise dev terminated. Closing watcher and sst dev...');
