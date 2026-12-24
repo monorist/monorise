@@ -1,12 +1,17 @@
 import { TransactionCanceledException } from '@aws-sdk/client-dynamodb';
 import type { Entity } from '@monorise/base';
-import type { Context, SQSBatchItemFailure, SQSEvent } from 'aws-lambda';
+import type { Context, SQSBatchItemFailure } from 'aws-lambda';
 import { ulid } from 'ulid';
 // import { EntityConfig } from '#/lambda-layer/monorise';
 import { Entity as EntityRecord } from '../data/Entity';
 import { Mutual } from '../data/Mutual';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
-import { parseSQSBusEvent } from '../helpers/event';
+import {
+  type ProcessorEvent,
+  deliveredRecords,
+  parseSQSBusEvent,
+  reportFailures,
+} from '../helpers/event';
 import { resolveAsEntity } from '../services/mutual.service';
 import type { DependencyContainer } from '../services/DependencyContainer';
 import { EVENT } from '../types/event';
@@ -33,7 +38,10 @@ const LOCK_MARGIN_SECONDS = 5;
 
 export const handler =
   (container: DependencyContainer) =>
-  async (ev: SQSEvent, context?: Pick<Context, 'getRemainingTimeInMillis'>) => {
+  async (
+    ev: ProcessorEvent,
+    context?: Pick<Context, 'getRemainingTimeInMillis'>,
+  ) => {
     const batchItemFailures: SQSBatchItemFailure[] = [];
     const {
       entityRepository,
@@ -44,7 +52,7 @@ export const handler =
     } = container;
 
     await Promise.allSettled(
-      ev.Records.map(async (record) => {
+      deliveredRecords(ev).map(async (record) => {
         const errorContext: Record<string, unknown> = {};
         // Set once this run holds the lock, to release only its own.
         let lockOwner: string | undefined;
@@ -483,5 +491,5 @@ export const handler =
       }),
     );
 
-    return { batchItemFailures };
+    return reportFailures(ev, batchItemFailures);
   };
