@@ -141,7 +141,7 @@ Use cases: typing indicators, live cursors, presence, any transient state that d
 
 - `isSubscribed` is `false` until a feed is mounted, and the hook subscribes once one is, whichever mounts first.
 - The hook follows the feed's connection across ticket renewals and reconnects, and moves to the earlier feed if the most recent one unmounts.
-- A message sent while the feed is between sockets can be lost, as ephemeral messages can be.
+- A message sent before the feed's first socket opens, or after a drop, is held and sent once the next socket opens (up to the latest 100). Ephemeral messages aren't stored or replayed by the server, so one that reaches the server while nobody is subscribed is gone.
 - The server leaves the sending connection out, and `senderId` is the ticket's `subscriberId`.
 
 ### Entity feed

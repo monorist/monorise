@@ -545,6 +545,39 @@ describe('useEphemeralSocket over a feed', () => {
     expect(managers[0].getState()).toBe('disconnected');
   });
 
+  // Typing right after opening a conversation sends before the feed's ticket
+  // has arrived: that send waits for the feed's first socket.
+  it('holds a send made before the feed has a socket, and sends it once it does', async () => {
+    const { actions } = setup();
+    const ephemeral = renderHook(() => actions.useEphemeralSocket('typing:c1'));
+    expect(managers).toHaveLength(0);
+
+    act(() => ephemeral.result.current.send({ typing: true }));
+    await settle();
+
+    expect(managers).toHaveLength(1);
+    expect(latest().sent).toEqual([
+      { channel: 'typing:c1', data: { typing: true } },
+    ]);
+  });
+
+  it('holds a send made after a drop, and sends it on the next socket', async () => {
+    const { actions } = setup();
+    await settle();
+    await act(async () => managers[0].emit('connected'));
+    const ephemeral = renderHook(() => actions.useEphemeralSocket('typing:c1'));
+    await act(async () => managers[0].emit('disconnected'));
+
+    act(() => ephemeral.result.current.send({ typing: true }));
+    expect(managers[0].sent).toEqual([]);
+
+    await waitSteps(5_000);
+    expect(managers).toHaveLength(2);
+    expect(managers[1].sent).toEqual([
+      { channel: 'typing:c1', data: { typing: true } },
+    ]);
+  });
+
   it('unsubscribes when the last hook on a channel unmounts', async () => {
     const { actions } = setup();
     await settle();

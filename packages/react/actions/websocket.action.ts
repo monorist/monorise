@@ -65,6 +65,8 @@ const MAX_RECONNECTS = 5;
 const STABLE_AFTER_MS = 5000;
 // How long a feed whose socket is still open waits to renew its ticket again.
 const RENEW_RETRY_MS = 60_000;
+// The most ephemeral sends a feed holds while it has no live socket.
+const MAX_HELD_SENDS = 100;
 
 // A relationship whose data carries `expiresAt` has been deleted: deleting
 // one sets it, the server's reads leave it out, and so must the store. A
@@ -676,6 +678,10 @@ export const initWebSocketActions = (
     // Recent ephemeral message IDs: while a renewal's socket opens beside the
     // old one, both can deliver the same message.
     const seenEphemeralRef = useRef<string[]>([]);
+    // Ephemeral sends made while the feed had no live socket: before its
+    // first ticket arrives, or after a drop. The next socket it opens sends
+    // them once it's open.
+    const heldSendsRef = useRef<{ channel: string; data: unknown }[]>([]);
     const isMountedRef = useRef(true);
     const connectingRef = useRef(false);
     const reconnectCountRef = useRef(0);
@@ -821,8 +827,18 @@ export const initWebSocketActions = (
       // accessor at it makes those hooks subscribe on the wrong socket while
       // this hook is mounted, and leaves them holding a disconnected manager
       // after it unmounts, since cleanup only clears the local ref.
+      // The sends held while the feed had no live socket, queued on this one
+      // until it opens.
+      const sendHeld = () => {
+        for (const { channel, data } of heldSendsRef.current.splice(0)) {
+          manager.sendEphemeral(channel, data);
+        }
+      };
       if (renewing) renewalRef.current = manager;
-      else wsManagerRef.current = manager;
+      else {
+        wsManagerRef.current = manager;
+        sendHeld();
+      }
 
       manager.onStateChange((state: ConnectionState) => {
         if (!isMountedRef.current) return;
@@ -848,6 +864,7 @@ export const initWebSocketActions = (
             const old = wsManagerRef.current;
             const seamless = old?.getState() === 'connected';
             wsManagerRef.current = manager;
+            sendHeld();
             old?.disconnect();
             if (seamless) return;
           }
@@ -1033,7 +1050,18 @@ export const initWebSocketActions = (
             renewalRef.current?.unsubscribeEphemeral(`ephemeral:${channel}`);
           };
         },
-        send: (channel, data) => wsManagerRef.current?.sendEphemeral(channel, data),
+        send: (channel, data) => {
+          // An open or opening socket sends it, or queues it until it opens.
+          const current = wsManagerRef.current;
+          if (current && current.getState() !== 'disconnected') {
+            current.sendEphemeral(channel, data);
+            return;
+          }
+          // None yet, or one that dropped: hold it for the next socket.
+          const held = heldSendsRef.current;
+          held.push({ channel, data });
+          if (held.length > MAX_HELD_SENDS) held.shift();
+        },
       };
 
       if (entityId) {
@@ -1097,6 +1125,7 @@ export const initWebSocketActions = (
         }
         renewalRef.current?.disconnect();
         renewalRef.current = null;
+        heldSendsRef.current = [];
       };
     }, [entityType, entityId]);
 
