@@ -293,6 +293,22 @@ describe('useEntities with forceFetch', () => {
       expect.objectContaining({ forceFetch: true }),
     );
   });
+
+  it("refetch reads again with the hook's limit", async () => {
+    const h = makeHarness();
+    const view = renderHook(() =>
+      h.actions.useEntities(TEAM, { limit: 20 }, { forceFetch: true }),
+    );
+    await settle();
+    await act(async () => {
+      await view.result.current.refetch();
+    });
+    expect(h.entityService.listEntities).toHaveBeenCalledTimes(2);
+    expect(h.entityService.listEntities).toHaveBeenLastCalledWith(
+      expect.objectContaining({ limit: 20 }),
+      expect.objectContaining({ forceFetch: true }),
+    );
+  });
 });
 
 describe('useMutuals with forceFetch', () => {

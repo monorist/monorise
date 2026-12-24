@@ -2725,7 +2725,7 @@ const initCoreActions = (
         }
         await listEntities(
           entityType,
-          { skRange, all },
+          { skRange, all, limit },
           {
             ...opts,
             forceFetch: true,
