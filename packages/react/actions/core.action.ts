@@ -649,7 +649,7 @@ const initCoreActions = (
     entityType: T,
     fieldName: string,
     value: string,
-    opts: CommonOptions = {},
+    opts: GetEntityOptions = {},
   ) => {
     const store = monoriseStore.getState();
     const entityState = store.entity[entityType];
@@ -660,7 +660,9 @@ const initCoreActions = (
     const requestKey = getUniqueFieldRequestKey(entityType, fieldName, value);
     const isLoading = checkIsLoading(requestKey);
     const error = getError(requestKey);
-    const { forceFetch } = opts;
+    // `latest` reads the entity's latest write rather than the unique row's
+    // copy, so it reads from the server unless `forceFetch: false` is passed.
+    const forceFetch = opts.forceFetch ?? opts.latest;
     const onError = opts.onError ?? defaultOnError;
 
     if (!forceFetch) {
@@ -2536,14 +2538,16 @@ const initCoreActions = (
     entityType: T,
     fieldName: string,
     value?: string,
-    opts: CommonOptions = {},
+    opts: GetEntityOptions = {},
   ): {
     entity: CreatedEntity<T> | undefined;
     isLoading: boolean;
     error?: ApplicationRequestError;
     requestKey: string;
     isFirstFetched?: boolean;
-    refetch: () => Promise<CreatedEntity<T> | undefined>;
+    refetch: (opts?: {
+      latest?: boolean;
+    }) => Promise<CreatedEntity<T> | undefined>;
   } => {
     const dataMap = monoriseStore(
       (state) => state.entity[entityType]?.dataMap || new Map(),
@@ -2581,7 +2585,9 @@ const initCoreActions = (
       error,
       requestKey,
       isFirstFetched,
-      refetch: async () => {
+      // `{ latest: true }` reads the entity's latest write, e.g. right after
+      // changing it: a plain lookup reads the unique row's copy, which lags.
+      refetch: async (refetchOpts = {}) => {
         if (value) {
           const { data, error: fetchError } = await getEntityByUniqueField(
             entityType,
@@ -2589,6 +2595,7 @@ const initCoreActions = (
             value,
             {
               ...opts,
+              ...refetchOpts,
               forceFetch: true,
             },
           );
@@ -3150,6 +3157,7 @@ const initCoreActions = (
     createEntity,
     upsertEntity,
     getEntity,
+    getEntityByUniqueField,
     editEntity,
     adjustEntity,
     deleteEntity,

@@ -200,14 +200,24 @@ const initCoreService = (
     entityType: T,
     fieldName: string,
     value: string,
-    opts: CommonOptions = {},
+    opts: GetEntityOptions = {},
   ) => {
     const { entityApiBaseUrl = ENTITY_API_BASE_URL } = options;
+    const stateKey = getUniqueFieldRequestKey(entityType, fieldName, value);
     return axios.get<CreatedEntity<T>>(
       opts.customUrl ||
         `${entityApiBaseUrl}/${entityType}/unique/${getUniqueFieldStateKey(fieldName, value)}`,
       {
-        requestKey: getUniqueFieldRequestKey(entityType, fieldName, value),
+        // A plain lookup reads the unique row's copy, which can lag a write
+        // that a `latest` one sees, so they aren't shared. The plain key
+        // still reports loading and errors.
+        ...(opts.latest
+          ? {
+              requestKey: `${stateKey}?latest`,
+              stateKeys: [stateKey],
+              params: { latest: true },
+            }
+          : { requestKey: stateKey }),
         isInterruptive: opts.isInterruptive,
         feedback: {
           loading: `Retrieving ${entityType}`,

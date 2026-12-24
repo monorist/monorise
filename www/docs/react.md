@@ -212,6 +212,8 @@ const {
 
 `entity` follows the entity after it's looked up: edits, adjustments, transactions and live updates show, as in `useEntity`. Once the entity is deleted, or changes the field to another value, `entity` is `undefined` and the hook asks Core again.
 
+A lookup by unique field reads the unique value's copy of the entity, which Core updates a moment after each write, so a lookup right after a change can return the copy from before it. To read the latest write, pass `latest: true`, or call `refetch({ latest: true })`, for example after changing the entity. Core then reads the entity itself, strongly consistently. Outside a component, `getEntityByUniqueField(entityType, field, value, { latest: true })` does the same and keeps the answer in the cache.
+
 ### `useMutuals`
 
 Fetch entities related to a given entity via mutual relationships.
@@ -429,6 +431,7 @@ const onSubmit = async ({ productId, quantity }: OrderForm) => {
 | `upsertEntity(entityType, id, data, opts?)` | Insert or full replace. Returns `{ data }` or `{ error }`. |
 | `deleteEntity(entityType, id, opts?)` | Delete entity. Returns `{ data }` or `{ error }`. |
 | `getEntity(entityType, id, opts?)` | Fetch single entity (non-hook). Takes [`latest`](#useentity). |
+| `getEntityByUniqueField(entityType, field, value, opts?)` | Fetch an entity by unique field (non-hook), into the cache. Takes [`latest`](#useentitybyuniquefield). |
 | `listMoreEntities(entityType, opts?)` | Load next page of entities. |
 
 ### `editEntity`

@@ -139,4 +139,36 @@ describe('useEntityByUniqueField', () => {
     });
     expect(h.entityService.getEntityByUniqueField).toHaveBeenCalledTimes(1);
   });
+
+  // An ordinary lookup can lag a write; `latest` reads the latest one.
+  it('reads the latest write with refetch({ latest: true })', async () => {
+    const h = makeHarness();
+    await settle();
+
+    await act(async () => {
+      await h.view.result.current.refetch({ latest: true });
+    });
+
+    const calls = h.entityService.getEntityByUniqueField.mock.calls;
+    expect(calls[calls.length - 1][2]).toMatchObject({ latest: true });
+  });
+});
+
+describe('getEntityByUniqueField', () => {
+  it('reads the latest write with latest: true, even with a copy cached', async () => {
+    const h = makeHarness();
+    await settle();
+    expect(h.entityService.getEntityByUniqueField).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await h.actions.getEntityByUniqueField(TEAM, 'slug', 'kestrels', {
+        latest: true,
+      });
+    });
+
+    expect(h.entityService.getEntityByUniqueField).toHaveBeenCalledTimes(2);
+    expect(
+      h.entityService.getEntityByUniqueField.mock.calls[1][2],
+    ).toMatchObject({ latest: true });
+  });
 });
