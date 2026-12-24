@@ -367,6 +367,99 @@ describe('mutual-processor handler — asEntity (declarative mutualFields path)'
     });
   });
 
+  // An earlier attempt of this same event created the link and its
+  // projection, then failed, possibly before the create hook sent the
+  // projection's events. A successful run's lock skips later copies of an
+  // event, so only such a retry finds a link created at its own publishedAt.
+  it('runs the create hook again for a link an earlier attempt of this event created', async () => {
+    const projection = {
+      entityType: TestEntity.ENROLLMENT,
+      entityId: 'mutual-1',
+      data: { role: 'student' },
+    };
+    const getEntity = vi.fn(async (type: string) =>
+      type === TestEntity.ENROLLMENT ? projection : { data: {} },
+    );
+    const listEntitiesByEntity = vi.fn().mockResolvedValue({
+      items: [
+        {
+          entityId: 'course-1',
+          mutualId: 'mutual-1',
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+    });
+    const { container, mutualRepository, entityServiceLifeCycle } =
+      buildContainer(mutualWithAsEntity, { getEntity, listEntitiesByEntity });
+
+    const result = await handler(container)(
+      buildEvent({ mutualIds: ['course-1'] }),
+    );
+
+    expect(result.batchItemFailures).toEqual([]);
+    expect(getEntity).toHaveBeenCalledWith(TestEntity.ENROLLMENT, 'mutual-1', {
+      consistentRead: true,
+    });
+    expect(entityServiceLifeCycle.afterCreateEntityHook).toHaveBeenCalledTimes(
+      1,
+    );
+    const [entityArg, payloadArg] =
+      entityServiceLifeCycle.afterCreateEntityHook.mock.calls[0];
+    expect(entityArg).toBe(projection);
+    expect(payloadArg).toMatchObject({ role: expect.any(String) });
+    // Its mutualUpdatedAt is already this event's: nothing to update.
+    expect(mutualRepository.updateMutual).not.toHaveBeenCalled();
+  });
+
+  it('fails the run again when the re-run hook fails, so the event is retried', async () => {
+    const getEntity = vi.fn(async (type: string) =>
+      type === TestEntity.ENROLLMENT
+        ? { entityType: TestEntity.ENROLLMENT, entityId: 'mutual-1', data: {} }
+        : { data: {} },
+    );
+    const listEntitiesByEntity = vi.fn().mockResolvedValue({
+      items: [
+        {
+          entityId: 'course-1',
+          mutualId: 'mutual-1',
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+    });
+    const { container, entityServiceLifeCycle } = buildContainer(
+      mutualWithAsEntity,
+      { getEntity, listEntitiesByEntity },
+    );
+    entityServiceLifeCycle.afterCreateEntityHook.mockRejectedValue(
+      new Error('EventBridge unavailable'),
+    );
+
+    const result = await handler(container)(
+      buildEvent({ mutualIds: ['course-1'] }),
+    );
+
+    expect(result.batchItemFailures).toEqual([{ itemIdentifier: 'msg-1' }]);
+  });
+
+  it('leaves a link an earlier event created alone', async () => {
+    const listEntitiesByEntity = vi.fn().mockResolvedValue({
+      items: [
+        {
+          entityId: 'course-1',
+          mutualId: 'mutual-1',
+          createdAt: '2025-12-31T00:00:00.000Z',
+        },
+      ],
+    });
+    const { container, entityServiceLifeCycle, mutualRepository } =
+      buildContainer(mutualWithAsEntity, { listEntitiesByEntity });
+
+    await handler(container)(buildEvent({ mutualIds: ['course-1'] }));
+
+    expect(entityServiceLifeCycle.afterCreateEntityHook).not.toHaveBeenCalled();
+    expect(mutualRepository.updateMutual).toHaveBeenCalledTimes(1);
+  });
+
   // The links a field keeps are written back with what the processor makes
   // of their stored copy. An eventually consistent list can return a copy
   // from before a direct update to the link, and writing that back loses it.
