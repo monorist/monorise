@@ -122,6 +122,15 @@ export const getWebSocketManager = () => globalWsManager;
 export const initWebSocketActions = (
   monoriseStore: MonoriseStore,
   httpActions?: {
+    /**
+     * An entity event's copy is a server copy: remembered, and stored only as
+     * the newest copy, so a lagging read after it doesn't replace it.
+     */
+    receiveServerCopy?: <C extends CreatedEntity<Entity>>(
+      entityType: Entity,
+      copy: C,
+      cached?: C,
+    ) => C;
     listEntities: <T extends Entity>(
       entityType: T,
       params?: { limit?: number; lastKey?: string },
@@ -143,6 +152,14 @@ export const initWebSocketActions = (
     ) => Promise<{ entities: unknown[]; lastKey?: string }>;
   },
 ) => {
+  // An entity event's copy, as the core actions keep it: remembered, and the
+  // newest copy to store. As it arrived without them.
+  const keepServerCopy = <C extends CreatedEntity<Entity>>(
+    entityType: Entity,
+    copy: C,
+    cached?: C,
+  ): C => httpActions?.receiveServerCopy?.(entityType, copy, cached) ?? copy;
+
   const useEntitySocket = <T extends Entity>(
     entityType: T,
     opts: { limit?: number; skipInitialFetch?: boolean } = {},
@@ -250,14 +267,16 @@ export const initWebSocketActions = (
                     if (!state.entity[key]) {
                       state.entity[key] = { dataMap: new Map(), isFirstFetched: false, lastKey: undefined };
                     }
-                    state.entity[key].dataMap.set(
-                      payload.entityId,
-                      payload.data!,
+                    const kept = keepServerCopy(
+                      entityType,
+                      payload.data as CreatedEntity<Entity>,
+                      state.entity[key].dataMap.get(payload.entityId),
                     );
+                    state.entity[key].dataMap.set(payload.entityId, kept);
                     updateSearchResult(
                       state,
                       entityType,
-                      payload.data as CreatedEntity<Entity>,
+                      kept as CreatedEntity<Entity>,
                     );
                   }),
                 );
@@ -905,12 +924,13 @@ export const initWebSocketActions = (
                 if (!state.entity[key]) {
                   state.entity[key] = { dataMap: new Map(), isFirstFetched: false, lastKey: undefined };
                 }
-                state.entity[key].dataMap.set(payload.entityId, payload.data);
-                updateSearchResult(
-                  state,
+                const kept = keepServerCopy(
                   key as unknown as Entity,
                   payload.data,
+                  state.entity[key].dataMap.get(payload.entityId),
                 );
+                state.entity[key].dataMap.set(payload.entityId, kept);
+                updateSearchResult(state, key as unknown as Entity, kept);
               }),
             );
           }

@@ -71,6 +71,8 @@ const makeHarness = () => {
     editEntity: vi.fn(),
     listEntities: vi.fn(),
     listEntitiesByTag: vi.fn(),
+    createEntity: vi.fn(),
+    searchEntities: vi.fn(),
   };
   const mutualService = { listEntitiesByEntity: vi.fn() };
   const coreService = {
@@ -526,5 +528,91 @@ describe('local copies', () => {
         mutualData: { role: 'captain' },
       });
     });
+  });
+});
+
+// Lists, search results, live events and create responses carry server
+// copies too. Each is remembered, so an older copy read after it doesn't
+// replace it, and each is stored only as the newest copy.
+describe('copies from lists, search, live events and creates', () => {
+  it("remembers a list's copy, so an older fetch after it doesn't replace it", async () => {
+    const h = makeHarness();
+    h.entityService.listEntities.mockResolvedValue({
+      data: { data: [team('Falcons', T3)] },
+    });
+    renderHook(() => h.actions.useEntities(TEAM));
+    await act(async () => {});
+    expect(h.cachedName()).toBe('Falcons');
+
+    h.entityService.getEntity.mockResolvedValue({
+      data: team('Kestrels', T2),
+    });
+    await h.actions.getEntity(TEAM, 't1', { forceFetch: true });
+
+    expect(h.cachedName()).toBe('Falcons');
+  });
+
+  it('replaces an older cached copy with a newer one from a list', async () => {
+    const h = makeHarness();
+    h.entityService.getEntity.mockResolvedValue({
+      data: team('Kestrels', T1),
+    });
+    await h.actions.getEntity(TEAM, 't1');
+    h.entityService.listEntities.mockResolvedValue({
+      data: { data: [team('Falcons', T2)] },
+    });
+
+    renderHook(() => h.actions.useEntities(TEAM, {}, { forceFetch: true }));
+    await act(async () => {});
+
+    expect(h.cachedName()).toBe('Falcons');
+  });
+
+  it("remembers a later page's copy", async () => {
+    const h = makeHarness();
+    h.entityService.listEntities
+      .mockResolvedValueOnce({ data: { data: [], lastKey: 'k1' } })
+      .mockResolvedValueOnce({ data: { data: [team('Falcons', T3)] } });
+    renderHook(() => h.actions.useEntities(TEAM));
+    await act(async () => {});
+    await act(async () => {
+      await h.actions.listMoreEntities(TEAM);
+    });
+
+    h.entityService.getEntity.mockResolvedValue({
+      data: team('Kestrels', T2),
+    });
+    await h.actions.getEntity(TEAM, 't1', { forceFetch: true });
+
+    expect(h.cachedName()).toBe('Falcons');
+  });
+
+  it("remembers a create response's copy", async () => {
+    const h = makeHarness();
+    h.entityService.createEntity.mockResolvedValue({
+      data: team('Falcons', T3),
+    });
+    await h.actions.createEntity(TEAM, { name: 'Falcons' } as never);
+
+    h.entityService.getEntity.mockResolvedValue({
+      data: team('Kestrels', T2),
+    });
+    await h.actions.getEntity(TEAM, 't1', { forceFetch: true });
+
+    expect(h.cachedName()).toBe('Falcons');
+  });
+
+  // The WebSocket hooks hand each event's copy to receiveServerCopy.
+  it('remembers a copy received from elsewhere, such as a live event', async () => {
+    const h = makeHarness();
+    const kept = h.actions.receiveServerCopy(TEAM, team('Falcons', T3));
+    expect(kept.data.name).toBe('Falcons');
+
+    h.entityService.getEntity.mockResolvedValue({
+      data: team('Kestrels', T2),
+    });
+    await h.actions.getEntity(TEAM, 't1', { forceFetch: true });
+
+    expect(h.cachedName()).toBe('Falcons');
   });
 });

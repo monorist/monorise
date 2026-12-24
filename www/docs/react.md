@@ -60,10 +60,11 @@ The `forceFetch` option works on `useEntities`, `useEntity`, `useEntityByUniqueF
 
 ### Newer copies win
 
-Lists, unique lookups and even entity fetches can read a copy of an entity that lags its latest change. Tag lists and unique lookups read indexes that update a moment after each write, and a fetch straight after a save can read the copy from before it. So the client remembers the newest copy of each entity it got from the server, from a write, `getEntity`, a tag list or a unique lookup, and an older copy never replaces it. A response from a `customUrl` may have any shape, so it isn't remembered, but it still gives way to a newer copy:
+Lists, unique lookups and even entity fetches can read a copy of an entity that lags its latest change. Tag lists and unique lookups read indexes that update a moment after each write, and a fetch straight after a save can read the copy from before it. So the client remembers the newest copy of each entity it got from the server, from a write or a create, `getEntity`, an entity list, a tag list, a unique lookup, a search or a live update, and an older copy never replaces it. A response from a `customUrl` may have any shape, so it isn't remembered, but it still gives way to a newer copy:
 
 - `getEntity` and `useEntity`, forced fetches and fetches through a `customUrl` included, return and cache the newer copy.
 - `useTaggedEntities` shows the newer copy, and so does `useEntityByUniqueField`, through a `customUrl` too.
+- `useEntities`, its `listMore` and its search results keep the newer of a listed copy and the one cached, and live updates from `useEntityFeed` and `useEntitySocket` do the same.
 - `useMutuals` items take the newer copy's `data` and `updatedAt` when it's newer than the item's `updatedAt`, and keep their own relationship fields.
 
 Local changes (`updateLocalEntity`, `upsertLocalMutual` and the like) aren't server copies, and they don't count as versions either. A local copy keeps the `createdAt` and `updatedAt` of the copy it replaced, so the next server copy read after it replaces it, even one whose `updatedAt` is a moment before your local change. The exception is a read older than the server copy the local change was made on: it brings nothing newer, so the local change stays. A local entity with no copy before it has an empty `updatedAt`. An upserted local relationship keeps its link's ID and timestamps.
