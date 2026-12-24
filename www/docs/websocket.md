@@ -179,10 +179,12 @@ The entity feed deserves a deeper explanation since it's the primary way to add 
 
 ### What a feed receives
 
-A feed follows one entity, its ticket's `entityType` and `entityId`, and the entity types in its ticket's `feedTypes`. A change to a record B, of a type the feed follows, reaches the feed only when B is the feed's entity or is directly linked to it:
+A feed follows one entity, its ticket's `entityType` and `entityId`, and the entity types in its ticket's `feedTypes`. A change to a record B, of a type the feed follows, reaches the feed only when B is the feed's entity or is directly linked to it. A deleted link doesn't count, though DynamoDB keeps its record for up to about 48 hours:
 
 - **A change to B itself** (`entity.created`, `entity.updated`, `entity.deleted`) reaches feeds whose entity is B, or is linked to B.
 - **A change to a link from A to B** (`mutual.created`, `mutual.updated`, `mutual.deleted`, carrying B's data) reaches feeds whose entity is A, or is linked to A. It updates the `A/B` relationship list in the store.
+
+Deleting a relationship doesn't remove its record at once: the record gets an `expiresAt`, and DynamoDB removes it later. Core reads leave an expiring record out, and broadcasts treat it as gone too: the delete arrives as `mutual.deleted` with no data, and the record's removal later sends `mutual.deleted` again, which changes nothing. The React hooks also take any `mutual.created` or `mutual.updated` whose data carries `expiresAt` as a delete, as a server from before this sends one.
 
 Nothing travels further than one link. Take a workspace feed with `feedTypes: [channel, message]`, where the workspace is linked to its channels and each channel to its messages:
 
@@ -291,7 +293,7 @@ The server doesn't replay broadcasts. A change made before the socket opens, suc
 - lists keyed by the feed's own entity;
 - lists of a type in the ticket's `feedTypes`, which the ticket response returns, such as `channel/C/message` for a feed that follows messages.
 
-Each is the same read as `useMutuals`' `refetch`, which `refetchMutuals(byEntityType, entityType, byEntityId)` also does. Links this client changed a moment ago are kept as it left them. Single relationships, chain queries and entity lists (`useEntities`) aren't refilled. For those, and anything else you show that the feed updates, use `onConnected`:
+Each is the same read as `useMutuals`' `refetch`, which `refetchMutuals(byEntityType, entityType, byEntityId)` also does, with the `limit` and `params` the list was first read with, so a list opened with `{ limit: 50 }` refills its first 50. Links this client changed a moment ago are kept as it left them. Single relationships, chain queries and entity lists (`useEntities`) aren't refilled. For those, and anything else you show that the feed updates, use `onConnected`:
 
 ```ts
 useEntityFeed({

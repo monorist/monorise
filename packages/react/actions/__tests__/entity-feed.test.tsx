@@ -12,6 +12,7 @@ const managers = vi.hoisted(
     [] as {
       url: string;
       emit: (state: State) => void;
+      message: (msg: unknown) => void;
       disconnect: () => void;
     }[],
 );
@@ -19,6 +20,7 @@ vi.mock('../../websocket', () => ({
   WebSocketManager: class {
     disableAutoReconnect = false;
     private stateHandlers: ((state: State) => void)[] = [];
+    private messageHandlers: ((msg: unknown) => void)[] = [];
     private state: State = 'disconnected';
     constructor(public url: string) {
       managers.push(this as never);
@@ -27,8 +29,12 @@ vi.mock('../../websocket', () => ({
       this.stateHandlers.push(handler);
       return () => {};
     }
-    onMessage() {
+    onMessage(handler: (msg: unknown) => void) {
+      this.messageHandlers.push(handler);
       return () => {};
+    }
+    message(msg: unknown) {
+      for (const handler of this.messageHandlers) handler(msg);
     }
     connect() {
       this.state = 'connecting';
@@ -106,7 +112,7 @@ const setup = (
   );
   const refetched = () =>
     refetchMutuals.mock.calls.map(([by, type, id]) => `${by}/${id}/${type}`);
-  return { hook, refetchMutuals, refetched, onConnected, fetchMock };
+  return { hook, store, refetchMutuals, refetched, onConnected, fetchMock };
 };
 
 // Lets the ticket fetch and the dynamic import settle.
@@ -287,5 +293,36 @@ describe('useEntityFeed', () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(hook.result.current.error?.code).toBe('TICKET_UNAUTHORIZED');
+  });
+
+  // Deleting a relationship gives its record an expiresAt. A server from
+  // before deletes were broadcast as such sends that as mutual.updated with
+  // the record's data, and storing it put the deleted link back.
+  it('takes a link whose data carries expiresAt as deleted', async () => {
+    const { store } = setup();
+    await settle();
+    await act(async () => latest().emit('connected'));
+    const listed = () => [
+      ...(store.getState().mutual['channel/c1/message']?.dataMap.keys() ?? []),
+    ];
+    const link = (entityId: string, extra = {}) => ({
+      type: 'mutual.updated',
+      id: entityId,
+      payload: {
+        byEntityType: 'channel',
+        byEntityId: 'c1',
+        mutualEntityType: 'message',
+        entityId,
+        data: { entityId, data: { text: entityId }, ...extra },
+      },
+    });
+
+    await act(async () =>
+      latest().message(link('x', { expiresAt: 1797000000 })),
+    );
+    expect(listed()).not.toContain('x');
+
+    await act(async () => latest().message(link('y')));
+    expect(listed()).toContain('y');
   });
 });

@@ -4,8 +4,8 @@ import {
 } from '@aws-sdk/client-apigatewaymanagementapi';
 import type { AttributeValue as ItemAttributeValue } from '@aws-sdk/client-dynamodb';
 import type {
-  APIGatewayProxyResultV2,
   AttributeValue,
+  APIGatewayProxyResultV2,
   APIGatewayProxyWebsocketEventV2,
   DynamoDBStreamEvent,
   DynamoDBStreamHandler,
@@ -549,6 +549,30 @@ export function mayFollow(
   return false;
 }
 
+type StreamImage = Record<string, AttributeValue> | undefined;
+
+// A relationship record with an `expiresAt` is gone to every read (lists and
+// getMutual filter it out): deleting a relationship sets it, and TTL removes
+// the row later. A NULL `expiresAt` is no expiry.
+const isExpiring = (image: StreamImage) =>
+  !!image?.expiresAt && image.expiresAt.NULL !== true;
+
+/**
+ * The event a relationship record's change is broadcast as. A change that
+ * leaves it expiring is a delete, so a deleted link doesn't reach clients as
+ * an update carrying its data; the TTL removal is a delete again, which
+ * clients take as a no-op. A link revived from a delete is created.
+ */
+export function mutualEventType(
+  eventName: string | undefined,
+  newImage: StreamImage,
+  oldImage: StreamImage,
+): 'mutual.created' | 'mutual.updated' | 'mutual.deleted' {
+  if (eventName === 'REMOVE' || isExpiring(newImage)) return 'mutual.deleted';
+  if (eventName === 'INSERT' || isExpiring(oldImage)) return 'mutual.created';
+  return 'mutual.updated';
+}
+
 /**
  * Broadcast handler - triggered by DynamoDB Streams
  */
@@ -611,6 +635,15 @@ export const broadcast =
         continue;
       }
 
+      // A relationship's event, and the data it carries: none for a delete.
+      const mutualType = isMutual
+        ? mutualEventType(record.eventName, newImage, oldImage)
+        : undefined;
+      const mutualData =
+        mutualType && mutualType !== 'mutual.deleted'
+          ? publicData(image, isMutual)
+          : undefined;
+
       try {
         if (isMutual) {
           // Mutual type broadcast
@@ -622,20 +655,15 @@ export const broadcast =
           const subscribers = await wsRepo.querySubscriptionsByKey(subKey);
 
           if (subscribers.length) {
-            let eventType: ServerMessage['type'];
-            if (isInsert) eventType = 'mutual.created';
-            else if (isModify) eventType = 'mutual.updated';
-            else eventType = 'mutual.deleted';
-
             const message: ServerMessage = {
-              type: eventType,
+              type: mutualType as ServerMessage['type'],
               id: ulid(),
               payload: {
                 byEntityType: entityType,
                 byEntityId,
                 mutualEntityType,
                 entityId: skParts[1],
-                data: isRemove ? undefined : publicData(image, isMutual),
+                data: mutualData,
               },
             };
 
@@ -688,18 +716,14 @@ export const broadcast =
           isMutual ? sk.split('#')[0] : entityType, // the changed entity type
           isMutual
             ? {
-                type: (isInsert
-                  ? 'mutual.created'
-                  : isModify
-                    ? 'mutual.updated'
-                    : 'mutual.deleted') as ServerMessage['type'],
+                type: mutualType as ServerMessage['type'],
                 id: ulid(),
                 payload: {
                   byEntityType: entityType,
                   byEntityId: entityId,
                   mutualEntityType: sk.split('#')[0],
                   entityId: sk.split('#')[1],
-                  data: isRemove ? undefined : publicData(image, isMutual),
+                  data: mutualData,
                 },
               }
             : {

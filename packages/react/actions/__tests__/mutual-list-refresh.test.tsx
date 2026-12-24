@@ -158,6 +158,42 @@ describe('mutual list refresh', () => {
     expect(h.ids()).toEqual(['t1', 't3']);
   });
 
+  // A live feed refills a list it updates with refetchMutuals. Read without
+  // the list's own limit, Core returns every item: a list opened with
+  // { limit: 10 } came back whole on every connect.
+  it("refetchMutuals reads again with the list's own limit and params", async () => {
+    const h = makeHarness({ ids: ['t1'] });
+    await h.loaded();
+    h.hook.unmount();
+    h.mutualService.listEntitiesByEntity.mockReset();
+    h.mutualService.listEntitiesByEntity.mockResolvedValue({
+      data: { entities: [link('t1')], lastKey: 'k1' },
+    });
+    const limited = renderHook(() =>
+      h.actions.useMutuals(USER, TEAM, 'u1', {
+        limit: 10,
+        params: { role: 'captain' },
+        forceFetch: true,
+      }),
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    // A later page, read with its cursor, doesn't change what's remembered.
+    await act(async () => {
+      limited.result.current.listMore?.();
+    });
+
+    await act(async () => {
+      await h.actions.refetchMutuals(USER, TEAM, 'u1');
+    });
+
+    const calls = h.mutualService.listEntitiesByEntity.mock.calls;
+    const refill = calls[calls.length - 1][1];
+    expect(refill).toMatchObject({ limit: 10, params: { role: 'captain' } });
+    expect(refill.params?.lastKey).toBeUndefined();
+  });
+
   it('keeps out a link this client just removed when the read lags it', async () => {
     const h = makeHarness({ ids: ['t1', 't2'] }, { ids: ['t1', 't2'] });
     await h.loaded();

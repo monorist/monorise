@@ -1,8 +1,14 @@
 import type { CreatedEntity, Entity as EntityType } from '@monorise/base';
-import type { Context, SQSBatchItemFailure, SQSEvent } from 'aws-lambda';
+import type { Context, SQSBatchItemFailure } from 'aws-lambda';
 import type { Entity } from '../data/Entity';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
-import { parseSQSBusEvent } from '../helpers/event';
+import {
+  type ProcessorEvent,
+  deliveredRecords,
+  isQueueDelivery,
+  parseSQSBusEvent,
+  reportFailures,
+} from '../helpers/event';
 import type { DependencyContainer } from '../services/DependencyContainer';
 import type { Tag } from '../types/entity.type';
 
@@ -105,14 +111,48 @@ async function batchUpdateTags({
 // A timed-out worker's event becomes visible again about when the worker
 // stops (the tag queue's visibility timeout equals the function's timeout),
 // so its first retry still finds the lock held and a later one finds it free.
+// Delivered directly, without a queue, the event's first retry comes a minute
+// later, once the lock has expired.
 const LOCK_MARGIN_SECONDS = 5;
+
+// Delivered directly, each event runs as its own invocation and its retry
+// comes a minute later, so a burst of updates to one entity would use up its
+// retries and land in the dead-letter queue. Another worker holding the lock
+// usually finishes within a second, so a direct event waits for it a few
+// times, at most about 4.5 seconds, with jitter so that waiting workers don't
+// collide again. Through a queue it fails at once, as it always has: a batch
+// runs its records one after another, so waits would add up past the
+// function's timeout, and SQS retries the record after its visibility
+// timeout.
+const LOCK_ATTEMPTS = 4;
+const lockWaitMs = (attempt: number) => 500 * attempt * (0.5 + Math.random());
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const isLockHeld = (err: unknown) =>
+  (err as Error)?.name === 'ConditionalCheckFailedException';
+
+async function takeLock(
+  createLock: () => Promise<string>,
+  attempts: number,
+): Promise<string> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await createLock();
+    } catch (err) {
+      if (!isLockHeld(err) || attempt >= attempts) throw err;
+      await sleep(lockWaitMs(attempt));
+    }
+  }
+}
 
 export const handler =
   (container: DependencyContainer) =>
-  async (ev: SQSEvent, context?: Pick<Context, 'getRemainingTimeInMillis'>) => {
+  async (
+    ev: ProcessorEvent,
+    context?: Pick<Context, 'getRemainingTimeInMillis'>,
+  ) => {
     const batchItemFailures: SQSBatchItemFailure[] = [];
 
-    for (const record of ev.Records) {
+    for (const record of deliveredRecords(ev)) {
       const body = parseSQSBusEvent<EventDetailBody>(record.body);
       const { detail } = body;
       const { entityType, entityId } = detail;
@@ -128,15 +168,20 @@ export const handler =
           continue;
         }
 
-        const owner = await container.tagRepository.createLock({
-          entityType,
-          entityId,
-          ...(context && {
-            expiresInSeconds:
-              Math.ceil(context.getRemainingTimeInMillis() / 1000) +
-              LOCK_MARGIN_SECONDS,
-          }),
-        });
+        // The lifetime is worked out at each attempt, from the time left then.
+        const owner = await takeLock(
+          () =>
+            container.tagRepository.createLock({
+              entityType,
+              entityId,
+              ...(context && {
+                expiresInSeconds:
+                  Math.ceil(context.getRemainingTimeInMillis() / 1000) +
+                  LOCK_MARGIN_SECONDS,
+              }),
+            }),
+          isQueueDelivery(ev) ? 1 : LOCK_ATTEMPTS,
+        );
 
         try {
           // An eventually consistent read can also miss a just-created entity.
@@ -192,5 +237,5 @@ export const handler =
       }
     }
 
-    return { batchItemFailures };
+    return reportFailures(ev, batchItemFailures);
   };

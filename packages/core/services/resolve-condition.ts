@@ -1,4 +1,5 @@
 import type { AttributeValue } from '@aws-sdk/client-dynamodb';
+import { marshall } from '@aws-sdk/util-dynamodb';
 import type {
   AdjustmentCondition,
   ConditionArgsSchema,
@@ -175,4 +176,89 @@ export async function resolveUpdateCondition({
   }
 
   return buildConditionExpression(resolved);
+}
+
+type LegacyConstraint = {
+  min?: number;
+  max?: number;
+  minField?: string;
+  maxField?: string;
+};
+
+const warnedOnce = new Set<string>();
+const deprecationWarnOnce = (key: string, message: string) => {
+  if (warnedOnce.has(key)) return;
+  warnedOnce.add(key);
+  console.warn(message);
+};
+
+/**
+ * The condition the deprecated `adjustmentConstraints` put on an adjustment:
+ * each adjusted field stays within its `min`/`max`, or the value of its
+ * `minField`/`maxField` on the entity (read only when one is set). Undefined
+ * when nothing applies. The standalone adjust and a transaction's adjust both
+ * use it, so they refuse the same adjustments.
+ *
+ * @deprecated Use `adjustmentConditions`.
+ */
+export async function resolveLegacyAdjustmentConstraints({
+  constraints,
+  adjustments,
+  getEntityData,
+}: {
+  constraints: Record<string, LegacyConstraint>;
+  adjustments: Record<string, number>;
+  getEntityData: () => Promise<Record<string, unknown>>;
+}): Promise<ConditionExpressionResult | undefined> {
+  deprecationWarnOnce(
+    'adjustmentConstraints',
+    '[monorise] adjustmentConstraints is deprecated. Use adjustmentConditions instead.',
+  );
+
+  const hasDynamicFields = Object.values(constraints).some(
+    (c) => c.minField || c.maxField,
+  );
+  const data = hasDynamicFields ? await getEntityData() : {};
+
+  const conditionParts: string[] = [];
+  const names: Record<string, string> = { '#data': 'data' };
+  const values: Record<string, unknown> = {};
+
+  for (const [field, constraint] of Object.entries(constraints)) {
+    const delta = adjustments[field];
+    if (delta === undefined) continue;
+    const min = constraint.minField
+      ? ((data[constraint.minField] as number | undefined) ?? 0)
+      : constraint.min;
+    const max = constraint.maxField
+      ? ((data[constraint.maxField] as number | undefined) ??
+        Number.MAX_SAFE_INTEGER)
+      : constraint.max;
+    const namePlaceholder = `#where_${field}`;
+    const fieldRef = `#data.${namePlaceholder}`;
+
+    if (min !== undefined && delta < 0) {
+      const valKey = `:where_${field}_min_threshold`;
+      names[namePlaceholder] = field;
+      conditionParts.push(`${fieldRef} >= ${valKey}`);
+      values[valKey] = min - delta;
+    }
+    if (max !== undefined && delta > 0) {
+      const valKey = `:where_${field}_max_threshold`;
+      names[namePlaceholder] = field;
+      conditionParts.push(`${fieldRef} <= ${valKey}`);
+      values[valKey] = max - delta;
+    }
+  }
+
+  if (conditionParts.length === 0) return undefined;
+
+  return {
+    ConditionExpression: conditionParts.join(' AND '),
+    ExpressionAttributeNames: names,
+    ExpressionAttributeValues: marshall(values) as Record<
+      string,
+      AttributeValue
+    >,
+  };
 }

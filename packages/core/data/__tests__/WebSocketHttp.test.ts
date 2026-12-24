@@ -464,6 +464,39 @@ describe('WebSocket tickets, connections and feeds', () => {
       readFeeds.mockRestore();
     });
 
+    // Deleting a relationship gives its record an expiresAt; TTL removes the
+    // row up to about 48 hours later. Every read leaves an expiring record
+    // out, and so must the fan-out, or a member who left a channel stays a
+    // broadcast candidate until then.
+    it('leaves out relationships that were deleted', async () => {
+      await put({ PK: 'channel#c-left', SK: 'workspace#w-live' });
+      await put({
+        PK: 'channel#c-left',
+        SK: 'workspace#w-null',
+        expiresAt: null,
+      });
+      await put({
+        PK: 'channel#c-left',
+        SK: 'workspace#w-left',
+        expiresAt: Math.floor(Date.now() / 1000) + 600,
+      });
+
+      expect(
+        (
+          await wsRepo.queryMutualConnectionsOfType(
+            'channel',
+            'c-left',
+            'workspace',
+          )
+        ).sort(),
+      ).toEqual(['w-live', 'w-null']);
+      expect(
+        (await wsRepo.queryMutualConnections('channel', 'c-left'))
+          .map((c) => c.entityId)
+          .sort(),
+      ).toEqual(['w-live', 'w-null']);
+    });
+
     it('reads nothing more when no live feed follows the changed type', async () => {
       const readRelationships = vi.spyOn(
         wsRepo,
@@ -505,6 +538,79 @@ describe('WebSocket tickets, connections and feeds', () => {
       } as never);
       expect(readSubscriptions).toHaveBeenCalled();
       readSubscriptions.mockRestore();
+    });
+
+    it('sends a deleted link as mutual.deleted with no data, to subscribers and feeds', async () => {
+      // A workspace feed that follows messages, through channel c-del.
+      await put({ PK: 'channel#c-del', SK: 'workspace#w-del' });
+      const feed = await issueTicket('workspace', 'w-del', {
+        subscriberId: 'staff-feed-del',
+        feedTypes: ['message'],
+      });
+      const { connectionId: feedConnection } = await connectWith({
+        ticket: feed.data.ticket,
+      });
+      // And a connection following the channel's message list.
+      const sub = await issueTicket('workspace', 'w-other', {
+        subscriberId: 'staff-sub-del',
+        feedTypes: [],
+        grants: {
+          mutuals: [
+            {
+              byEntityType: 'channel',
+              byEntityId: 'c-del',
+              entityType: 'message',
+            },
+          ],
+        },
+      });
+      const { connectionId: subConnection } = await connectWith({
+        ticket: sub.data.ticket,
+      });
+      expect(
+        await send(subConnection, 'subscribe', {
+          byEntityType: 'channel',
+          byEntityId: 'c-del',
+          mutualEntityType: 'message',
+        }),
+      ).toBe(200);
+      calls.length = 0;
+
+      // A relationship delete: the record gains an expiresAt.
+      const keys = { PK: { S: 'channel#c-del' }, SK: { S: 'message#m1' } };
+      const data = { M: { text: { S: 'hello' } } };
+      await broadcast(container)({
+        Records: [
+          {
+            eventName: 'MODIFY',
+            dynamodb: {
+              Keys: keys,
+              OldImage: { ...keys, data },
+              NewImage: { ...keys, data, expiresAt: { N: '1797000000' } },
+            },
+          },
+        ],
+      } as never);
+
+      const sent = calls
+        .filter((c) => c.command === 'PostToConnection')
+        .map((c) => ({
+          to: c.input.ConnectionId,
+          message: JSON.parse(c.input.Data as string),
+        }));
+      expect(sent.map((s) => s.to).sort()).toEqual(
+        [feedConnection, subConnection].sort(),
+      );
+      for (const { message } of sent) {
+        expect(message.type).toBe('mutual.deleted');
+        expect(message.payload).toMatchObject({
+          byEntityType: 'channel',
+          byEntityId: 'c-del',
+          mutualEntityType: 'message',
+          entityId: 'm1',
+        });
+        expect(message.payload.data).toBeUndefined();
+      }
     });
 
     // A broadcast sends what the HTTP API returns for the record, not the
