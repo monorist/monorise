@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { type Entity as EntityType, createEntityConfig } from '../../../base';
+import { StandardError, StandardErrorCode } from '../../errors/standard-error';
 import { TransactionService } from '../transaction.service';
 
 // TransactWriteItems returns no item values, so update, adjust and
@@ -133,5 +134,63 @@ describe('TransactionService — post-commit read-back', () => {
       operation: 'updateMutual',
       mutualData: { name: 'Ada' },
     });
+  });
+
+  // The write committed, so the transaction still succeeds; the failed read
+  // is logged so a result without data can be traced.
+  it('logs a read-back that fails, naming the entity', async () => {
+    const { service, entityRepository } = buildService();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    entityRepository.getEntity.mockRejectedValueOnce(new Error('throttled'));
+
+    const { results } = await service.executeTransaction([
+      {
+        operation: 'updateEntity',
+        entityType: wallet,
+        entityId: 'w9',
+        payload: { label: 'Main' },
+      },
+    ]);
+
+    expect(results[0]).not.toHaveProperty('data');
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0][0])).toMatch(/wallet/);
+    expect(String(warn.mock.calls[0][0])).toMatch(/w9/);
+    warn.mockRestore();
+  });
+});
+
+// As the standalone update and adjust routes do, a transaction refuses a
+// condition that isn't a condition name or { name, args }, rather than
+// treating an empty or falsy one as none.
+describe('TransactionService: conditions', () => {
+  it.each([
+    ['updateEntity', ''],
+    ['updateEntity', null],
+    ['adjustEntity', ''],
+    ['adjustEntity', 0],
+  ])('refuses a %s with condition %j', async (operation, condition) => {
+    const { service } = buildService();
+    const op =
+      operation === 'updateEntity'
+        ? { payload: { label: 'Main' } }
+        : { adjustments: { balance: 5 } };
+
+    const err = await service
+      .executeTransaction([
+        {
+          operation,
+          entityType: wallet,
+          entityId: 'w1',
+          condition,
+          ...op,
+        } as never,
+      ])
+      .catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(StandardError);
+    expect((err as StandardError).code).toBe(
+      StandardErrorCode.INVALID_CONDITION,
+    );
   });
 });

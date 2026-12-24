@@ -3,6 +3,7 @@ import { createMiddleware } from 'hono/factory';
 import httpStatus from 'http-status';
 import { z } from 'zod';
 import type { Mutual, MutualRepository } from '../../data/Mutual';
+import { invalidQuery, limitParam } from '../limit-param';
 
 export class ListEntitiesByEntityController {
   constructor(private associateRepository: MutualRepository) {}
@@ -23,10 +24,12 @@ export class ListEntitiesByEntityController {
      */
     const querySchema = z.object({
       chainEntityQuery: z.string().optional(),
-      limit: z.coerce.number().optional(),
+      limit: limitParam,
       lastKey: z.string().optional(),
     });
-    const queryParam = querySchema.parse(c.req.query());
+    const parsed = querySchema.safeParse(c.req.query());
+    if (!parsed.success) return invalidQuery(c, parsed.error);
+    const queryParam = parsed.data;
     // `?latest=true` reads the latest write: a strongly consistent read, at
     // twice the read capacity, as on an entity get. A chain reads every hop so.
     const consistentRead = c.req.query('latest') === 'true';

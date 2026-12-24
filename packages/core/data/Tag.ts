@@ -369,7 +369,9 @@ export class TagRepository extends Repository {
           },
         },
       };
-    } else if (group && !query && !start && !end) {
+    } else if (!query && !start && !end) {
+      // The whole tag, or the whole group: a tag whose entries have no
+      // group, such as [{ sortValue }], is listed with no group.
       expression = {
         KeyConditionExpression: '#PK = :PK',
         ExpressionAttributeNames: {

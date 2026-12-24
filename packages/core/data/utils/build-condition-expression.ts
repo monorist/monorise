@@ -1,5 +1,6 @@
 import type { AttributeValue } from '@aws-sdk/client-dynamodb';
 import { marshall } from '@aws-sdk/util-dynamodb';
+import { StandardError, StandardErrorCode } from '../../errors/standard-error';
 
 export type {
   WhereOperator,
@@ -18,11 +19,14 @@ export function buildConditionExpression(where: WhereConditions): {
   const expressionAttributeValues: Record<string, unknown> = {};
 
   for (const [field, clause] of Object.entries(where)) {
+    // A clause that comes out undefined checks nothing. Its name isn't kept,
+    // since DynamoDB refuses an attribute name that no expression uses.
+    if (clause === null || clause === undefined) continue;
+
     const namePlaceholder = `#where_${field}`;
     expressionAttributeNames[namePlaceholder] = field;
     const fieldRef = `#data.${namePlaceholder}`;
-
-    if (clause === null || clause === undefined) continue;
+    const conditionCount = conditions.length;
 
     // Bare value — treat as $eq
     if (typeof clause !== 'object') {
@@ -33,30 +37,42 @@ export function buildConditionExpression(where: WhereConditions): {
     }
 
     const op = clause as Record<string, unknown>;
+    // An operator compared with undefined checks nothing meaningful, and
+    // DynamoDB can't store undefined: refuse it as an invalid condition.
+    const operand = (key: string) => {
+      const value = op[key];
+      if (value === undefined) {
+        throw new StandardError(
+          StandardErrorCode.INVALID_CONDITION,
+          `The condition on '${field}' compares it with undefined`,
+        );
+      }
+      return value;
+    };
 
     if ('$eq' in op) {
       const valPlaceholder = `:where_${field}_eq`;
-      expressionAttributeValues[valPlaceholder] = op.$eq;
+      expressionAttributeValues[valPlaceholder] = operand('$eq');
       conditions.push(`${fieldRef} = ${valPlaceholder}`);
     } else if ('$ne' in op) {
       const valPlaceholder = `:where_${field}_ne`;
-      expressionAttributeValues[valPlaceholder] = op.$ne;
+      expressionAttributeValues[valPlaceholder] = operand('$ne');
       conditions.push(`${fieldRef} <> ${valPlaceholder}`);
     } else if ('$gt' in op) {
       const valPlaceholder = `:where_${field}_gt`;
-      expressionAttributeValues[valPlaceholder] = op.$gt;
+      expressionAttributeValues[valPlaceholder] = operand('$gt');
       conditions.push(`${fieldRef} > ${valPlaceholder}`);
     } else if ('$lt' in op) {
       const valPlaceholder = `:where_${field}_lt`;
-      expressionAttributeValues[valPlaceholder] = op.$lt;
+      expressionAttributeValues[valPlaceholder] = operand('$lt');
       conditions.push(`${fieldRef} < ${valPlaceholder}`);
     } else if ('$gte' in op) {
       const valPlaceholder = `:where_${field}_gte`;
-      expressionAttributeValues[valPlaceholder] = op.$gte;
+      expressionAttributeValues[valPlaceholder] = operand('$gte');
       conditions.push(`${fieldRef} >= ${valPlaceholder}`);
     } else if ('$lte' in op) {
       const valPlaceholder = `:where_${field}_lte`;
-      expressionAttributeValues[valPlaceholder] = op.$lte;
+      expressionAttributeValues[valPlaceholder] = operand('$lte');
       conditions.push(`${fieldRef} <= ${valPlaceholder}`);
     } else if ('$exists' in op) {
       if (op.$exists) {
@@ -66,8 +82,13 @@ export function buildConditionExpression(where: WhereConditions): {
       }
     } else if ('$beginsWith' in op) {
       const valPlaceholder = `:where_${field}_beginsWith`;
-      expressionAttributeValues[valPlaceholder] = op.$beginsWith;
+      expressionAttributeValues[valPlaceholder] = operand('$beginsWith');
       conditions.push(`begins_with(${fieldRef}, ${valPlaceholder})`);
+    }
+
+    // No operator this builder knows: nothing to check, and no name to keep.
+    if (conditions.length === conditionCount) {
+      delete expressionAttributeNames[namePlaceholder];
     }
   }
 

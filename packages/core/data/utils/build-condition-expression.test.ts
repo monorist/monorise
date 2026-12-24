@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { StandardError, StandardErrorCode } from '../../errors/standard-error';
 import { buildConditionExpression } from './build-condition-expression';
 
 describe('buildConditionExpression', () => {
@@ -176,6 +177,50 @@ describe('buildConditionExpression', () => {
       ':where_status': { S: 'pending' },
       ':where_balance_gte': { N: '100' },
       ':where_code_beginsWith': { S: 'TX-' },
+    });
+  });
+
+  // A clause that comes out undefined checks nothing, and leaves no attribute
+  // name behind: DynamoDB refuses a name that no expression uses.
+  it('skips a field whose clause is undefined without leaving its name', () => {
+    // A `where` function can return undefined for a field at runtime.
+    const result = buildConditionExpression({
+      status: undefined,
+      age: 3,
+    } as never);
+
+    expect(result.ConditionExpression).toBe(
+      'attribute_exists(PK) AND #data.#where_age = :where_age',
+    );
+    expect(result.ExpressionAttributeNames).toEqual({
+      '#data': 'data',
+      '#where_age': 'age',
+    });
+  });
+
+  it('refuses an operator compared with undefined', () => {
+    for (const op of ['$eq', '$ne', '$gt', '$lt', '$gte', '$lte', '$beginsWith']) {
+      let thrown: unknown;
+      try {
+        buildConditionExpression({ status: { [op]: undefined } } as never);
+      } catch (err) {
+        thrown = err;
+      }
+      expect(thrown).toBeInstanceOf(StandardError);
+      expect((thrown as StandardError).code).toBe(
+        StandardErrorCode.INVALID_CONDITION,
+      );
+    }
+  });
+
+  // ISO times compare correctly as strings.
+  it('compares with a string, such as an ISO time', () => {
+    const result = buildConditionExpression({
+      lastMessageAt: { $lt: '2026-12-24T00:00:00.000Z' },
+    });
+
+    expect(result.ExpressionAttributeValues).toEqual({
+      ':where_lastMessageAt_lt': { S: '2026-12-24T00:00:00.000Z' },
     });
   });
 });

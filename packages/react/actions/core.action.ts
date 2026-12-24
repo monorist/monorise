@@ -66,6 +66,19 @@ import type { AppActions } from './app.action';
 // mutated: anything set on it would show in every hook without a slice.
 const EMPTY_MAP = new Map<never, never>();
 
+// The entity type's cache slice, made if it isn't there yet: before
+// config(), for a type the config doesn't name, or after an app empties
+// state.entity (as on sign-out). Call inside a store update.
+// biome-ignore lint/suspicious/noExplicitAny: an immer draft of the store, as the other store helpers take it
+const entitySlice = (state: any, entityType: Entity) => {
+  state.entity[entityType] ??= {
+    dataMap: new Map(),
+    isFirstFetched: false,
+    lastKey: undefined,
+  };
+  return state.entity[entityType];
+};
+
 type TagListOptions = CommonOptions & { params?: ListEntitiesByTagParams };
 type TagListResult = {
   data?: { entities: CreatedEntity<Entity>[]; lastKey?: string | null };
@@ -262,8 +275,7 @@ const initCoreActions = (
   ) => {
     const requestKey = getEntityRequestKey('list', entityType);
     const store = monoriseStore.getState();
-    const entityState = store.entity[entityType];
-    const { dataMap, lastKey } = entityState;
+    const { dataMap = EMPTY_MAP, lastKey } = store.entity[entityType] ?? {};
     const entityService = makeEntityService(entityType);
     const error = getError(requestKey);
     const onError = opts.onError ?? defaultOnError;
@@ -288,10 +300,10 @@ const initCoreActions = (
 
       monoriseStore.setState(
         produce((state) => {
-          state.entity[entityType].isFirstFetched = true;
-          state.entity[entityType].lastKey = result.lastKey;
+          entitySlice(state, entityType).isFirstFetched = true;
+          entitySlice(state, entityType).lastKey = result.lastKey;
           for (const i in result.data) {
-            state.entity[entityType].dataMap.set(
+            entitySlice(state, entityType).dataMap.set(
               result.data[i].entityId,
               result.data[i],
             );
@@ -428,7 +440,12 @@ const initCoreActions = (
     tagName: string,
     opts: TagListOptions = {},
   ): Promise<TagListResult> => {
-    const tagKey = getTagStateKey(entityType, tagName, opts.params);
+    const tagKey = getTagStateKey(
+      entityType,
+      tagName,
+      opts.params,
+      opts.customUrl,
+    );
     const cursor = opts.params?.lastKey;
     const active = tagListRequests.get(tagKey);
     if (active) {
@@ -440,7 +457,13 @@ const initCoreActions = (
       return active.promise;
     }
 
-    const requestKey = getTagRequestKey('list', entityType, tagName, opts.params);
+    const requestKey = getTagRequestKey(
+      'list',
+      entityType,
+      tagName,
+      opts.params,
+      opts.customUrl,
+    );
     const stateBeforeRequest = monoriseStore.getState();
     if (!opts.forceFetch) {
       const error = getError(requestKey);
@@ -488,7 +511,7 @@ const initCoreActions = (
 
         monoriseStore.setState(
           produce((state: ReturnType<MonoriseStore['getState']>) => {
-            const entityMap = state.entity[entityType].dataMap;
+            const entityMap = entitySlice(state, entityType).dataMap;
             const dataMap = cursor
               ? new Map(state.tag[tagKey]?.dataMap)
               : new Map<string, CreatedEntity<Entity>>();
@@ -561,8 +584,7 @@ const initCoreActions = (
     error?: ApplicationRequestError | RequestError;
   }> => {
     const store = monoriseStore.getState();
-    const entityState = store.entity[entityType];
-    const { dataMap } = entityState;
+    const { dataMap = EMPTY_MAP } = store.entity[entityType] ?? {};
     const entityService = makeEntityService(entityType);
     let entity = dataMap.get(id);
     const requestKey = getEntityRequestKey('get', entityType, id);
@@ -607,7 +629,7 @@ const initCoreActions = (
 
       monoriseStore.setState(
         produce((state) => {
-          state.entity[entityType].dataMap.set(fetched?.entityId, kept);
+          entitySlice(state, entityType).dataMap.set(fetched?.entityId, kept);
           if (updatesLists) {
             propagateEntityDataToMutuals(
               state,
@@ -652,8 +674,7 @@ const initCoreActions = (
     opts: CommonOptions = {},
   ) => {
     const store = monoriseStore.getState();
-    const entityState = store.entity[entityType];
-    const { dataMap } = entityState;
+    const { dataMap = EMPTY_MAP } = store.entity[entityType] ?? {};
     const entityService = makeEntityService(entityType);
     const stateKey = getUniqueFieldStateKey(fieldName, value);
     let entity = readUniqueSlot(dataMap, fieldName, value);
@@ -700,7 +721,7 @@ const initCoreActions = (
 
       monoriseStore.setState(
         produce((state) => {
-          const entities = state.entity[entityType].dataMap;
+          const entities = entitySlice(state, entityType).dataMap;
           entities.set(fetched.entityId, entity);
           if (matches) entities.set(stateKey, entity);
           else entities.delete(stateKey);
@@ -774,7 +795,7 @@ const initCoreActions = (
 
       monoriseStore.setState(
         produce((state) => {
-          state.entity[entityType].dataMap.set(data.entityId, data);
+          entitySlice(state, entityType).dataMap.set(data.entityId, data);
 
           reconcileTaggedEntityStore(state, entityType, data.entityId, data);
 
@@ -817,7 +838,7 @@ const initCoreActions = (
 
       monoriseStore.setState(
         produce((state) => {
-          state.entity[entityType].dataMap.set(data.entityId, data);
+          entitySlice(state, entityType).dataMap.set(data.entityId, data);
           if (!opts.customUrl) {
             propagateEntityDataToMutuals(state, entityType, id, data.data);
           }
@@ -1041,7 +1062,7 @@ const initCoreActions = (
 
       monoriseStore.setState(
         produce((state) => {
-          state.entity[entityType].dataMap.set(data.entityId, data);
+          entitySlice(state, entityType).dataMap.set(data.entityId, data);
 
           propagateEntityDataToMutuals(state, entityType, id, data.data);
 
@@ -1086,7 +1107,7 @@ const initCoreActions = (
       // Update local store with server response
       monoriseStore.setState(
         produce((state) => {
-          state.entity[entityType].dataMap.set(data.entityId, data);
+          entitySlice(state, entityType).dataMap.set(data.entityId, data);
 
           propagateEntityDataToMutuals(state, entityType, id, data.data);
 
@@ -1322,7 +1343,7 @@ const initCoreActions = (
                 updatedAt: entry.updatedAt,
               } as unknown as CreatedEntity<Entity>;
 
-              state.entity[entityType].dataMap.set(entityId, createdEntity);
+              entitySlice(state, entityType).dataMap.set(entityId, createdEntity);
 
               const op = operations[index] as TransactionCreateEntity;
               populateMutualsForCreatedEntity(
@@ -1352,7 +1373,7 @@ const initCoreActions = (
               // timestamp so at least `updatedAt` isn't stale, without
               // touching `.data` (and so without needing to re-bucket tags).
               if (entry.updatedAt) {
-                state.entity[entityType].dataMap.set(entityId, {
+                entitySlice(state, entityType).dataMap.set(entityId, {
                   ...existing,
                   updatedAt: entry.updatedAt,
                 });
@@ -1366,7 +1387,7 @@ const initCoreActions = (
               updatedAt: entry.updatedAt ?? existing?.updatedAt,
             } as unknown as CreatedEntity<Entity>;
 
-            state.entity[entityType].dataMap.set(entityId, updated);
+            entitySlice(state, entityType).dataMap.set(entityId, updated);
             // From the response, not the draft, which is revoked after this.
             noteServerCopy(entityType, {
               entityType,
@@ -1727,7 +1748,7 @@ const initCoreActions = (
           state.mutual[selfKey].dataMap ??= new Map();
           state.mutual[selfKey].dataMap.set(mutual.entityId, mutual);
           state.entity[entityType] ??= { dataMap: new Map() };
-          state.entity[entityType].dataMap.set(mutual.entityId, mutual);
+          entitySlice(state, entityType).dataMap.set(mutual.entityId, mutual);
         }),
         undefined,
         `mr/mutual/get/${getMutualStateKey(
@@ -1866,16 +1887,20 @@ const initCoreActions = (
     entityId: string,
     data: Partial<DraftEntity<T>> = {},
   ) => {
+    const existing = monoriseStore
+      .getState()
+      .entity[entityType]?.dataMap.get(entityId);
+    // A local update is usually partial: merged into the entity's data.
     const createdEntity = constructLocal(
       entityType,
       entityId,
-      data,
-      monoriseStore.getState().entity[entityType]?.dataMap.get(entityId),
+      { ...existing?.data, ...data },
+      existing,
     );
 
     monoriseStore.setState(
       produce((state) => {
-        state.entity[entityType].dataMap.set(entityId, createdEntity);
+        entitySlice(state, entityType).dataMap.set(entityId, createdEntity);
         updateSearchResult(
           state,
           entityType,
@@ -2195,6 +2220,7 @@ const initCoreActions = (
   ) => {
     const optsRef = useLatestRef(opts);
     const mutation = useMutationState(
+      opts.requestKey ??
       getEntityRequestKey('create', entityType),
     );
     const mutate = useCallback(
@@ -2217,6 +2243,7 @@ const initCoreActions = (
   ) => {
     const optsRef = useLatestRef(opts);
     const mutation = useMutationState(
+      opts.requestKey ??
       getEntityRequestKey('upsert', entityType, id),
     );
     const mutate = useCallback(
@@ -2240,6 +2267,7 @@ const initCoreActions = (
   ) => {
     const optsRef = useLatestRef(opts);
     const mutation = useMutationState(
+      opts.requestKey ??
       getEntityRequestKey('edit', entityType, id),
     );
     const mutate = useCallback(
@@ -2266,6 +2294,7 @@ const initCoreActions = (
   ) => {
     const optsRef = useLatestRef(opts);
     const mutation = useMutationState(
+      opts.requestKey ??
       getEntityRequestKey('adjust', entityType, id),
     );
     const mutate = useCallback(
@@ -2292,6 +2321,7 @@ const initCoreActions = (
   ) => {
     const optsRef = useLatestRef(opts);
     const mutation = useMutationState(
+      opts.requestKey ??
       getEntityRequestKey('delete', entityType, id),
     );
     const mutate = useCallback(
@@ -2316,6 +2346,7 @@ const initCoreActions = (
   ) => {
     const optsRef = useLatestRef(opts);
     const mutation = useMutationState(
+      opts.requestKey ??
       getMutualRequestKey(
         'create',
         byEntityType,
@@ -2352,6 +2383,7 @@ const initCoreActions = (
   ) => {
     const optsRef = useLatestRef(opts);
     const mutation = useMutationState(
+      opts.requestKey ??
       getMutualRequestKey(
         'update',
         byEntityType,
@@ -2388,6 +2420,7 @@ const initCoreActions = (
   ) => {
     const optsRef = useLatestRef(opts);
     const mutation = useMutationState(
+      opts.requestKey ??
       getMutualRequestKey(
         'delete',
         byEntityType,
@@ -2995,8 +3028,8 @@ const initCoreActions = (
     tagName: string,
     opts: TagListOptions = {},
   ) => {
-    const { params } = opts || {};
-    const stateKey = getTagStateKey(entityType, tagName, params);
+    const { params, customUrl } = opts || {};
+    const stateKey = getTagStateKey(entityType, tagName, params, customUrl);
     const state = monoriseStore((state) => state.tag[stateKey]);
     const { dataMap, isFirstFetched, lastKey } = state || {
       dataMap: EMPTY_MAP,
@@ -3014,7 +3047,13 @@ const initCoreActions = (
         ),
       [dataMap, entityType, tagName, group],
     );
-    const requestKey = getTagRequestKey('list', entityType, tagName, params);
+    const requestKey = getTagRequestKey(
+      'list',
+      entityType,
+      tagName,
+      params,
+      customUrl,
+    );
     const isLoading = useLoadStore(requestKey);
     const error = useErrorStore(requestKey);
     const latestOptions = useLatestRef(opts);

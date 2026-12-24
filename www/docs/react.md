@@ -78,7 +78,8 @@ Monorise provides `*Local*` functions that update the UI immediately before the 
 // Server action — waits for response
 await createEntity(Entity.USER, { name: 'Alice' });
 
-// Optimistic — updates UI immediately, no server call
+// Optimistic — updates UI immediately, no server call.
+// Merged into the entity's data: other fields stay.
 updateLocalEntity(Entity.USER, userId, { name: 'Alice (edited)' });
 ```
 
@@ -330,7 +331,7 @@ Every mutation hook returns:
 | `clearError` | `() => void` | Explicitly clears the stored error. It does not cancel a request or change cached data. |
 | `requestKey` | `string` | Stable key used to observe this logical mutation. |
 
-The state is shared by logical target, not local to one component. Calling the existing action function, another instance of the same hook, or an `executeTransaction` operation for that target updates the same `isLoading` and `error` state.
+The state is shared by logical target, not local to one component. Calling the existing action function, another instance of the same hook, or an `executeTransaction` operation for that target updates the same `isLoading` and `error` state. A hook given its own `requestKey` reports that key's state instead, so two hooks for one record (a rename and an archive, say) keep separate errors.
 
 Entity mutation hooks:
 

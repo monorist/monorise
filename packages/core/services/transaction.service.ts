@@ -35,12 +35,25 @@ import type {
 import type { EntityServiceLifeCycle } from './entity-service-lifecycle';
 import { type MutualService, entityInTransactionKey } from './mutual.service';
 import {
+  isNamedCondition,
   resolveAdjustmentCondition,
   resolveLegacyAdjustmentConstraints,
   resolveUpdateCondition,
 } from './resolve-condition';
 
 const MAX_TRANSACTION_ITEMS = 100;
+
+// As the standalone update and adjust routes do: a condition that isn't a
+// condition name or { name, args }, such as '' or null, is refused rather
+// than taken for none.
+const refuseMalformedCondition = (condition: unknown) => {
+  if (condition !== undefined && !isNamedCondition(condition)) {
+    throw new StandardError(
+      StandardErrorCode.INVALID_CONDITION,
+      'condition must be a condition name, or { name, args }',
+    );
+  }
+};
 
 type PendingEvent = {
   event: EventDetail;
@@ -240,8 +253,13 @@ export class TransactionService {
             { consistentRead: true },
           );
           entry.data = entity.data as Record<string, unknown>;
-        } catch {
-          // Entity read failed — return without data
+        } catch (err) {
+          // The write committed, so the result stands without data; logged
+          // so the missing data can be traced.
+          console.warn(
+            `[monorise] transaction: couldn't read back ${entry.entityType} ${entry.entityId} after the commit; its result has no data`,
+            err,
+          );
         }
       }
       if (entry.operation === 'updateMutual' && this.mutualService) {
@@ -259,8 +277,11 @@ export class TransactionService {
           entry.createdAt = mutual.createdAt;
           entry.updatedAt = mutual.updatedAt;
           entry.mutualUpdatedAt = mutual.mutualUpdatedAt;
-        } catch {
-          // Mutual read failed — return without the stored values
+        } catch (err) {
+          console.warn(
+            `[monorise] transaction: couldn't read back the ${entry.byEntityType} ${entry.byEntityId} to ${entry.entityType} ${entry.entityId} relationship after the commit; its result has no stored values`,
+            err,
+          );
         }
       }
     });
@@ -678,6 +699,7 @@ export class TransactionService {
         `Unknown entity type: '${op.entityType}'`,
       );
     }
+    refuseMalformedCondition(op.condition);
 
     // Reject unique field changes in transactions
     const uniqueFields = (config.uniqueFields || []) as string[];
@@ -776,6 +798,7 @@ export class TransactionService {
         `Unknown entity type: '${op.entityType}'`,
       );
     }
+    refuseMalformedCondition(op.condition);
 
     // Validate all adjustment values are finite numbers
     for (const [key, value] of Object.entries(op.adjustments)) {

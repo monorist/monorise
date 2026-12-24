@@ -62,7 +62,7 @@ tags: [
 ],
 ```
 
-This lets you query: *"Give me all organisations created between Jan and March 2025"*
+This lets you query: *"Give me all organisations created between Jan and March 2025"*. With no range, the listing returns the whole tag.
 
 ### Group + sort value (filter and sort)
 
