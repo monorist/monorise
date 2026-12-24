@@ -289,7 +289,7 @@ The server doesn't replay broadcasts. A change made before the socket opens, suc
 - lists keyed by the feed's own entity;
 - lists of a type in the ticket's `feedTypes`, which the ticket response returns, such as `channel/C/message` for a feed that follows messages.
 
-Each is the same read as `useMutuals`' `refetch`, which `refetchMutuals(byEntityType, entityType, byEntityId)` also does. Links this client changed a moment ago are kept as it left them. Single relationships, chain queries and entity lists (`useEntities`) aren't refilled. For those, and anything else you show that the feed updates, use `onConnected`:
+Each is the same read as `useMutuals`' `refetch`, which `refetchMutuals(byEntityType, entityType, byEntityId)` also does, with the `limit` and `params` the list was first read with, so a list opened with `{ limit: 50 }` refills its first 50. Links this client changed a moment ago are kept as it left them. Single relationships, chain queries and entity lists (`useEntities`) aren't refilled. For those, and anything else you show that the feed updates, use `onConnected`:
 
 ```ts
 useEntityFeed({
