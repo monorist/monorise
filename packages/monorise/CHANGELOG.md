@@ -1,5 +1,92 @@
 # monorise
 
+## 2.0.0-dev.17
+
+### Minor Changes
+
+- 2f660e4: Relationship reads can read the latest write, as entity gets can.
+
+  - `GET /mutual/:by/:byId/:type/:id?latest=true` and `GET /mutual/:by/:byId/:type?latest=true` read strongly consistently, at twice the read capacity. A chain query with `?latest=true` reads every hop so. Use it for a check made right after a link was created, or a route that writes per-link values back from a list.
+  - `MutualRepository.listEntitiesByEntity` takes `consistentRead`, as `getMutual` already did.
+  - The mutual processor now lists a record's current links strongly consistently. It writes each kept link back with what the `mutualDataProcessor` makes of its stored copy, and an eventually consistent list could return a copy from before a direct `PATCH /mutual` made just before the field update, undoing it. This doubles that one query's read cost.
+  - The proxy marks such a relationship `read` with `latest: true`, so a rule can see or limit it.
+
+- dee32c7: `eventDelivery: 'direct'` lets the bus invoke Core's mutual, tag and tree processors directly, without an SQS queue each. Lambda polls a queue even while it's empty, and SQS bills every poll, so every stage paid for its queues all the time, including the many short-lived stages one per developer, branch or worktree. With `direct` there's nothing to poll, so an idle stage costs nothing for them:
+
+  ```ts
+  const core = new monorise.module.Core("core", {
+    eventDelivery: $app.stage === "production" ? "queue" : "direct",
+  });
+  ```
+
+  `queue` stays the default, and a stage that keeps it sees no change on deploy. With `direct`, Lambda retries a failed event twice, a minute and then two minutes later, and then sends it to the same dead-letter queue, which keeps its alarm. Events aren't batched, and bursts aren't smoothed by a queue. Switching an existing stage creates or deletes its queues and replaces its bus rules, so switch while it's quiet.
+
+  `QFunction` takes `eventDelivery` too, and gains `subscribe(bus, name, args)`, which subscribes its queue, or the function itself, to a bus, and exposes its `function`. A direct `QFunction` has no `queue`, and reading it throws; its `retries` (0 to 2, default 2) sets Lambda's retries. Pass `core.eventDelivery` to follow Core's choice.
+
+  Delivered directly, the tag processor waits up to a few seconds for an entity's lock that another worker holds before handing the event back to be retried: each event runs on its own, so a burst of updates to one entity would otherwise use up its retries and land in the dead-letter queue. Through a queue it fails at once, as before.
+
+  `monorise/core` exports `deliveredRecords` and `reportFailures`, so one handler works with either delivery: `deliveredRecords(event)` gives SQS-shaped records for a batch or a single EventBridge event, and throws on any other event, and `reportFailures(event, batchItemFailures)` returns the failures to SQS, or throws for a failed direct event so Lambda retries it.
+
+- 6603b97: `useEphemeralSocket` now works over a feed's connection. It used only the shared socket from `initializeWebSocketManager`, while `useEntityFeed` keeps a connection of its own. So an app with a feed had to open a second socket for typing indicators and other ephemeral channels, and that socket's ticket followed a feed too, receiving every feed change twice.
+
+  With no shared socket, `useEphemeralSocket` now uses the most recently mounted `useEntityFeed`'s connection. Neither hook is called differently.
+
+  - The feed's ticket must grant the channel in `grants.channels`, e.g. `channels: ['typing:*']`.
+  - `isSubscribed` is `false` until a feed is mounted, whichever mounts first.
+  - The hook's channels carry over to each new socket the feed opens on renewal or reconnect.
+  - A message both of a feed's sockets deliver is passed on once.
+  - With a shared socket, nothing changes.
+
+  The hook also now calls the `onMessage` from its latest render, not the one from when it subscribed.
+
+- f41ba26: A hook's `error` now carries the server's own `code` and `message`, as the `RequestError` that `mutate()` resolves with does. The error store kept `{ code: statusText, status, message: body }`, so `error.code` was the HTTP status text (`'Conflict'`), and `error.message` was the whole response body, an object, though it's typed as a string. Now:
+
+  - `code` is the body's `code` (e.g. `'UNIQUE_VALUE_EXISTS'`), or the status text when the body has none;
+  - `message` is the body's `message`, the body itself when it's text, or the status text;
+  - the new `data` holds the whole body.
+
+  **Behaviour change:** code comparing a hook's `error.code` with status texts such as `'Conflict'` must compare with the server's codes instead (or check `error.status`), and code reading fields of `error.message` should read `error.data`.
+
+- bcb2074: `@monorise/sst` needs SST 4.17.1 or later, and warns at deploy when WebSocket is on without `entityTypes`.
+
+  - **SST 4.17.1 or later (peer dependency `^4.17.1`, was `^4.7.3`).** Turning WebSocket on makes SST set API Gateway's account-wide CloudWatch role when the region has none. Before SST 4.17.1, the stage that set it unset it again on its next deploy or removal, breaking logging for every REST and WebSocket API in that region of the account. From 4.17.1 the setting is kept. Upgrade SST before upgrading. If a stage set the role on an earlier SST, check the setting after its first deploy on 4.17.1 or later.
+  - **A deploy warning without `webSocket.entityTypes`.** Without it, every write in the table invokes the broadcast function and every entity type is broadcast. `sst deploy` now prints a warning naming the component. Nothing else changes, and an empty list is still refused.
+
+- 18f1bc5: A lookup by unique field can read the latest write. `GET /entity/:type/unique/:field/:value` reads the unique value's row, whose copy of the entity replication updates after each write, so a lookup right after an update returned the old data. With `?latest=true` it reads the row strongly consistently, then the entity the row points to, also strongly consistently: about four times the read capacity of a plain lookup. `EntityRepository.getEntityByUniqueField` takes `consistentRead` for the same. If the entity no longer holds the value (it moved between the two reads), the lookup answers 404. The proxy marks such a get with `latest: true`.
+
+### Patch Changes
+
+- 87c7da0: When `adjustEntity` is refused with a `409` (its condition failed), it now reads the entity again with `latest: true`. A 409 usually means another write just changed the entity, and the eventually consistent read it made before could still return the copy from before that write, so the screen kept showing a stale value. The strongly consistent read costs twice a plain one, and happens only on a conflict.
+- 8dfd160: The mutual processor now runs an `asEntity` projection's create hook again when it retries a run that failed after creating the link. It saves the link and its projection in one transaction, then runs `afterCreateEntityHook` to send the projection's `ENTITY_CREATED` and relationship events. If that hook failed, the retry found the link already there and left it, so those events were never sent. Now, when a retry finds a kept `asEntity` link created at its own event's `publishedAt`, it reads the projection and runs the hook again. Only a retry can find that, since a successful run's lock makes later copies of the event skip. A run can also fail after the hook succeeds, so the projection's events can be sent twice, as events can be.
+- 8442b7d: WebSocket events now carry a record as the HTTP API returns it. A broadcast sent the whole unmarshalled stream image as `payload.data`. That included the item's keys and index attributes (`PK`, `SK`, `R1PK`, `R2PK`…) and, for a relationship, `byData`, its copy of the other side's data. It now sends the entity's or relationship's public fields, the same `toJSON()` the HTTP API returns. The fields clients use (`entityType`, `entityId`, `data`, `mutualData`, the timestamps) are unchanged.
+- 95f53fc: `monorise dev` now picks up config edits without a restart. It loaded configs with `import()`, and Node caches an ES module for the life of the process, so after an edit the watcher regenerated from each config as it was at startup. Generated files and the relationship checks didn't change until `monorise dev` was restarted. Each generation now loads `monorise.config.ts`, the entity configs, and everything they import in a fresh tsx namespace, which it unregisters afterwards.
+
+  The watcher also watches the project files the configs import from outside the config directory, such as shared mutual configs and `monorise.config.ts`, so editing one regenerates too.
+
+- 491c521: Entities no longer vanish from the React store.
+
+  - **Snapshots:** `useEntities`' listing and `getMutual` rebuilt the entity map from a copy taken before their request, so an entity fetched or written while the request was in flight disappeared when it answered. Both now write into the store as it is when the answer arrives.
+  - **Ranges:** a listing with `skRange` replaced the whole entity map with the rows in its range, so every other entity disappeared, including the ones `useEntity` and `useEntityByUniqueField` were showing. It now merges into the cache, and `useEntities` with `skRange` lists the cached entities whose IDs are in the range. A range read in full (no `lastKey`) still drops cached entities in the range that it didn't return.
+  - **Duplicates:** `useEntities` listed every value in the map, so an entity looked up by unique field, which is also stored under its `field/value`, appeared twice. It now lists entities by ID only.
+
+- bc6c259: The WebSocket feed fan-out no longer counts deleted relationships. Deleting a relationship gives its record an `expiresAt`, and DynamoDB's TTL removes the row up to about 48 hours later. The relationship lists and `getMutual` already leave such a record out, but `queryMutualConnectionsOfType` didn't. So everyone who had left a channel stayed a broadcast candidate, and kept receiving its changes if connected, until the row was removed. It also slowed every broadcast on a busy relationship. That query, and `queryMutualConnections`, now apply the same filter as the lists.
+- d85fb0a: A live feed's refill, and `refetchMutuals`, read a relationship list again with the options its first page was read with (`limit`, `params`, `customUrl`). They read with no limit, and Core then returns every item, so on every connect a list opened with `{ limit: 50 }` came back whole, its entire history.
+- d6982cc: `useEntityFeed` no longer re-reads every list it follows on each ticket renewal. It renews its ticket about every 28 minutes by opening a new socket, and since the feed catch-up change every connect refilled each loaded list the feed follows, so every open client re-read all of them every renewal, though nothing was missed. A renewal now opens the new socket before closing the old one. The old one keeps delivering until the new one opens, so no broadcast falls between them, and neither the refill nor `onConnected` runs.
+
+  - If the old socket drops before the new one opens, the hook refills as after any reconnect, and calls `onConnected` with `isReconnect: true`.
+  - If the new socket doesn't open, the old one keeps delivering, `isConnected` stays `true`, and the hook tries again a minute later.
+  - The first connect and real reconnects refill as before.
+
+- ef71a07: A deleted relationship no longer comes back in live clients.
+
+  - **Core:** deleting a relationship gives its record an `expiresAt` (DynamoDB removes it later), which the stream reports as a change, so the WebSocket broadcast sent it as `mutual.updated` with the record's data. It now sends a change that leaves a relationship record expiring as `mutual.deleted` with no data, as Core's reads already treat such a record as gone. A link revived from a delete is sent as `mutual.created`. The record's later removal still sends `mutual.deleted`, which changes nothing.
+  - **React:** `useEntityFeed` and `useMutualSocket` stored any `mutual.created` or `mutual.updated` that had data, so about a second after `deleteMutual` the link was back in the store until the next refetch. They now take a link whose data carries `expiresAt` as deleted, which also covers servers from before this change.
+  - **Behaviour change:** code listening to raw WebSocket messages sees a deleted relationship as `mutual.deleted` rather than `mutual.updated`.
+
+- 1d5a5b4: A transaction's `adjustEntity` now applies the deprecated `adjustmentConstraints`, as the standalone adjust does. It ignored them: an adjust of `{ stock: -5 }` on stock 0 with constraint `min: 0` was refused standalone (409), but succeeded inside a transaction and left stock at -5. Both paths now share one resolver, so they refuse the same adjustments. The resolver also no longer sends an attribute name that no condition uses. Adjusting a field that has only a `min` upward, alongside a checked field, made DynamoDB refuse the request, and the standalone adjust answered 500.
+- 3a60299: `useEntityByUniqueField` now shows edits made after its lookup. A lookup stores the entity under its ID and under a `field/value` slot, and the hook read the slot, which edits, adjustments, transactions, deletes and live events don't update. So a page that read by unique field kept showing the pre-edit copy, and an entity after it was deleted, until it fetched again. The hook, and the cache check before a lookup, now read through to the entity's ID slot. When the entity was deleted, or no longer holds the value, they find nothing, and the lookup asks Core again.
+- 057dbc6: `useEntities`' `refetch()` now reads again with the hook's `limit`. It passed only `skRange` and `all`, so a hook created with `{ limit: 20 }` refetched without a page size, and Core returned its default page instead of the 20 the hook asked for.
+
 ## 2.0.0-dev.16
 
 ### Minor Changes
