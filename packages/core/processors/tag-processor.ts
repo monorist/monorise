@@ -122,9 +122,15 @@ const LOCK_MARGIN_SECONDS = 5;
 // again: a mark after the clear fails its next release, so it goes round
 // again, and one before it is in what it reads.
 //
-// An entity that is still changing after this many passes is left to its
-// event's retry, which reads it again.
+// An entity that is still changing after this many passes, or with less
+// time left than another pass needs, is left to its event's retry, which
+// reads it again. A queue's batch runs its records one after another, so
+// the time check keeps a busy record from timing out the whole batch.
 const MAX_PASSES = 5;
+// A late worker tries to take the lock or mark it up to this many times:
+// a mark fails when the lock was just released, and the take that follows
+// fails when a third worker got there first.
+const TAKE_ROUNDS = 3;
 const isLockHeld = (err: unknown) =>
   (err as Error)?.name === 'ConditionalCheckFailedException';
 
@@ -154,38 +160,41 @@ export const handler =
 
         const { tagRepository } = container;
         const lock = { entityType, entityId };
-        // The lifetime is worked out at each attempt, from the time left then.
-        // Other workers may mark the lock only until a margin before this one
-        // stops: a queue can redeliver an event while its first worker is
-        // still running, since the visibility timeout starts before the
-        // worker does, and that copy mustn't be acknowledged on the strength
-        // of a worker about to time out. Past that, or without a Lambda
-        // context, a held lock fails the event, which is retried, as before.
-        const takeLock = () => {
-          const remainingMs = context?.getRemainingTimeInMillis();
-          return tagRepository.createLock({
+        // The lifetime is worked out at each attempt, from the time left
+        // then. The lock names this event, so a redelivery of it, which a
+        // queue can make while the first attempt still runs, doesn't mark it.
+        const takeLock = () =>
+          tagRepository.createLock({
             ...lock,
-            ...(remainingMs !== undefined && {
+            eventId: record.messageId,
+            ...(context && {
               expiresInSeconds:
-                Math.ceil(remainingMs / 1000) + LOCK_MARGIN_SECONDS,
-              stopsAt:
-                Math.floor((Date.now() + remainingMs) / 1000) -
+                Math.ceil(context.getRemainingTimeInMillis() / 1000) +
                 LOCK_MARGIN_SECONDS,
             }),
           });
-        };
 
-        let owner: string;
-        try {
-          owner = await takeLock();
-        } catch (err) {
-          if (!isLockHeld(err)) throw err;
-          // Another worker holds it: have it process the entity again.
-          if (await tagRepository.markLockPending(lock)) continue;
-          // Released in between: take it. Held again, this fails the event,
-          // which is retried, as before.
-          owner = await takeLock();
-        }
+        // The lock's owner, or undefined once another worker's lock is
+        // marked, so that worker processes the entity again.
+        const takeOrMark = async (): Promise<string | undefined> => {
+          for (let round = 1; ; round++) {
+            try {
+              return await takeLock();
+            } catch (err) {
+              if (!isLockHeld(err)) throw err;
+              const marked = await tagRepository.markLockPending({
+                ...lock,
+                eventId: record.messageId,
+              });
+              if (marked) return undefined;
+              // Still held, by this event's earlier attempt or a lock it
+              // can't mark: fail the event, which is retried, as before.
+              if (round === TAKE_ROUNDS) throw err;
+            }
+          }
+        };
+        const owner = await takeOrMark();
+        if (owner === undefined) continue;
 
         const writeTags = async () => {
           // An eventually consistent read can also miss a just-created entity.
@@ -227,11 +236,16 @@ export const handler =
 
         try {
           for (let pass = 1; ; pass++) {
+            const passStarted = Date.now();
             await writeTags();
             if (await tagRepository.releaseLock({ ...lock, owner })) break;
-            if (pass === MAX_PASSES) {
+            const timeShort =
+              context &&
+              context.getRemainingTimeInMillis() <
+                Date.now() - passStarted + LOCK_MARGIN_SECONDS * 1000;
+            if (pass === MAX_PASSES || timeShort) {
               throw new Error(
-                `The entity kept changing over ${MAX_PASSES} passes; its retry reads it again`,
+                `The entity kept changing after ${pass} passes; its retry reads it again`,
               );
             }
             // Throws if the lock was lost, which fails the event.

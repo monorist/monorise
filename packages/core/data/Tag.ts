@@ -439,17 +439,17 @@ export class TagRepository extends Repository {
     entityType,
     entityId,
     expiresInSeconds = 15 * 60,
-    stopsAt,
+    eventId,
   }: {
     entityType: EntityType;
     entityId: string;
     // Must outlast the holder: once it expires, another worker can take it.
     // The default is Lambda's longest timeout.
     expiresInSeconds?: number;
-    // Until when (epoch seconds) another worker may mark the lock pending:
-    // before the holder stops, so a mark never relies on a holder that won't
-    // finish. Without it the lock is never marked.
-    stopsAt?: number;
+    // The event the holder is processing. Another event may mark the lock
+    // pending; a redelivery of this one may not, since its earlier attempt
+    // may have stopped. Without it the lock is never marked.
+    eventId?: string;
   }): Promise<string> {
     const now = Math.floor(Date.now() / 1000);
     const owner = ulid();
@@ -461,7 +461,7 @@ export class TagRepository extends Repository {
         SK: { S: '#LOCK#' },
         expiresAt: { N: `${now + expiresInSeconds}` },
         owner: { S: owner },
-        ...(stopsAt !== undefined && { stopsAt: { N: `${stopsAt}` } }),
+        ...(eventId !== undefined && { eventId: { S: eventId } }),
       },
       // An expired lock counts as free. DynamoDB's TTL can take days to
       // delete it, and a lock left behind by a crashed or timed-out worker
@@ -476,17 +476,22 @@ export class TagRepository extends Repository {
 
   /**
    * Marks the entity's held lock pending: the entity changed again, so the
-   * holder processes it once more before releasing. Only before the lock's
-   * `stopsAt`, so the holder still has time for that pass. False otherwise:
-   * the lock is free, or its holder may stop first, and the caller takes the
-   * lock or is retried instead.
+   * holder processes it once more before releasing. The holder's event then
+   * covers the change: if the holder fails, its event is retried or reaches
+   * the dead-letter queue, and either re-reads the entity. So only a live
+   * lock held for another event is marked: not one held for `eventId`
+   * itself, whose earlier attempt may have stopped and whose retry is this
+   * call, nor one taken without an event, by a holder that wouldn't see the
+   * mark. False otherwise, and the caller takes the lock or is retried.
    */
   async markLockPending({
     entityType,
     entityId,
+    eventId,
   }: {
     entityType: EntityType;
     entityId: string;
+    eventId: string;
   }): Promise<boolean> {
     try {
       await this.dynamodbClient.updateItem({
@@ -496,13 +501,16 @@ export class TagRepository extends Repository {
           SK: { S: '#LOCK#' },
         },
         UpdateExpression: 'SET #pending = :pending',
-        ConditionExpression: 'attribute_exists(PK) AND #stopsAt > :now',
+        ConditionExpression:
+          'attribute_exists(#eventId) AND #eventId <> :eventId AND #expiresAt >= :now',
         ExpressionAttributeNames: {
           '#pending': 'pending',
-          '#stopsAt': 'stopsAt',
+          '#eventId': 'eventId',
+          '#expiresAt': 'expiresAt',
         },
         ExpressionAttributeValues: {
           ':pending': { BOOL: true },
+          ':eventId': { S: eventId },
           ':now': { N: `${Math.floor(Date.now() / 1000)}` },
         },
       });

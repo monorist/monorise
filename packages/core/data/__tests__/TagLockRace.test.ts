@@ -10,10 +10,11 @@ import {
 import { handler } from '../../processors/tag-processor';
 import { DependencyContainer } from '../../services/DependencyContainer';
 
-// Two tag events for one entity, on DynamoDB: the second arrives while the
+// Tag events for one entity, on DynamoDB: a second event arrives while the
 // first holds the lock and has already read the entity. It marks the lock
 // pending and finishes; the first sees the mark when it tries to release,
-// reads the entity again and writes its latest tags.
+// reads the entity again and writes its latest tags. A redelivery of the
+// first event, meanwhile, is retried rather than marking its own lock.
 const TABLE_NAME = getTableName();
 const dynamodbClient = createDynamoDbClient();
 const ITEM = 'item' as unknown as EntityType;
@@ -88,6 +89,12 @@ describe('two tag events for one entity at once', () => {
     });
     expect(await handler(container)(tagEvent(id, 'second'), lambda)).toEqual({
       batchItemFailures: [],
+    });
+
+    // A redelivery of A's own event doesn't mark A's lock: A may be about
+    // to stop, and this copy is what would cover it. It's retried instead.
+    expect(await handler(container)(tagEvent(id, 'first'), lambda)).toEqual({
+      batchItemFailures: [{ itemIdentifier: 'first' }],
     });
 
     letGo();

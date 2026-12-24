@@ -110,26 +110,19 @@ it('does not release the lock when acquiring it failed', async () => {
   expect(tagRepository.deleteLock).not.toHaveBeenCalled();
 });
 
-it('holds the lock until a few seconds after the worker must stop, and takes marks until a margin before', async () => {
-  vi.useFakeTimers();
-  vi.setSystemTime(new Date('2026-12-24T00:00:00.000Z'));
-  try {
-    const { getItem, tagRepository, run } = makeHarness();
-    getItem.mockResolvedValueOnce({});
+it('holds the lock until a few seconds after the worker must stop, naming its event', async () => {
+  const { getItem, tagRepository, run } = makeHarness();
+  getItem.mockResolvedValueOnce({});
 
-    // 29.2 seconds left: rounded up to 30, plus the 5-second margin. Marks
-    // until 29 seconds from now, less the same margin.
-    await run(event, { getRemainingTimeInMillis: () => 29_200 });
+  // 29.2 seconds left: rounded up to 30, plus the 5-second margin.
+  await run(event, { getRemainingTimeInMillis: () => 29_200 });
 
-    expect(tagRepository.createLock).toHaveBeenCalledWith({
-      entityType,
-      entityId,
-      expiresInSeconds: 35,
-      stopsAt: Date.parse('2026-12-24T00:00:00.000Z') / 1000 + 29 - 5,
-    });
-  } finally {
-    vi.useRealTimers();
-  }
+  expect(tagRepository.createLock).toHaveBeenCalledWith({
+    entityType,
+    entityId,
+    eventId: 'event-1',
+    expiresInSeconds: 35,
+  });
 });
 
 it("uses createLock's default lifetime without a Lambda context", async () => {
@@ -141,6 +134,7 @@ it("uses createLock's default lifetime without a Lambda context", async () => {
   expect(tagRepository.createLock).toHaveBeenCalledWith({
     entityType,
     entityId,
+    eventId: 'event-1',
   });
 });
 
@@ -161,6 +155,7 @@ it('marks a lock another worker holds and finishes, with no processing and no re
   expect(tagRepository.markLockPending).toHaveBeenCalledWith({
     entityType,
     entityId,
+    eventId: 'event-1',
   });
   expect(getItem).not.toHaveBeenCalled();
   expect(tagRepository.releaseLock).not.toHaveBeenCalled();
@@ -177,7 +172,24 @@ it('takes the lock itself when it was released before the mark', async () => {
   expect(tagRepository.releaseLock).toHaveBeenCalledTimes(1);
 });
 
-it('fails as before when the lock is held again after a failed mark', async () => {
+// A third worker can take the lock between a failed mark and the take that
+// follows; its lock can be marked in turn.
+it('marks the next holder when a third worker took the lock in between', async () => {
+  const { getItem, tagRepository, run } = makeHarness();
+  tagRepository.createLock.mockRejectedValue(lockHeld());
+  tagRepository.markLockPending
+    .mockResolvedValueOnce(false)
+    .mockResolvedValueOnce(true);
+
+  expect(await run(event)).toEqual({ batchItemFailures: [] });
+  expect(tagRepository.createLock).toHaveBeenCalledTimes(2);
+  expect(tagRepository.markLockPending).toHaveBeenCalledTimes(2);
+  expect(getItem).not.toHaveBeenCalled();
+});
+
+// Held by a lock it can't mark, such as one its own event's earlier attempt
+// holds: the event is retried, as before.
+it('fails as before when the lock stays held and unmarkable', async () => {
   const { getItem, tagRepository, run } = makeHarness();
   vi.spyOn(console, 'log').mockImplementation(() => {});
   tagRepository.createLock.mockRejectedValue(lockHeld());
@@ -186,6 +198,8 @@ it('fails as before when the lock is held again after a failed mark', async () =
   expect(await run(event)).toEqual({
     batchItemFailures: [{ itemIdentifier: 'event-1' }],
   });
+  expect(tagRepository.createLock).toHaveBeenCalledTimes(3);
+  expect(tagRepository.markLockPending).toHaveBeenCalledTimes(3);
   expect(getItem).not.toHaveBeenCalled();
   expect(tagRepository.deleteLock).not.toHaveBeenCalled();
 });
@@ -227,6 +241,22 @@ it('leaves an entity that keeps changing to the retry after five passes', async 
     entityId,
     owner: 'lock-owner',
   });
+});
+
+// A queue's batch runs its records one after another: another pass that
+// may not fit in the time left would time out the whole batch.
+it('leaves the entity to the retry when another pass may not fit in the time left', async () => {
+  const { getItem, tagRepository, run } = makeHarness();
+  vi.spyOn(console, 'log').mockImplementation(() => {});
+  tagRepository.releaseLock.mockResolvedValue(false);
+
+  // Under the 5-second margin plus a pass.
+  expect(await run(event, { getRemainingTimeInMillis: () => 4_000 })).toEqual({
+    batchItemFailures: [{ itemIdentifier: 'event-1' }],
+  });
+  expect(getItem).toHaveBeenCalledTimes(1);
+  expect(tagRepository.clearLockPending).not.toHaveBeenCalled();
+  expect(tagRepository.deleteLock).toHaveBeenCalledTimes(1);
 });
 
 it('fails, releasing as before, when its lock was taken over', async () => {
