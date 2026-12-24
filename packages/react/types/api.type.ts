@@ -1,9 +1,15 @@
 import request, { type AxiosRequestConfig, type AxiosResponse } from 'axios';
 
+/**
+ * The error a hook reports for its last request. When the server answered,
+ * `code` and `message` are its own (e.g. `'UNIQUE_VALUE_EXISTS'`), or the
+ * HTTP status text when its body has none, and `data` is the whole body.
+ */
 export type ApplicationRequestError = {
   status: number;
   code: string;
   message: string;
+  data?: unknown;
 };
 
 /**

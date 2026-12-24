@@ -237,6 +237,7 @@ describe('mutation hooks', () => {
       code: 'BAD_REQUEST',
       message: 'Name is invalid',
       status: 400,
+      data: 'Name is invalid',
     });
 
     act(() => hook.result.current.clearError());
