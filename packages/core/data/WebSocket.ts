@@ -66,6 +66,16 @@ export const SUBSCRIBER_PREFIX = 'SUB#SUBSCRIBER#'; // SUB#SUBSCRIBER#{subscribe
 const FEED_TYPE_PREFIX = 'SUB#FEEDTYPE#'; // SUB#FEEDTYPE#{changedEntityType}
 const CLOSED_SK = '#CLOSED#';
 
+// A deleted relationship keeps its row, with an expiresAt, until TTL removes
+// it (up to about 48 hours later). Every relationship read leaves such a row
+// out, as the relationship lists do.
+const LIVE_ONLY = {
+  FilterExpression:
+    'attribute_not_exists(#expiresAt) or attribute_type(#expiresAt, :nullType)',
+  ExpressionAttributeNames: { '#expiresAt': 'expiresAt' },
+};
+const LIVE_ONLY_VALUES = { ':nullType': 'NULL' };
+
 export class WebSocketRepository extends Repository {
   private docClient: DynamoDBDocumentClient;
 
@@ -339,8 +349,10 @@ export class WebSocketRepository extends Repository {
     const items = await this.queryAllPages({
       TableName: this.tableName,
       KeyConditionExpression: 'PK = :pk',
+      ...LIVE_ONLY,
       ExpressionAttributeValues: {
         ':pk': `${byEntityType}#${byEntityId}`,
+        ...LIVE_ONLY_VALUES,
       },
       ProjectionExpression: 'SK',
       ConsistentRead: true,
@@ -361,7 +373,7 @@ export class WebSocketRepository extends Repository {
 
   /**
    * The IDs of the entities of `entityType` that `byEntityType:byEntityId` has
-   * a relationship with. Reads only that type's rows of the partition, so an
+   * a live relationship with. Reads only that type's rows of the partition, so an
    * entity with many relationships of other types costs nothing extra.
    */
   async queryMutualConnectionsOfType(
@@ -372,9 +384,11 @@ export class WebSocketRepository extends Repository {
     const items = await this.queryAllPages({
       TableName: this.tableName,
       KeyConditionExpression: 'PK = :pk AND begins_with(SK, :type)',
+      ...LIVE_ONLY,
       ExpressionAttributeValues: {
         ':pk': `${byEntityType}#${byEntityId}`,
         ':type': `${entityType}#`,
+        ...LIVE_ONLY_VALUES,
       },
       ProjectionExpression: 'SK',
       ConsistentRead: true,
