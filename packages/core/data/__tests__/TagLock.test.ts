@@ -119,4 +119,112 @@ describe('TagRepository lock', () => {
       tagRepository.createLock({ entityType, entityId: 'u3' }),
     ).resolves.toEqual(expect.any(String));
   });
+
+  // A worker that finds the lock held marks it pending instead of waiting;
+  // the holder sees the mark when it tries to release, and processes again.
+  describe('pending', () => {
+    const hold = (entityId: string) =>
+      tagRepository.createLock({ entityType, entityId, eventId: 'held-for' });
+    const mark = (entityId: string, eventId = 'another-event') =>
+      tagRepository.markLockPending({ entityType, entityId, eventId });
+
+    it('marks a live lock held for another event', async () => {
+      await hold('p1');
+      expect(await mark('p1')).toBe(true);
+      expect((await readLock('p1'))?.pending?.BOOL).toBe(true);
+    });
+
+    // The holder's event covers a marked change, so only a lock whose
+    // holder can still do that is marked.
+    it("doesn't mark a free lock, an expired one, or one taken without an event", async () => {
+      expect(await mark('p-none')).toBe(false);
+      expect(await readLock('p-none')).toBeUndefined();
+
+      await putLock('p2', nowInSeconds() - 5);
+      expect(await mark('p2')).toBe(false);
+
+      // An older holder, which releases without looking for a mark.
+      await tagRepository.createLock({ entityType, entityId: 'p3' });
+      expect(await mark('p3')).toBe(false);
+      expect((await readLock('p3'))?.pending).toBeUndefined();
+    });
+
+    // A queue can redeliver an event while its first attempt still runs,
+    // and Lambda retries one whose attempt crashed: that attempt may never
+    // see a mark, and this retry is what would cover it.
+    it("doesn't let a redelivery of the holder's event mark its lock", async () => {
+      await hold('p4');
+      expect(await mark('p4', 'held-for')).toBe(false);
+      expect((await readLock('p4'))?.pending).toBeUndefined();
+    });
+
+    it('releases only for the owner, and only with nothing pending', async () => {
+      const owner = await hold('p5');
+      expect(
+        await tagRepository.releaseLock({
+          entityType,
+          entityId: 'p5',
+          owner: 'someone-else',
+        }),
+      ).toBe(false);
+      await mark('p5');
+
+      expect(
+        await tagRepository.releaseLock({ entityType, entityId: 'p5', owner }),
+      ).toBe(false);
+      expect((await readLock('p5'))?.owner?.S).toBe(owner);
+
+      await tagRepository.clearLockPending({
+        entityType,
+        entityId: 'p5',
+        owner,
+      });
+      expect((await readLock('p5'))?.pending).toBeUndefined();
+      expect(
+        await tagRepository.releaseLock({ entityType, entityId: 'p5', owner }),
+      ).toBe(true);
+      expect(await readLock('p5')).toBeUndefined();
+    });
+
+    it('clears the mark only for the owner', async () => {
+      await hold('p6');
+      await mark('p6');
+
+      await expect(
+        tagRepository.clearLockPending({
+          entityType,
+          entityId: 'p6',
+          owner: 'someone-else',
+        }),
+      ).rejects.toBeInstanceOf(ConditionalCheckFailedException);
+      expect((await readLock('p6'))?.pending?.BOOL).toBe(true);
+    });
+
+    // DynamoDB applies writes to one item one at a time, so a mark and a
+    // release land in one of two orders, and in both the change is handled.
+    it('loses no mark whichever of a mark and a release lands first', async () => {
+      const a = await hold('p7');
+      expect(await mark('p7')).toBe(true);
+      // Mark first: the holder's release fails, so it processes again.
+      expect(
+        await tagRepository.releaseLock({
+          entityType,
+          entityId: 'p7',
+          owner: a,
+        }),
+      ).toBe(false);
+
+      const b = await hold('p8');
+      expect(
+        await tagRepository.releaseLock({
+          entityType,
+          entityId: 'p8',
+          owner: b,
+        }),
+      ).toBe(true);
+      // Release first: the mark fails, so the late worker takes the lock.
+      expect(await mark('p8')).toBe(false);
+      await expect(hold('p8')).resolves.toEqual(expect.any(String));
+    });
+  });
 });
