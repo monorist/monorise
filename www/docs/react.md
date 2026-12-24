@@ -54,7 +54,7 @@ refetch();
 const { entities } = useEntities(Entity.USER, { limit: 20 }, { forceFetch: true });
 ```
 
-Outside a component, `refetchMutuals(byEntityType, entityType, byEntityId)` reads a relationship list again as `useMutuals`' `refetch` does, for example from `useEntityFeed`'s `onConnected`.
+Outside a component, `refetchMutuals(byEntityType, entityType, byEntityId)` reads a relationship list again as `useMutuals`' `refetch` does, with the `limit`, `params` and `customUrl` its first page was read with, for example from `useEntityFeed`'s `onConnected`.
 
 The `forceFetch` option works on `useEntities`, `useEntity`, `useEntityByUniqueField`, `useMutuals` and `useTaggedEntities`. It reads again once each time the component mounts, and again when what the hook reads changes, such as its ID, `params`, `limit` or `customUrl`. Meanwhile the hook keeps showing what was read before, and it stores the answer as `refetch()` does: stale-while-revalidate. Options can be written inline: a new options object with the same values doesn't read again.
 
@@ -115,7 +115,7 @@ Every data-fetching hook returns at least:
 |----------|------|-------------|
 | `isLoading` | `boolean` | Whether a request is in flight |
 | `isFirstFetched` | `boolean` | Whether data has been fetched at least once |
-| `error` | `ApplicationRequestError \| undefined` | Error from the last request |
+| `error` | `ApplicationRequestError \| undefined` | Error from the last request: the server's `code` and `message`, its `status`, and the whole body as `data` |
 | `requestKey` | `string` | Unique key for this request (useful with `useLoadStore`/`useErrorStore`) |
 | `refetch` | `() => Promise<...>` | Force a fresh fetch from the API |
 
@@ -145,7 +145,7 @@ const {
 } = useEntities(Entity.USER, { limit: 100 }, opts?);
 ```
 
-The second argument accepts `{ limit?, all?, skRange? }`. The `limit` controls how many entities are fetched per page (default: 20). `listMore` respects the same limit.
+The second argument accepts `{ limit?, all?, skRange? }`. The `limit` controls how many entities are fetched per page (default: 20). `listMore` respects the same limit. With `skRange: { start, end }`, the hook lists the entities whose IDs fall in that range, and other entities stay cached for `useEntity` and other lists. A listing merges into the cache, so entities fetched or written while it was in flight stay.
 
 ```ts
 // Fetch all entities (no limit)
@@ -209,6 +209,8 @@ const {
   requestKey,
 } = useEntityByUniqueField(Entity.USER, 'email', 'alice@example.com', opts?);
 ```
+
+`entity` follows the entity after it's looked up: edits, adjustments, transactions and live updates show, as in `useEntity`. Once the entity is deleted, or changes the field to another value, `entity` is `undefined` and the hook asks Core again.
 
 ### `useMutuals`
 
@@ -324,7 +326,7 @@ Every mutation hook returns:
 |----------|------|-------------|
 | `mutate` | `(...args) => Promise<{ data } \| { error }>` | Runs the corresponding mutation action. `error` is a `RequestError`: an `Error` with the server's `status`, `code` and `data` when it answered, e.g. `409` and `'UNIQUE_VALUE_EXISTS'`. |
 | `isLoading` | `boolean` | Whether a matching mutation is in flight. |
-| `error` | `ApplicationRequestError \| undefined` | Normalized error from the last matching mutation. A later success clears it. |
+| `error` | `ApplicationRequestError \| undefined` | Normalized error from the last matching mutation: the server's `code` and `message` (e.g. `'UNIQUE_VALUE_EXISTS'`), its `status`, and the whole body as `data`. A later success clears it. |
 | `clearError` | `() => void` | Explicitly clears the stored error. It does not cancel a request or change cached data. |
 | `requestKey` | `string` | Stable key used to observe this logical mutation. |
 
@@ -510,7 +512,7 @@ await adjustEntity(Entity.MONTHLY_SUMMARY, summaryId, {
 
 **Type safety**: Only accepts numeric fields from the entity schema. Passing a string field results in a TypeScript error.
 
-**No optimistic update**: Unlike `editEntity`, the local cache is only updated after the server confirms success. This is because adjustments may fail (condition violations) or produce different results than expected (concurrent adjustments).
+**No optimistic update**: Unlike `editEntity`, the local cache is only updated after the server confirms success. This is because adjustments may fail (condition violations) or produce different results than expected (concurrent adjustments). When the server refuses an adjustment with a `409`, `adjustEntity` reads the entity again with `latest: true`, so the cache holds the value that made it fail, not a copy from before the write that changed it.
 
 **Conditions**: Define `adjustmentConditions` in your entity config to enforce preconditions on adjustments. When defined, the `condition` option is **required** — you must specify which condition to apply.
 

@@ -139,6 +139,20 @@ describe('parseOperations: entities', () => {
     ],
     [
       'GET',
+      '/entity/user/unique/email/a%40b.co?latest=true',
+      undefined,
+      [
+        {
+          kind: 'entity',
+          action: 'get',
+          entityType: 'user',
+          unique: { field: 'email', value: 'a@b.co' },
+          latest: true,
+        },
+      ],
+    ],
+    [
+      'GET',
       '/entity/user/unique/email/a%40b.co',
       undefined,
       [
@@ -317,6 +331,45 @@ describe('parseOperations: relationships', () => {
           : {}),
       },
     ]);
+  });
+
+  it('marks a relationship read of the latest write, as Core reads it', () => {
+    expect(
+      operations('GET', '/mutual/learner/l1/course/c1?latest=true'),
+    ).toEqual([
+      {
+        kind: 'relationship',
+        action: 'read',
+        byEntityType: 'learner',
+        byEntityId: 'l1',
+        entityType: 'course',
+        entityId: 'c1',
+        latest: true,
+      },
+    ]);
+    expect(operations('GET', '/mutual/learner/l1/course?latest=true')).toEqual([
+      {
+        kind: 'relationship',
+        action: 'read',
+        byEntityType: 'learner',
+        byEntityId: 'l1',
+        entityType: 'course',
+        latest: true,
+      },
+    ]);
+    expect(
+      operations(
+        'GET',
+        '/mutual/learner/l1/video?chainEntityQuery=course&latest=true',
+      ).map((op) => (op as { latest?: boolean }).latest),
+    ).toEqual([true, true]);
+    // Only `true`, and never on a write.
+    expect(
+      operations('GET', '/mutual/learner/l1/course/c1?latest=1')[0],
+    ).not.toHaveProperty('latest');
+    expect(
+      operations('DELETE', '/mutual/learner/l1/course/c1?latest=true')[0],
+    ).not.toHaveProperty('latest');
   });
 
   it('describes a listing of related entities as a read without entityId', () => {

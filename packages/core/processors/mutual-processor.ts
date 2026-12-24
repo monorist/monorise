@@ -109,13 +109,17 @@ export const handler =
             }),
           });
 
-          // Fetch related entities in parallel
+          // Fetch related entities in parallel. The links are read strongly
+          // consistently: a kept link is written back with what the
+          // mutualDataProcessor makes of its stored copy, and a lagging copy
+          // would undo a direct update made to it just before.
           const [byEntity, mutuals] = await Promise.all([
             entityRepository.getEntity(byEntityType, byEntityId),
             mutualRepository.listEntitiesByEntity(
               byEntityType,
               byEntityId,
               entityType,
+              { consistentRead: true },
             ),
           ]);
 

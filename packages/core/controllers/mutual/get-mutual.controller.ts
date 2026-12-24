@@ -16,12 +16,17 @@ export class GetMutualController {
         entityId: string;
       };
 
+    // `?latest=true` reads the latest write: a strongly consistent read, at
+    // twice the read capacity, as on an entity get.
+    const latest = c.req.query('latest') === 'true';
+
     try {
       const associate = await this.associateRepository.getMutual(
         byEntityType,
         byEntityId,
         entityType,
         entityId,
+        latest ? { consistentRead: true } : undefined,
       );
 
       return c.json(associate);

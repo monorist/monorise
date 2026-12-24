@@ -460,6 +460,23 @@ describe('mutual-processor handler — asEntity (declarative mutualFields path)'
     expect(mutualRepository.updateMutual).toHaveBeenCalledTimes(1);
   });
 
+  // The links a field keeps are written back with what the processor makes
+  // of their stored copy. An eventually consistent list can return a copy
+  // from before a direct update to the link, and writing that back loses it.
+  it('lists the current links strongly consistently', async () => {
+    const listEntitiesByEntity = vi.fn().mockResolvedValue({ items: [] });
+    const { container } = buildContainer(mutualWithAsEntity, {
+      listEntitiesByEntity,
+    });
+
+    await handler(container)(buildEvent({ mutualIds: [] }));
+
+    expect(listEntitiesByEntity).toHaveBeenCalledTimes(1);
+    expect(listEntitiesByEntity.mock.calls[0][3]).toMatchObject({
+      consistentRead: true,
+    });
+  });
+
   it('an already-existing mutual (toUpdateEntityIds) updates in place — no entity probe, no CREATE_ENTITY event', async () => {
     const existingMutualId = 'existing-mutual-ulid-1';
     const getEntity = vi.fn().mockResolvedValue({ data: {} });

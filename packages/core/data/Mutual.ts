@@ -188,6 +188,9 @@ export class MutualRepository extends Repository {
       lastKey?: string;
       ProjectionExpression?: ProjectionExpressionValues | (string & {});
       limit?: number; // if this is not set, retrieve all items
+      // Read the latest committed copies, at twice the read capacity: for a
+      // read that writes per-link values back, or follows a write.
+      consistentRead?: boolean;
     } = {},
   ): Promise<{
     items: Mutual<B, T, M>[];
@@ -224,6 +227,7 @@ export class MutualRepository extends Repository {
       },
       ProjectionExpression: opts.ProjectionExpression,
       ScanIndexForward: false,
+      ...(opts.consistentRead && { ConsistentRead: true }),
     };
     let lastKey = opts.lastKey;
     let items: Mutual<B, T, M>[] = [];

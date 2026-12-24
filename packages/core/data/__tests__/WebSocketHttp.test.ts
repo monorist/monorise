@@ -463,6 +463,39 @@ describe('WebSocket tickets, connections and feeds', () => {
       readFeeds.mockRestore();
     });
 
+    // Deleting a relationship gives its record an expiresAt; TTL removes the
+    // row up to about 48 hours later. Every read leaves an expiring record
+    // out, and so must the fan-out, or a member who left a channel stays a
+    // broadcast candidate until then.
+    it('leaves out relationships that were deleted', async () => {
+      await put({ PK: 'channel#c-left', SK: 'workspace#w-live' });
+      await put({
+        PK: 'channel#c-left',
+        SK: 'workspace#w-null',
+        expiresAt: null,
+      });
+      await put({
+        PK: 'channel#c-left',
+        SK: 'workspace#w-left',
+        expiresAt: Math.floor(Date.now() / 1000) + 600,
+      });
+
+      expect(
+        (
+          await wsRepo.queryMutualConnectionsOfType(
+            'channel',
+            'c-left',
+            'workspace',
+          )
+        ).sort(),
+      ).toEqual(['w-live', 'w-null']);
+      expect(
+        (await wsRepo.queryMutualConnections('channel', 'c-left'))
+          .map((c) => c.entityId)
+          .sort(),
+      ).toEqual(['w-live', 'w-null']);
+    });
+
     it('reads nothing more when no live feed follows the changed type', async () => {
       const readRelationships = vi.spyOn(
         wsRepo,

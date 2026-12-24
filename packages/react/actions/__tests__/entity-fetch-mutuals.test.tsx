@@ -56,6 +56,7 @@ const makeHarness = () => {
     getEntityByUniqueField: vi.fn(),
     upsertEntity: vi.fn(),
     editEntity: vi.fn(),
+    adjustEntity: vi.fn(),
   };
   const coreService = {
     makeEntityService: vi.fn(() => entityService),
@@ -98,6 +99,30 @@ const makeHarness = () => {
 };
 
 describe('entity fetches and mutual list copies', () => {
+  // A 409 on an adjust means its condition failed, usually because another
+  // write just changed the entity. An eventually consistent re-read can
+  // still return the copy from before that write.
+  it('re-reads the latest write after an adjust is refused with a 409', async () => {
+    const h = makeHarness();
+    h.entityService.adjustEntity.mockRejectedValue(
+      Object.assign(new Error('Conflict'), {
+        response: { status: 409, data: { code: 'CONDITIONAL_CHECK_FAILED' } },
+      }),
+    );
+    h.entityService.getEntity.mockResolvedValue({
+      data: teamRecord({ name: 'Falcons', slug: 'kestrels' }, T1),
+    });
+
+    await h.actions.adjustEntity(TEAM, 't1', { score: -1 } as never, {
+      onError: () => {},
+    });
+
+    expect(h.entityService.getEntity).toHaveBeenCalledTimes(1);
+    expect(h.entityService.getEntity.mock.calls[0][1]).toMatchObject({
+      latest: true,
+    });
+  });
+
   it('getEntity updates the copy in a loaded mutual list', async () => {
     const h = makeHarness();
     const renamed = { name: 'Falcons', slug: 'kestrels' };
