@@ -65,6 +65,8 @@ To manage the role yourself, set it once per region before the first deploy, and
 
 ## Subscription Types
 
+An entity or relationship event carries the record as the HTTP API returns it, in `payload.data`. For an entity that's `entityType`, `entityId`, `data`, `createdAt` and `updatedAt`. A relationship adds `byEntityType`, `byEntityId`, `mutualId`, `mutualData` and `mutualUpdatedAt`. A delete carries no data. Every field of the entity is sent to every connection allowed to receive its type, so keep fields that some of those users mustn't see in a separate entity type.
+
 Monorise supports four subscription types, from low-level to high-level:
 
 | Type | Hook | Purpose | Ticket |
@@ -184,10 +186,12 @@ The entity feed deserves a deeper explanation since it's the primary way to add 
 
 ### What a feed receives
 
-A feed follows one entity, its ticket's `entityType` and `entityId`, and the entity types in its ticket's `feedTypes`. A change to a record B, of a type the feed follows, reaches the feed only when B is the feed's entity or is directly linked to it:
+A feed follows one entity, its ticket's `entityType` and `entityId`, and the entity types in its ticket's `feedTypes`. A change to a record B, of a type the feed follows, reaches the feed only when B is the feed's entity or is directly linked to it. A deleted link doesn't count, though DynamoDB keeps its record for up to about 48 hours:
 
 - **A change to B itself** (`entity.created`, `entity.updated`, `entity.deleted`) reaches feeds whose entity is B, or is linked to B.
 - **A change to a link from A to B** (`mutual.created`, `mutual.updated`, `mutual.deleted`, carrying B's data) reaches feeds whose entity is A, or is linked to A. It updates the `A/B` relationship list in the store.
+
+Deleting a relationship doesn't remove its record at once: the record gets an `expiresAt`, and DynamoDB removes it later. Core reads leave an expiring record out, and broadcasts treat it as gone too: the delete arrives as `mutual.deleted` with no data, and the record's removal later sends `mutual.deleted` again, which changes nothing. The React hooks also take any `mutual.created` or `mutual.updated` whose data carries `expiresAt` as a delete, as a server from before this sends one.
 
 Nothing travels further than one link. Take a workspace feed with `feedTypes: [channel, message]`, where the workspace is linked to its channels and each channel to its messages:
 
@@ -291,12 +295,12 @@ This calls `DELETE /core/ws/subscriber/:subscriberId/connections`, which takes a
 
 ### Catching up
 
-The server doesn't replay broadcasts. A change made before the socket opens, such as while the ticket is fetched just after a page loaded its lists, or while it's down, is only seen by reading again. So on every connect, the first included, the feed refills the relationship lists it updates that were already loaded:
+The server doesn't replay broadcasts. A change made before the socket opens, such as while the ticket is fetched just after a page loaded its lists, or while it's down, is only seen by reading again. So on every connect, the first included, the feed refills the relationship lists it updates that were already loaded. A ticket renewal that took over from a socket still open is the exception (see [Ticket refresh](#ticket-refresh)): nothing was missed, so nothing is read again, and `onConnected` isn't called.
 
 - lists keyed by the feed's own entity;
 - lists of a type in the ticket's `feedTypes`, which the ticket response returns, such as `channel/C/message` for a feed that follows messages.
 
-Each is the same read as `useMutuals`' `refetch`, which `refetchMutuals(byEntityType, entityType, byEntityId)` also does. Links this client changed a moment ago are kept as it left them. Single relationships, chain queries and entity lists (`useEntities`) aren't refilled. For those, and anything else you show that the feed updates, use `onConnected`:
+Each is the same read as `useMutuals`' `refetch`, which `refetchMutuals(byEntityType, entityType, byEntityId)` also does, with the `limit` and `params` the list was first read with, so a list opened with `{ limit: 50 }` refills its first 50. Links this client changed a moment ago are kept as it left them. Single relationships, chain queries and entity lists (`useEntities`) aren't refilled. For those, and anything else you show that the feed updates, use `onConnected`:
 
 ```ts
 useEntityFeed({
@@ -323,7 +327,7 @@ A ticket route that answers 401 or 403 sets `'TICKET_UNAUTHORIZED'` and isn't re
 
 ### Ticket refresh
 
-Tickets expire after 30 minutes. The hook refreshes proactively (2 minutes before expiry). If the proactive refresh fails, the server closes the connection on expiry and the hook reconnects with a fresh ticket.
+A ticket is checked when the socket connects, and expires after 30 minutes. The hook renews it 2 minutes before then, by opening a new socket with a fresh ticket, which picks up any change to what the ticket route grants. The old socket keeps delivering until the new one opens, then closes, so no broadcast falls between them, and the lists aren't read again. If the old socket dropped before the new one opened, the hook refills them as after any reconnect. If the new socket doesn't open, the old one keeps delivering and the hook tries again a minute later. API Gateway closes any socket after 2 hours, so renewing also keeps a long session from reaching that limit.
 
 The developer never manages refresh. If the user's auth session expires, the proxy returns 401 and `error.code` becomes `'TICKET_UNAUTHORIZED'` — show a login screen.
 

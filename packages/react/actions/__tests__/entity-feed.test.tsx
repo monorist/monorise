@@ -128,7 +128,15 @@ const setup = (
   );
   const refetched = () =>
     refetchMutuals.mock.calls.map(([by, type, id]) => `${by}/${id}/${type}`);
-  return { hook, actions, refetchMutuals, refetched, onConnected, fetchMock };
+  return {
+    hook,
+    actions,
+    store,
+    refetchMutuals,
+    refetched,
+    onConnected,
+    fetchMock,
+  };
 };
 
 // Lets the ticket fetch and the dynamic import settle.
@@ -249,6 +257,65 @@ describe('useEntityFeed', () => {
     expect(managers).toHaveLength(2);
   });
 
+  // A planned renewal replaces a socket that still delivers. Opening the new
+  // one before closing the old leaves no gap, so nothing was missed and no
+  // list needs reading again.
+  it('renews without a gap or a refill: the new socket opens before the old closes', async () => {
+    const { hook, refetchMutuals, onConnected } = setup();
+    await settle();
+    await act(async () => latest().emit('connected'));
+    const refills = refetchMutuals.mock.calls.length;
+
+    await waitSteps(28 * 60_000);
+    expect(managers).toHaveLength(2);
+    // Until the new socket opens, the old one stays open and delivering.
+    expect(managers[0].getState()).toBe('connected');
+    expect(hook.result.current.isConnected).toBe(true);
+
+    await act(async () => latest().emit('connected'));
+
+    expect(managers[0].getState()).toBe('disconnected');
+    expect(hook.result.current.isConnected).toBe(true);
+    expect(refetchMutuals).toHaveBeenCalledTimes(refills);
+    expect(onConnected).toHaveBeenCalledTimes(1);
+  });
+
+  it('refills after a renewal when the old socket dropped before the new one opened', async () => {
+    const { refetchMutuals, onConnected } = setup();
+    await settle();
+    await act(async () => managers[0].emit('connected'));
+    const refills = refetchMutuals.mock.calls.length;
+
+    await waitSteps(28 * 60_000);
+    await act(async () => managers[0].emit('disconnected'));
+    // The renewal's socket is on its way: no separate reconnect.
+    await waitSteps(35_000);
+    expect(managers).toHaveLength(2);
+
+    await act(async () => managers[1].emit('connected'));
+
+    expect(refetchMutuals.mock.calls.length).toBeGreaterThan(refills);
+    expect(onConnected).toHaveBeenLastCalledWith({ isReconnect: true });
+  });
+
+  it('keeps the old socket when the renewal’s never opens, and renews again later', async () => {
+    const { hook } = setup();
+    await settle();
+    await act(async () => managers[0].emit('connected'));
+
+    await waitSteps(28 * 60_000);
+    await act(async () => managers[1].emit('disconnected'));
+
+    expect(managers[0].getState()).toBe('connected');
+    expect(hook.result.current.isConnected).toBe(true);
+    expect(hook.result.current.error).toBeNull();
+
+    await waitSteps(60_000);
+    expect(managers).toHaveLength(3);
+    await act(async () => managers[2].emit('connected'));
+    expect(managers[0].getState()).toBe('disconnected');
+  });
+
   it('retries a ticket route that keeps failing, then says it gave up', async () => {
     const { hook, fetchMock } = setup(undefined, Array(10).fill(503));
     await settle();
@@ -310,6 +377,37 @@ describe('useEntityFeed', () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(hook.result.current.error?.code).toBe('TICKET_UNAUTHORIZED');
+  });
+
+  // Deleting a relationship gives its record an expiresAt. A server from
+  // before deletes were broadcast as such sends that as mutual.updated with
+  // the record's data, and storing it put the deleted link back.
+  it('takes a link whose data carries expiresAt as deleted', async () => {
+    const { store } = setup();
+    await settle();
+    await act(async () => latest().emit('connected'));
+    const listed = () => [
+      ...(store.getState().mutual['channel/c1/message']?.dataMap.keys() ?? []),
+    ];
+    const link = (entityId: string, extra = {}) => ({
+      type: 'mutual.updated',
+      id: entityId,
+      payload: {
+        byEntityType: 'channel',
+        byEntityId: 'c1',
+        mutualEntityType: 'message',
+        entityId,
+        data: { entityId, data: { text: entityId }, ...extra },
+      },
+    });
+
+    await act(async () =>
+      latest().message(link('x', { expiresAt: 1797000000 })),
+    );
+    expect(listed()).not.toContain('x');
+
+    await act(async () => latest().message(link('y')));
+    expect(listed()).toContain('y');
   });
 });
 
@@ -429,6 +527,22 @@ describe('useEphemeralSocket over a feed', () => {
 
     expect(ephemeral.result.current.isSubscribed).toBe(true);
     expect([...first.ephemeral]).toEqual(['typing:c1']);
+  });
+
+  // A renewal's socket opens beside the old one, then takes over.
+  it('subscribes a renewal socket still opening, so it carries the channel once it takes over', async () => {
+    const { actions } = setup();
+    await settle();
+    await act(async () => managers[0].emit('connected'));
+    await waitSteps(28 * 60_000);
+    expect(managers).toHaveLength(2);
+
+    renderHook(() => actions.useEphemeralSocket('typing:c1'));
+
+    expect([...managers[0].ephemeral]).toEqual(['typing:c1']);
+    expect([...managers[1].ephemeral]).toEqual(['typing:c1']);
+    await act(async () => managers[1].emit('connected'));
+    expect(managers[0].getState()).toBe('disconnected');
   });
 
   it('unsubscribes when the last hook on a channel unmounts', async () => {

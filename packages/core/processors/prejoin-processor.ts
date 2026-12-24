@@ -1,8 +1,13 @@
 import type { Entity } from '@monorise/base';
-import type { SQSBatchItemFailure, SQSEvent } from 'aws-lambda';
+import type { SQSBatchItemFailure } from 'aws-lambda';
 import type { MutualRepository } from '../data/Mutual';
 import { PROJECTION_EXPRESSION } from '../data/ProjectionExpression';
-import { parseSQSBusEvent } from '../helpers/event';
+import {
+  type ProcessorEvent,
+  deliveredRecords,
+  parseSQSBusEvent,
+  reportFailures,
+} from '../helpers/event';
 import type { publishEvent as publishEventType } from '../helpers/event';
 import type { EventDetailBody as MutualProcessorEventDetailBody } from '../processors/mutual-processor';
 import type { DependencyContainer } from '../services/DependencyContainer';
@@ -202,12 +207,12 @@ async function publishToSubscribers({
 }
 
 export const handler =
-  (container: DependencyContainer) => async (ev: SQSEvent) => {
+  (container: DependencyContainer) => async (ev: ProcessorEvent) => {
     const batchItemFailures: SQSBatchItemFailure[] = [];
 
     const { mutualRepository, publishEvent } = container;
 
-    for (const record of ev.Records) {
+    for (const record of deliveredRecords(ev)) {
       const body = parseSQSBusEvent<EventDetailBody>(record.body);
       const { detail } = body;
       const { byEntityType, byEntityId, entityType, publishedAt } = detail;
@@ -263,5 +268,5 @@ export const handler =
       }
     }
 
-    return { batchItemFailures };
+    return reportFailures(ev, batchItemFailures);
   };

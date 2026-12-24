@@ -14,11 +14,16 @@ export class GetEntityByUniqueFieldValueController {
       uniqueFieldValue: string;
     };
 
+    // `?latest=true` reads the entity's latest write rather than the unique
+    // row's replicated copy, as on a get by ID.
+    const latest = c.req.query('latest') === 'true';
+
     try {
       const entity = await this.entityRepository.getEntityByUniqueField(
         entityType,
         uniqueField,
         uniqueFieldValue,
+        latest ? { consistentRead: true } : undefined,
       );
 
       return c.json(entity);

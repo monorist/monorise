@@ -45,7 +45,9 @@ The flow:
 4. A **CloudWatch Alarm** fires when the DLQ depth exceeds 0
 5. The alarm publishes to the configured **SNS topic**
 
-Failed messages can be redriven from the DLQ once the issue is resolved.
+With a queue, failed messages can be redriven from the DLQ once the issue is resolved.
+
+With `eventDelivery: 'direct'`, there is no SQS queue: EventBridge invokes the Lambda with each event, and Lambda retries a failed one before sending it to the DLQ. Lambda polls a queue even while it's empty, and SQS bills every poll, so stages nobody is using can skip the queues. See [Event delivery](/sst#event-delivery).
 
 ### Key behaviors
 
@@ -77,7 +79,7 @@ When a write is saved but an event that follows it can't be sent, even after Cor
 |--------|-------|-------------|
 | `GET` | `/entity/:entityType` | List entities (paginated, `?limit=20&query=...`) |
 | `POST` | `/entity/:entityType` | Create entity |
-| `GET` | `/entity/:entityType/unique/:field/:value` | Get entity by unique field |
+| `GET` | `/entity/:entityType/unique/:field/:value` | Get entity by unique field. This reads the unique value's copy of the entity, which can lag a write by a moment. `?latest=true` reads the entity that holds the value now, strongly consistently (about four times the read capacity) |
 | `GET` | `/entity/:entityType/:entityId` | Get entity by ID. `?latest=true` reads the latest write (a strongly consistent read, at twice the read capacity) |
 | `PUT` | `/entity/:entityType/:entityId` | Upsert entity: sets the given fields, creating the entity if it doesn't exist |
 | `PATCH` | `/entity/:entityType/:entityId` | Update entity (partial); supports optional named `$condition` |
@@ -88,9 +90,9 @@ When a write is saved but an event that follows it can't be sent, even after Cor
 
 | Method | Route | Description |
 |--------|-------|-------------|
-| `GET` | `/mutual/:byEntityType/:byEntityId/:entityType` | List mutuals (entities related to a given entity) |
+| `GET` | `/mutual/:byEntityType/:byEntityId/:entityType` | List mutuals (entities related to a given entity). `?latest=true` reads the latest write, as on an entity get; a chain query reads every hop so |
 | `POST` | `/mutual/:byEntityType/:byEntityId/:entityType/:entityId` | Create mutual relationship |
-| `GET` | `/mutual/:byEntityType/:byEntityId/:entityType/:entityId` | Get specific mutual |
+| `GET` | `/mutual/:byEntityType/:byEntityId/:entityType/:entityId` | Get specific mutual. `?latest=true` reads the latest write, as on an entity get |
 | `PATCH` | `/mutual/:byEntityType/:byEntityId/:entityType/:entityId` | Update mutual data |
 | `DELETE` | `/mutual/:byEntityType/:byEntityId/:entityType/:entityId` | Delete mutual relationship |
 

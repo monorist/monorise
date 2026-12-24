@@ -143,6 +143,11 @@ const stableKey = (value: unknown) =>
       : item;
   });
 
+// Whether an entity ID is in a listing's range. Core compares the list rows'
+// `type#id` sort keys, which orders IDs the same way.
+const inRange = (id: string, range: { start: string; end: string }) =>
+  id >= range.start && id <= range.end;
+
 const initCoreActions = (
   monoriseStore: MonoriseStore,
   appActions: AppActions,
@@ -213,18 +218,33 @@ const initCoreActions = (
         'entityId',
       );
 
-      const mergedMap = new Map([
-        ...newEntityMap,
-        ...store.entity[entityType].dataMap,
-      ]);
-
+      // Into the cache as it is now, so entities read or written while this
+      // was in flight stay, and so do those outside a range.
       monoriseStore.setState(
         produce((state) => {
-          state.entity[entityType] = {
-            dataMap: params.skRange ? newEntityMap : mergedMap,
-            isFirstFetched: true,
-            lastKey: result.lastKey,
-          };
+          state.entity[entityType] ??= { dataMap: new Map() };
+          const slice = state.entity[entityType];
+          for (const [id, fetched] of newEntityMap) {
+            // A copy already cached is kept, as before; a range takes the
+            // server's, as it did when it replaced the cache.
+            if (skRange || !slice.dataMap.has(id)) {
+              slice.dataMap.set(id, fetched);
+            }
+          }
+          // A range read in full: what it didn't return in the range is gone.
+          if (skRange && !result.lastKey) {
+            for (const [key, cached] of slice.dataMap) {
+              if (
+                key === cached.entityId &&
+                inRange(key, skRange) &&
+                !newEntityMap.has(key)
+              ) {
+                slice.dataMap.delete(key);
+              }
+            }
+          }
+          slice.isFirstFetched = true;
+          slice.lastKey = result.lastKey;
         }),
         undefined,
         `mr/entity/list/${entityType}`,
@@ -609,6 +629,22 @@ const initCoreActions = (
     }
   };
 
+  // A lookup by unique field stores the entity under a 'field/value' slot as
+  // well as its ID. Edits, adjustments, transactions, deletes and live events
+  // update only the ID slot, so read through to it: nothing once the entity
+  // is deleted, or no longer holds the value.
+  const readUniqueSlot = <T extends Entity>(
+    dataMap: Map<string, CreatedEntity<T>> | undefined,
+    fieldName: string,
+    value: string,
+  ): CreatedEntity<T> | undefined => {
+    const looked = dataMap?.get(getUniqueFieldStateKey(fieldName, value));
+    const current = looked && dataMap?.get(looked.entityId);
+    if (!current) return undefined;
+    const held = (current.data as Record<string, unknown>)[fieldName];
+    return typeof held !== 'string' || held === value ? current : undefined;
+  };
+
   const getEntityByUniqueField = async <T extends Entity>(
     entityType: T,
     fieldName: string,
@@ -620,7 +656,7 @@ const initCoreActions = (
     const { dataMap } = entityState;
     const entityService = makeEntityService(entityType);
     const stateKey = getUniqueFieldStateKey(fieldName, value);
-    let entity = dataMap.get(stateKey);
+    let entity = readUniqueSlot(dataMap, fieldName, value);
     const requestKey = getUniqueFieldRequestKey(entityType, fieldName, value);
     const isLoading = checkIsLoading(requestKey);
     const error = getError(requestKey);
@@ -1075,9 +1111,11 @@ const initCoreActions = (
 
       return { data };
     } catch (err: any) {
-      // Constraint violated — refetch entity to get latest state
+      // Condition failed, usually because another write just changed the
+      // entity: read the latest write, as a plain read can still return the
+      // copy from before it.
       if (err?.response?.status === 409) {
-        await getEntity(entityType, id, { forceFetch: true });
+        await getEntity(entityType, id, { latest: true });
       }
 
       const error = toRequestError(err);
@@ -1390,6 +1428,15 @@ const initCoreActions = (
     }
   };
 
+  // The options each relationship list's first page was read with, by state
+  // key: what shapes the request (limit, params, customUrl, noData), so a
+  // refill (refetchMutuals) reads the same page again. Without them Core
+  // returns the whole list.
+  const listReadOptions = new Map<
+    string,
+    Pick<CommonOptions, 'limit' | 'params' | 'customUrl' | 'noData'>
+  >();
+
   const readEntitiesByEntity = async <B extends Entity, T extends Entity>(
     byEntityType: B,
     entityType: T,
@@ -1445,6 +1492,15 @@ const initCoreActions = (
         opts,
         chainEntityQuery,
       );
+      if (!opts.params?.lastKey) {
+        const { lastKey: _cursor, ...params } = opts.params ?? {};
+        listReadOptions.set(selfKey, {
+          ...(opts.limit !== undefined && { limit: opts.limit }),
+          ...(Object.keys(params).length > 0 && { params }),
+          ...(opts.customUrl && { customUrl: opts.customUrl }),
+          ...(opts.noData !== undefined && { noData: opts.noData }),
+        });
+      }
       const { entities: fetched, lastKey } = data;
       // A record's `updatedAt` is its data's version, or the time the link
       // was made when that's later, so a server copy newer than it holds
@@ -1663,23 +1719,15 @@ const initCoreActions = (
       };
     }
 
-    const newMutualDataMap = new Map(store.mutual[selfKey]?.dataMap);
-    newMutualDataMap.set(mutual.entityId, mutual as Mutual<B, T>);
-
     if (!hasRequestFailed) {
-      const entityState = store.entity[entityType];
-      const { dataMap: entityDataMap } = entityState;
-
-      const newEntityDataMap = new Map(entityDataMap);
-      newEntityDataMap.set(mutual.entityId, mutual as any);
-
+      // Into the store as it is now, not a copy from before the request.
       monoriseStore.setState(
         produce((state) => {
-          state.mutual[selfKey] = {
-            ...(state.mutual[selfKey] || {}),
-            dataMap: newMutualDataMap,
-          };
-          state.entity[entityType].dataMap = newEntityDataMap;
+          state.mutual[selfKey] ??= {};
+          state.mutual[selfKey].dataMap ??= new Map();
+          state.mutual[selfKey].dataMap.set(mutual.entityId, mutual);
+          state.entity[entityType] ??= { dataMap: new Map() };
+          state.entity[entityType].dataMap.set(mutual.entityId, mutual);
         }),
         undefined,
         `mr/mutual/get/${getMutualStateKey(
@@ -2528,7 +2576,7 @@ const initCoreActions = (
     }, [fieldName, value, entityType, opts, takeForce]);
 
     return {
-      entity: value ? dataMap.get(`${stateKey}`) : undefined,
+      entity: value ? readUniqueSlot(dataMap, fieldName, value) : undefined,
       isLoading,
       error,
       requestKey,
@@ -2671,10 +2719,24 @@ const initCoreActions = (
     // array keeps its identity until the store replaces that map, which it
     // does on any write to the slice, including a refetch that returns the
     // same data.
+    // Entities by ID only: a lookup by unique field also stores one under
+    // its 'field/value'. With a range, those in the range: the cache also
+    // holds entities read elsewhere.
+    const rangeStart = skRange?.start;
+    const rangeEnd = skRange?.end;
     const listed = useMemo(
       () =>
-        Array.from(dataMap.values()).sort(byEntityId) as CreatedEntity<T>[],
-      [dataMap],
+        Array.from(dataMap.entries())
+          .filter(
+            ([key, entity]) =>
+              key === entity.entityId &&
+              (rangeStart === undefined ||
+                rangeEnd === undefined ||
+                inRange(key, { start: rangeStart, end: rangeEnd })),
+          )
+          .map(([, entity]) => entity)
+          .sort(byEntityId) as CreatedEntity<T>[],
+      [dataMap, rangeStart, rangeEnd],
     );
     const entities = searchable
       ? (searchResults as CreatedEntity<T>[] | undefined)
@@ -2705,7 +2767,7 @@ const initCoreActions = (
         }
         await listEntities(
           entityType,
-          { skRange, all },
+          { skRange, all, limit },
           {
             ...opts,
             forceFetch: true,
@@ -3066,8 +3128,9 @@ const initCoreActions = (
 
   /**
    * Read a relationship list's first page again and replace the list with it,
-   * as `useMutuals`' own `refetch` does: links this client changed a moment
-   * ago are kept as it left them, and a newer copy of an entity is kept.
+   * as `useMutuals`' own `refetch` does: with the options its first page was
+   * read with (`limit`, `params`, `customUrl`), links this client changed a
+   * moment ago kept as it left them, and a newer copy of an entity kept.
    */
   const refetchMutuals = <B extends Entity, T extends Entity>(
     byEntityType: B,
@@ -3075,6 +3138,9 @@ const initCoreActions = (
     byEntityId: string,
   ) =>
     listEntitiesByEntity(byEntityType, entityType, byEntityId, {
+      ...listReadOptions.get(
+        getMutualStateKey(byEntityType, byEntityId, entityType),
+      ),
       forceFetch: true,
     });
 

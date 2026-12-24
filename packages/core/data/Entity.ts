@@ -360,10 +360,17 @@ export class EntityRepository extends Repository {
     return;
   }
 
+  /**
+   * The entity holding `value` in `fieldName`. By default, the UNIQUE# row's
+   * copy of it, which replication updates after each write, so it can lag.
+   * With `consistentRead`, the entity the row points to, both read strongly
+   * consistently: its latest write, at about four times the read capacity.
+   */
   async getEntityByUniqueField<T extends EntityType>(
     entityType: T,
     fieldName: string,
     value: string,
+    opts?: { consistentRead?: boolean },
   ): Promise<Entity<T>> {
     const resp = await this.dynamodbClient.query({
       TableName: this.TABLE_NAME,
@@ -379,9 +386,25 @@ export class EntityRepository extends Repository {
         ':PK': { S: `UNIQUE#${fieldName}#${value}` },
         ':SK': { S: entityType as unknown as string },
       },
+      ...(opts?.consistentRead && { ConsistentRead: true }),
     });
 
-    return Entity.fromItem(resp.Items?.[0]);
+    const row = Entity.fromItem<T>(resp.Items?.[0]);
+    if (!opts?.consistentRead) return row;
+
+    const entity = await this.getEntity(entityType, row.entityId as string, {
+      consistentRead: true,
+    });
+    // A value moves with its row in one transaction, so this differs only
+    // when the value moved between the two reads, or for a row an older
+    // version left behind: the entity doesn't hold the value now.
+    if (String((entity.data as Record<string, unknown>)[fieldName]) !== value) {
+      throw new StandardError(
+        StandardErrorCode.ENTITY_IS_UNDEFINED,
+        'Entity is undefined',
+      );
+    }
+    return entity;
   }
 
   async getUniqueFieldValueAvailability<T extends EntityType>(

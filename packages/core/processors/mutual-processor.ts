@@ -1,12 +1,17 @@
 import { TransactionCanceledException } from '@aws-sdk/client-dynamodb';
 import type { Entity } from '@monorise/base';
-import type { Context, SQSBatchItemFailure, SQSEvent } from 'aws-lambda';
+import type { Context, SQSBatchItemFailure } from 'aws-lambda';
 import { ulid } from 'ulid';
 // import { EntityConfig } from '#/lambda-layer/monorise';
 import { Entity as EntityRecord } from '../data/Entity';
 import { Mutual } from '../data/Mutual';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
-import { parseSQSBusEvent } from '../helpers/event';
+import {
+  type ProcessorEvent,
+  deliveredRecords,
+  parseSQSBusEvent,
+  reportFailures,
+} from '../helpers/event';
 import { resolveAsEntity } from '../services/mutual.service';
 import type { DependencyContainer } from '../services/DependencyContainer';
 import { EVENT } from '../types/event';
@@ -33,7 +38,10 @@ const LOCK_MARGIN_SECONDS = 5;
 
 export const handler =
   (container: DependencyContainer) =>
-  async (ev: SQSEvent, context?: Pick<Context, 'getRemainingTimeInMillis'>) => {
+  async (
+    ev: ProcessorEvent,
+    context?: Pick<Context, 'getRemainingTimeInMillis'>,
+  ) => {
     const batchItemFailures: SQSBatchItemFailure[] = [];
     const {
       entityRepository,
@@ -44,7 +52,7 @@ export const handler =
     } = container;
 
     await Promise.allSettled(
-      ev.Records.map(async (record) => {
+      deliveredRecords(ev).map(async (record) => {
         const errorContext: Record<string, unknown> = {};
         // Set once this run holds the lock, to release only its own.
         let lockOwner: string | undefined;
@@ -109,13 +117,17 @@ export const handler =
             }),
           });
 
-          // Fetch related entities in parallel
+          // Fetch related entities in parallel. The links are read strongly
+          // consistently: a kept link is written back with what the
+          // mutualDataProcessor makes of its stored copy, and a lagging copy
+          // would undo a direct update made to it just before.
           const [byEntity, mutuals] = await Promise.all([
             entityRepository.getEntity(byEntityType, byEntityId),
             mutualRepository.listEntitiesByEntity(
               byEntityType,
               byEntityId,
               entityType,
+              { consistentRead: true },
             ),
           ]);
 
@@ -145,26 +157,35 @@ export const handler =
           errorContext.deletedEntityIds = deletedEntityIds;
           errorContext.toUpdateEntityIds = toUpdateEntityIds;
 
+          // What the mutualDataProcessor makes of a new link to `id`, parsed
+          // with the full schema: the value the create hook wires an
+          // `asEntity` projection's own relationships from.
+          const newLinkData = async (id: string) => {
+            const entity = await entityRepository.getEntity(entityType, id);
+            const processedMutualData = mutualDataProcessor(
+              mutualIds,
+              new Mutual(
+                byEntityType,
+                byEntityId,
+                byEntity.data,
+                entityType,
+                id,
+                entity.data,
+                {},
+              ),
+              customContext,
+            );
+            const parsedMutualData = mutualDataSchema
+              ? mutualDataSchema.parse(processedMutualData)
+              : processedMutualData;
+            return { entity, processedMutualData, parsedMutualData };
+          };
+
           const addEntities = await processEntities(
             addedEntityIds,
             async (id) => {
-              const entity = await entityRepository.getEntity(entityType, id);
-              const processedMutualData = mutualDataProcessor(
-                mutualIds,
-                new Mutual(
-                  byEntityType,
-                  byEntityId,
-                  byEntity.data,
-                  entityType,
-                  id,
-                  entity.data,
-                  {},
-                ),
-                customContext,
-              );
-              const parsedMutualData = mutualDataSchema
-                ? mutualDataSchema.parse(processedMutualData)
-                : processedMutualData;
+              const { entity, processedMutualData, parsedMutualData } =
+                await newLinkData(id);
               // Narrower value for anything actually PERSISTED (mutual.mutualData, the synthetic
               // entity's data) — `parsedMutualData` stays the fuller finalSchema-shaped value for
               // the hook call below. See `asEntityStorageSchema`'s own comment above.
@@ -305,6 +326,32 @@ export const handler =
           const updateEntities = await processEntities(
             toUpdateEntityIds,
             async (id) => {
+              // An `asEntity` link this same event created: an earlier
+              // attempt wrote it with its projection, then failed, possibly
+              // before the create hook sent the projection's events. A
+              // successful run's lock skips later copies of an event, so only
+              // a retry gets here. Run the hook again; its events can go out
+              // twice, as events can. The link's mutualUpdatedAt is already
+              // this event's, so there's nothing to update.
+              const kept = storedMutuals.get(id);
+              if (
+                asEntity &&
+                kept?.mutualId &&
+                kept.createdAt === new Date(publishedAt).toISOString()
+              ) {
+                const [projection, { parsedMutualData }] = await Promise.all([
+                  entityRepository.getEntity(asEntity, kept.mutualId, {
+                    consistentRead: true,
+                  }),
+                  newLinkData(id),
+                ]);
+                await entityServiceLifeCycle.afterCreateEntityHook(
+                  projection,
+                  parsedMutualData,
+                );
+                return;
+              }
+
               // Without a mutualDataProcessor there is nothing to recompute.
               // `{}` writes no mutualData keys (updateMutual writes only the
               // keys it's given), so the link keeps its mutualData and only
@@ -444,5 +491,5 @@ export const handler =
       }),
     );
 
-    return { batchItemFailures };
+    return reportFailures(ev, batchItemFailures);
   };

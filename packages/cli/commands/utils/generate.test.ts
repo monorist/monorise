@@ -457,3 +457,84 @@ test('generateConfigFile generates valid code for entity names that are reserved
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+// `monorise dev` regenerates in one long-lived process. Node caches an ES
+// module for the life of the process, so each generation must load the
+// configs, and what they import, afresh.
+test('generateConfigFile reads a config again after it changes', async () => {
+  const { root, configDir, outDir } = makeFixtureDirs();
+
+  try {
+    writeEntity(configDir, 'course.ts', 'course');
+    await generateConfigFile(configDir, outDir);
+    writeEntity(configDir, 'course.ts', 'lesson');
+    const outputPath = await generateConfigFile(configDir, outDir);
+
+    const output = fs.readFileSync(outputPath, 'utf8');
+    assert.match(output, /LESSON = 'lesson'/);
+    assert.doesNotMatch(output, /COURSE = 'course'/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+function writeSharedName(root: string, name: string) {
+  fs.mkdirSync(path.join(root, 'shared'), { recursive: true });
+  fs.writeFileSync(
+    path.join(root, 'shared', 'names.ts'),
+    `export const courseName = '${name}';\n`,
+  );
+}
+
+function writeEntityWithSharedName(configDir: string) {
+  fs.writeFileSync(
+    path.join(configDir, 'course.ts'),
+    `
+    import { z } from 'zod';
+    import { courseName } from '../shared/names';
+    export default {
+      name: courseName,
+      displayName: courseName,
+      baseSchema: z.object({ title: z.string() }).partial(),
+      finalSchema: z.object({ title: z.string() }).partial(),
+    };
+    `,
+  );
+}
+
+test('generateConfigFile reads what a config imports again after it changes', async () => {
+  const { root, configDir, outDir } = makeFixtureDirs();
+
+  try {
+    writeSharedName(root, 'course');
+    writeEntityWithSharedName(configDir);
+    await generateConfigFile(configDir, outDir);
+    writeSharedName(root, 'lesson');
+    const outputPath = await generateConfigFile(configDir, outDir);
+
+    assert.match(fs.readFileSync(outputPath, 'utf8'), /LESSON = 'lesson'/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('generateFiles reports the project files the configs import, for monorise dev to watch', async () => {
+  const { root, configDir } = makeFixtureDirs();
+
+  try {
+    fs.writeFileSync(
+      path.join(root, 'monorise.config.ts'),
+      `export default { configDir: './config' };\n`,
+    );
+    writeSharedName(root, 'course');
+    writeEntityWithSharedName(configDir);
+
+    const { importedFiles } = await generateFiles(root);
+
+    assert.ok(importedFiles.includes(path.join(root, 'shared', 'names.ts')));
+    assert.ok(importedFiles.includes(path.join(configDir, 'course.ts')));
+    assert.ok(!importedFiles.some((file) => file.includes('node_modules')));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -103,8 +103,8 @@ export type EntityOperation<
   /** The field and value of a get by unique field. */
   unique?: { field: string; value: string };
   /**
-   * A `get` by ID that reads the latest write (`?latest=true`), at twice the
-   * read capacity.
+   * A `get` that reads the latest write (`?latest=true`): by ID at twice the
+   * read capacity, by unique field at about four times.
    */
   latest?: boolean;
   /** The tag a `list` queries. */
@@ -163,6 +163,11 @@ export type RelationshipOperation<
    * from another `byEntityId` or entity type. Absent on chain queries.
    */
   lastKey?: string;
+  /**
+   * A `read` of the latest write (`?latest=true`), at twice the read
+   * capacity. On a chain query, every hop is read so.
+   */
+  latest?: boolean;
   operationIndex?: number;
 };
 
@@ -584,6 +589,8 @@ export const parseOperations = ({
         action: 'get',
         entityType,
         unique: { field: third, value: fourth },
+        // As GetEntityByUniqueFieldValueController reads it.
+        ...(searchParams.get('latest') === 'true' ? { latest: true } : {}),
       });
     }
     if (rest.length === 3 && third === 'adjust' && verb === 'POST') {
@@ -648,6 +655,11 @@ export const parseOperations = ({
 
   if (root === 'mutual') {
     const [byEntityType, byEntityId, entityType, entityId] = rest;
+    // As the relationship controllers read it.
+    const latest =
+      verb === 'GET' && searchParams.get('latest') === 'true'
+        ? { latest: true }
+        : {};
     if (rest.length === 3 && verb === 'GET') {
       // A chain query reads every relationship along the chain. Only the
       // first hop's byEntityId is known before Core runs the query.
@@ -668,6 +680,7 @@ export const parseOperations = ({
             entityType: to,
             // A chain query reads every hop in full.
             ...(chain ? {} : page()),
+            ...latest,
           }),
         ),
       };
@@ -694,6 +707,7 @@ export const parseOperations = ({
           ...(payload === undefined || action === 'read' || action === 'delete'
             ? {}
             : { payload }),
+          ...latest,
         };
         return {
           ok: true,

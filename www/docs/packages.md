@@ -47,6 +47,8 @@ The code generation tool. Watches your entity config files and generates:
 - `.monorise/config.ts` — aggregated entity types, schemas, and configs
 - `.monorise/handle.ts` — Lambda handler exports for SST wiring
 
+`monorise dev` regenerates on every save of an entity config, the API key policy file, or a project file the configs import, such as a shared mutual config or `monorise.config.ts`. Each run reads them as they are on disk, without a restart.
+
 ## `monorise/react`
 
 The frontend SDK for React applications. Provides:

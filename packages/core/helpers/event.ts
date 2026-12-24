@@ -2,6 +2,13 @@ import {
   EventBridgeClient,
   PutEventsCommand,
 } from '@aws-sdk/client-eventbridge';
+import type {
+  EventBridgeEvent,
+  SQSBatchItemFailure,
+  SQSBatchResponse,
+  SQSEvent,
+  SQSRecord,
+} from 'aws-lambda';
 import { CORE_EVENT_BUS } from '../configs/service.config';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
 import { EVENT, type EventDetail } from '../types/event';
@@ -31,6 +38,61 @@ export function parseSQSBusEvent<T>(
       DetailType: body['detail-type'],
     },
   };
+}
+
+/**
+ * What a function subscribed to a bus is invoked with: a batch of SQS
+ * messages, each holding one event, when the events reach it through a queue,
+ * or the event itself when EventBridge invokes it directly (a `QFunction`
+ * with `eventDelivery: 'direct'`).
+ */
+export type ProcessorEvent = SQSEvent | EventBridgeEvent<string, unknown>;
+
+/**
+ * Whether `ev` is a batch of SQS messages. SNS and S3 events also have
+ * `Records`, but theirs carry no message `body`.
+ */
+export const isQueueDelivery = (ev: ProcessorEvent): ev is SQSEvent =>
+  Array.isArray((ev as SQSEvent).Records) &&
+  (ev as SQSEvent).Records.every((record) => typeof record?.body === 'string');
+
+const isBusEvent = (
+  ev: ProcessorEvent,
+): ev is EventBridgeEvent<string, unknown> =>
+  typeof (ev as EventBridgeEvent<string, unknown>)['detail-type'] === 'string';
+
+/**
+ * The records to process, shaped as SQS records either way. An event that
+ * EventBridge delivered directly becomes one record whose `body` is the event
+ * and whose `messageId` is the event's ID. Throws on anything else, such as
+ * an SNS or S3 event, so that a failure can't go unreported.
+ */
+export function deliveredRecords(
+  ev: ProcessorEvent,
+): Pick<SQSRecord, 'messageId' | 'body'>[] {
+  if (isQueueDelivery(ev)) return ev.Records;
+  if (isBusEvent(ev)) return [{ messageId: ev.id, body: JSON.stringify(ev) }];
+  throw new Error(
+    '[monorise] Expected a batch of SQS messages or an EventBridge event.',
+  );
+}
+
+/**
+ * Reports the records that failed so that only they are retried. For a queue,
+ * it returns them as `batchItemFailures`. For an event delivered directly, it
+ * throws: Lambda then retries the event, and sends it to the dead-letter queue
+ * after its last retry.
+ */
+export function reportFailures(
+  ev: ProcessorEvent,
+  batchItemFailures: SQSBatchItemFailure[],
+): SQSBatchResponse {
+  if (!isQueueDelivery(ev) && batchItemFailures.length) {
+    throw new Error(
+      `[monorise] Event ${ev.id} ('${ev['detail-type']}') failed to process.`,
+    );
+  }
+  return { batchItemFailures };
 }
 
 // EventBridge answers 200 when it doesn't accept an entry: the entry carries

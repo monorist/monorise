@@ -37,6 +37,11 @@ import {
 import { DependencyContainer } from './services/DependencyContainer';
 import { EntityService } from './services/entity.service';
 import { MutualService } from './services/mutual.service';
+import {
+  type ProcessorEvent,
+  deliveredRecords,
+  reportFailures,
+} from './helpers/event';
 import { transactional } from './helpers/transactional';
 import { TransactionService } from './services/transaction.service';
 
@@ -116,6 +121,9 @@ export {
   DependencyContainer,
   TransactionService,
   transactional,
+  deliveredRecords,
+  reportFailures,
+  type ProcessorEvent,
   StandardError,
   StandardErrorCode,
   wsConnect,

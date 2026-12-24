@@ -3,7 +3,11 @@ import path from 'node:path';
 import { EVENT, SOURCE } from '../constants/event';
 import { createFunctionWidgets } from './dashboard';
 import { Analytics, type AnalyticsArgs } from './analytics';
-import { QFunction } from './q-function';
+import {
+  type EventDelivery,
+  QFunction,
+  checkEventDelivery,
+} from './q-function';
 import { SingleTable } from './single-table';
 import { checkWebSocketEntityTypes } from './websocket-entity-types';
 
@@ -57,6 +61,16 @@ export type MonoriseCoreArgs = {
    * `alarms: $app.stage === 'production'`.
    */
   alarms?: boolean;
+  /**
+   * How the bus's events reach Core's mutual, tag and tree processors:
+   * `queue` (the default) through an SQS queue each, or `direct`, with
+   * EventBridge invoking them. Lambda polls a queue even while it's empty,
+   * and SQS bills every poll, so stages nobody is using can skip the queues:
+   * `eventDelivery: $app.stage === 'production' ? 'queue' : 'direct'`.
+   * Switching an existing stage deletes or creates the queues: switch while
+   * it's quiet, since messages still in a deleted queue are lost.
+   */
+  eventDelivery?: EventDelivery;
   webSocket?: WebSocketConfig;
 };
 
@@ -91,6 +105,8 @@ export class MonoriseCore {
   public readonly bus: sst.aws.Bus;
   public readonly table: SingleTable;
   public readonly alarmTopic: sst.aws.SnsTopic;
+  /** How the bus's events reach Core's processors; pass it to your own `QFunction`s. */
+  public readonly eventDelivery: EventDelivery;
   public readonly analytics?: Analytics;
   public readonly websocket?: sst.aws.ApiGatewayWebSocket;
 
@@ -236,11 +252,25 @@ export class MonoriseCore {
     /**
      * Event Processors
      */
+    const eventDelivery = checkEventDelivery(
+      args?.eventDelivery,
+      `MonoriseCore '${id}'`,
+    );
+    this.eventDelivery = eventDelivery;
+    // A rule's name differs by delivery: a stage switching delivery creates
+    // its new rule before it removes the old one, and EventBridge treats a
+    // rule with the same name as the same rule. `-direct` is no longer than
+    // `-processor`, so a prefix that fits the function names fits the rules.
+    const ruleName = (processor: string) =>
+      eventDelivery === 'direct'
+        ? `${namePrefix}-${processor}-direct`
+        : `${namePrefix}-${processor}-rule`;
     const mutualProcessorName = `${namePrefix}-mutual-processor`;
     const tagProcessorName = `${namePrefix}-tag-processor`;
     const treeProcessorName = `${namePrefix}-tree-processor`;
 
     const mutualProcessor = new QFunction('mutual', {
+      eventDelivery,
       name: mutualProcessorName,
       queueName: `${namePrefix}-mutual-queue`,
       dlqName: `${namePrefix}-mutual-dlq`,
@@ -256,6 +286,7 @@ export class MonoriseCore {
     });
 
     const tagProcessor = new QFunction('tag', {
+      eventDelivery,
       name: tagProcessorName,
       queueName: `${namePrefix}-tag-queue`,
       dlqName: `${namePrefix}-tag-dlq`,
@@ -271,6 +302,7 @@ export class MonoriseCore {
     });
 
     const treeProcessor = new QFunction('tree', {
+      eventDelivery,
       name: treeProcessorName,
       queueName: `${namePrefix}-tree-queue`,
       dlqName: `${namePrefix}-tree-dlq`,
@@ -285,8 +317,8 @@ export class MonoriseCore {
       logging,
     });
 
-    this.bus.subscribeQueue(`${id}-mutual-queue-rule`, mutualProcessor.queue, {
-      transform: { rule: { name: `${namePrefix}-mutual-rule` } },
+    mutualProcessor.subscribe(this.bus, `${id}-mutual-queue-rule`, {
+      transform: { rule: { name: ruleName('mutual') } },
       pattern: {
         source: [SOURCE.CORE],
         detailType: [
@@ -296,8 +328,8 @@ export class MonoriseCore {
       },
     });
 
-    this.bus.subscribeQueue(`${id}-tag-queue-rule`, tagProcessor.queue, {
-      transform: { rule: { name: `${namePrefix}-tag-rule` } },
+    tagProcessor.subscribe(this.bus, `${id}-tag-queue-rule`, {
+      transform: { rule: { name: ruleName('tag') } },
       pattern: {
         source: [SOURCE.CORE],
         detailType: [
@@ -307,8 +339,8 @@ export class MonoriseCore {
       },
     });
 
-    this.bus.subscribeQueue(`${id}-tree-queue-rule`, treeProcessor.queue, {
-      transform: { rule: { name: `${namePrefix}-tree-rule` } },
+    treeProcessor.subscribe(this.bus, `${id}-tree-queue-rule`, {
+      transform: { rule: { name: ruleName('tree') } },
       pattern: {
         source: [SOURCE.CORE],
         detailType: [
