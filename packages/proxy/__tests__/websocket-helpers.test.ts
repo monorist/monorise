@@ -17,10 +17,27 @@ describe('WebSocket helpers', () => {
     Reflect.deleteProperty(process.env, 'MONORISE_API_KEY');
   });
 
+  it('refuses a ticket that a Core without policies issued', async () => {
+    fetchMock.mockImplementation(
+      async () => new Response(JSON.stringify({ ticket: 't' })),
+    );
+    const feed = { entityType: 'workspace' as never, entityId: 'w1' };
+
+    await expect(
+      generateWebSocketTicket({ ...feed, policy: 'staff' }),
+    ).rejects.toThrow("without the policy 'staff'");
+    expect(await generateWebSocketTicket(feed)).toEqual({ ticket: 't' });
+  });
+
   it('sends the subscriber and grants with a ticket request', async () => {
     fetchMock.mockResolvedValue(
       new Response(
-        JSON.stringify({ ticket: 't', wsUrl: 'wss://x', expiresIn: 1800 }),
+        JSON.stringify({
+          ticket: 't',
+          wsUrl: 'wss://x',
+          expiresIn: 1800,
+          policy: 'staff',
+        }),
       ),
     );
 
@@ -29,6 +46,7 @@ describe('WebSocket helpers', () => {
       entityType: 'workspace' as never,
       entityId: 'w1',
       feedTypes: ['channel', 'message'] as never,
+      policy: 'staff',
       grants: { channels: ['typing:*'] },
     });
 
@@ -37,6 +55,7 @@ describe('WebSocket helpers', () => {
     expect(JSON.parse(init.body)).toEqual({
       feedTypes: ['channel', 'message'],
       subscriberId: 'staff-1',
+      policy: 'staff',
       grants: { channels: ['typing:*'] },
     });
   });

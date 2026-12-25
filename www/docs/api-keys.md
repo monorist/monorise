@@ -166,7 +166,7 @@ Creating a relationship whose mutual config uses `asEntity` also needs create on
   - search (`?query=`) needs `list` and read on every searchable field;
   - a unique lookup needs read on the field it looks up by;
   - a tag needs `list`, plus `read: '*'` on the type or an explicit `tags` grant.
-- **WebSocket tickets** (`POST /ws/ticket`) and closing a subscriber's connections (`DELETE /ws/subscriber/:subscriberId/connections`) are for `full` keys only. A ticket's feed and grants stream unmasked data, so an app issues tickets from its own server route.
+- **WebSocket tickets** (`POST /ws/ticket`) and closing a subscriber's connections (`DELETE /ws/subscriber/:subscriberId/connections`) are for `full` keys only. A ticket's feed and grants stream unmasked data unless the ticket [names a policy](/websocket#hiding-fields-from-a-connection), so an app issues tickets from its own server route.
 
 | Response | When |
 |---|---|

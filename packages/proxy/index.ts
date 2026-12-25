@@ -14,6 +14,12 @@ interface GenerateTicketOptions {
    */
   subscriberId?: string;
   /**
+   * The API key policy that says what the connection may see: events leave out
+   * the fields, entity types and relationships it can't read. Without one, every
+   * field is sent.
+   */
+  policy?: string;
+  /**
    * What the connection may subscribe to beyond its feed. A ticket-scoped
    * connection may subscribe to nothing else.
    */
@@ -40,6 +46,8 @@ interface TicketResponse {
   expiresIn: number;
   /** The entity types the feed follows, as given or resolved by Core. */
   feedTypes: string[];
+  /** The API key policy the connection is under, when one was asked for. */
+  policy?: string;
 }
 
 const getApiBaseUrl = (): string => {
@@ -96,7 +104,8 @@ export const generateWebSocketTicket = async (
   const apiBaseUrl = getApiBaseUrl();
   const apiKey = getApiKey();
 
-  const { entityType, entityId, feedTypes, subscriberId, grants } = options;
+  const { entityType, entityId, feedTypes, subscriberId, policy, grants } =
+    options;
 
   const response = await fetch(
     // `/core` is monorise's own Hono basePath (packages/core/handles/app.ts),
@@ -112,6 +121,7 @@ export const generateWebSocketTicket = async (
       body: JSON.stringify({
         ...(feedTypes && { feedTypes }),
         ...(subscriberId && { subscriberId }),
+        ...(policy && { policy }),
         ...(grants && { grants }),
       }),
     },
@@ -123,7 +133,15 @@ export const generateWebSocketTicket = async (
     );
   }
 
-  return response.json() as Promise<TicketResponse>;
+  const ticket = (await response.json()) as TicketResponse;
+  if (policy && ticket.policy !== policy) {
+    // Core ignores options it doesn't know, so this ticket would send every
+    // field.
+    throw new Error(
+      `Core issued a WebSocket ticket without the policy '${policy}'. Upgrade and deploy Core before you pass \`policy\``,
+    );
+  }
+  return ticket;
 };
 
 /**
