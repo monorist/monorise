@@ -827,21 +827,23 @@ export const initWebSocketActions = (
       // accessor at it makes those hooks subscribe on the wrong socket while
       // this hook is mounted, and leaves them holding a disconnected manager
       // after it unmounts, since cleanup only clears the local ref.
-      // The sends held while the feed had no live socket, queued on this one
-      // until it opens.
+      // The sends held while the feed had no connected socket, sent once
+      // this one is the feed's and connected: a socket that never opens
+      // loses what was queued on it.
       const sendHeld = () => {
         for (const { channel, data } of heldSendsRef.current.splice(0)) {
           manager.sendEphemeral(channel, data);
         }
       };
       if (renewing) renewalRef.current = manager;
-      else {
-        wsManagerRef.current = manager;
-        sendHeld();
-      }
+      else wsManagerRef.current = manager;
 
+      // The manager reports its current state, `disconnected`, as soon as a
+      // handler is added: that isn't a drop, so states before `connect()`
+      // are ignored.
+      let started = false;
       manager.onStateChange((state: ConnectionState) => {
-        if (!isMountedRef.current) return;
+        if (!isMountedRef.current || !started) return;
         const isRenewal = renewalRef.current === manager;
         // Ignore events from old managers (stale callbacks)
         if (wsManagerRef.current !== manager && !isRenewal) return;
@@ -857,6 +859,7 @@ export const initWebSocketActions = (
             reconnectCountRef.current = 0;
           }, STABLE_AFTER_MS);
 
+          if (!isRenewal) sendHeld();
           if (isRenewal) {
             // The renewal's socket takes over. When the old one was still
             // open, no broadcast fell between them: nothing to read again.
@@ -997,6 +1000,7 @@ export const initWebSocketActions = (
         }
       });
 
+      started = true;
       manager.connect();
 
       // Schedule proactive ticket refresh
@@ -1051,13 +1055,14 @@ export const initWebSocketActions = (
           };
         },
         send: (channel, data) => {
-          // An open or opening socket sends it, or queues it until it opens.
+          // A connected socket sends it.
           const current = wsManagerRef.current;
-          if (current && current.getState() !== 'disconnected') {
+          if (current && current.getState() === 'connected') {
             current.sendEphemeral(channel, data);
             return;
           }
-          // None yet, or one that dropped: hold it for the next socket.
+          // None yet, one still opening, or one that dropped: hold it until
+          // the feed has a connected socket.
           const held = heldSendsRef.current;
           held.push({ channel, data });
           if (held.length > MAX_HELD_SENDS) held.shift();
