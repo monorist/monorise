@@ -89,11 +89,7 @@ export const handler =
           }
         }
       }
-      // Not an error, but the only trace of a link that was asked for.
-      console.warn(
-        `[monorise] Skipped a relationship event's work for ${type} ${id}, which doesn't exist`,
-      );
-      throw new EntityGone(`${type} ${id} doesn't exist`);
+      throw new EntityGone(`${type} ${id}`);
     };
 
     await Promise.allSettled(
@@ -113,6 +109,16 @@ export const handler =
           customContext,
         } = detail;
         errorContext.body = body;
+        // Not an error, but the only trace of a link that was asked for.
+        const warnIfGone = (err: unknown) => {
+          if (err instanceof EntityGone) {
+            console.warn(
+              '[monorise] Skipped relationships of an entity that does not exist:',
+              { missing: err.message, byEntityType, byEntityId, field },
+            );
+          }
+          throw err;
+        };
 
         try {
           // Validate if mutual configuration exists
@@ -157,6 +163,10 @@ export const handler =
               {},
           ).some((otherField) => otherField.entityType === byEntityType);
 
+          // A link is stamped with its event's time when it's made.
+          const madeByThisEvent = (link: { createdAt?: string }) =>
+            link.createdAt === new Date(publishedAt).toISOString();
+
           // Create a lock to prevent concurrent modifications
           lockOwner = await mutualRepository.createMutualLock({
             byEntityType,
@@ -175,7 +185,10 @@ export const handler =
           // mutualDataProcessor makes of its stored copy, and a lagging copy
           // would undo a direct update made to it just before.
           const [byEntity, mutuals] = await Promise.all([
-            readEntity(byEntityType, byEntityId),
+            readEntity(byEntityType, byEntityId).catch((err: unknown) => {
+              if (err instanceof EntityGone) return err;
+              throw err;
+            }),
             mutualRepository.listEntitiesByEntity(
               byEntityType,
               byEntityId,
@@ -183,6 +196,16 @@ export const handler =
               { consistentRead: true },
             ),
           ]);
+
+          if (byEntity instanceof EntityGone) {
+            // Its delete removed its links, but not one an earlier attempt of
+            // this event wrote just after, then failed before checking.
+            await refreshNewLinks(
+              { entityRepository, mutualRepository },
+              mutuals.items.filter(madeByThisEvent),
+            );
+            return warnIfGone(byEntity);
+          }
 
           // Determine which entities were added, removed, or need updates
           const existingEntityIds = new Set(
@@ -214,7 +237,7 @@ export const handler =
           // with the full schema: the value the create hook wires an
           // `asEntity` projection's own relationships from.
           const newLinkData = async (id: string) => {
-            const entity = await readEntity(entityType, id);
+            const entity = await readEntity(entityType, id).catch(warnIfGone);
             const processedMutualData = mutualDataProcessor(
               mutualIds,
               new Mutual(
@@ -396,11 +419,10 @@ export const handler =
               // twice, as events can. The link's mutualUpdatedAt is already
               // this event's, so there's nothing to update.
               const kept = storedMutuals.get(id);
-              const madeByThisEvent =
-                kept?.createdAt === new Date(publishedAt).toISOString();
+              const isRetried = !!kept && madeByThisEvent(kept);
               // The earlier attempt may have failed before checking it.
-              if (kept && madeByThisEvent) newLinks.push(kept);
-              if (asEntity && kept?.mutualId && madeByThisEvent) {
+              if (isRetried) newLinks.push(kept);
+              if (asEntity && kept?.mutualId && isRetried) {
                 const [projection, { parsedMutualData }] = await Promise.all([
                   readEntity(asEntity, kept.mutualId, [
                     { consistentRead: true },

@@ -173,6 +173,43 @@ describe('a relationship event naming an entity that no longer exists', () => {
     expect(await linkedItems(SHELF, shelfId)).toEqual([]);
   });
 
+  it('removes a link an earlier attempt made when the entity it is about is gone', async () => {
+    const [boxId, itemId] = await Promise.all([create(BOX), create(ITEM)]);
+    const detail = event(BOX, boxId, [itemId]);
+    const box = await entityRepository.getEntity(BOX, boxId);
+    const item = await entityRepository.getEntity(ITEM, itemId);
+    await entityRepository.deleteEntity(BOX, boxId);
+    // An attempt that wrote its link after the delete, then crashed.
+    await mutualRepository.createMutual(
+      BOX,
+      boxId,
+      box.data,
+      ITEM,
+      itemId,
+      item.data,
+      {},
+      { createAndUpdateDatetime: new Date(detail.publishedAt) },
+    );
+
+    expect(await run(detail)).toEqual([]);
+    expect(await linkedItems(BOX, boxId)).toEqual([]);
+  });
+
+  it('logs which relationship was skipped', async () => {
+    const [boxId, itemId] = await Promise.all([create(BOX), create(ITEM)]);
+    await entityRepository.deleteEntity(ITEM, itemId);
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await run(event(BOX, boxId, [itemId]));
+
+    expect(warned).toHaveBeenCalledWith(expect.any(String), {
+      missing: `item ${itemId}`,
+      byEntityType: BOX,
+      byEntityId: boxId,
+      field: 'itemIds',
+    });
+  });
+
   it("finishes for a transaction's relationship field", async () => {
     const itemId = await create(ITEM);
     await entityRepository.deleteEntity(ITEM, itemId);
