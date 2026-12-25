@@ -86,9 +86,13 @@ export function buildConditionExpression(where: WhereConditions): {
       conditions.push(`begins_with(${fieldRef}, ${valPlaceholder})`);
     }
 
-    // No operator this builder knows: nothing to check, and no name to keep.
+    // No operator this builder knows, such as a typo or an array: refused,
+    // rather than writing with the clause left out.
     if (conditions.length === conditionCount) {
-      delete expressionAttributeNames[namePlaceholder];
+      throw new StandardError(
+        StandardErrorCode.INVALID_CONDITION,
+        `Condition on '${field}' has no known operator`,
+      );
     }
   }
 

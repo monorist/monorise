@@ -143,7 +143,9 @@ describe('buildConditionExpression', () => {
   });
 
   it('builds $beginsWith condition', () => {
-    const result = buildConditionExpression({ status: { $beginsWith: 'pend' } });
+    const result = buildConditionExpression({
+      status: { $beginsWith: 'pend' },
+    });
 
     expect(result.ConditionExpression).toBe(
       'attribute_exists(PK) AND begins_with(#data.#where_status, :where_status_beginsWith)',
@@ -199,7 +201,15 @@ describe('buildConditionExpression', () => {
   });
 
   it('refuses an operator compared with undefined', () => {
-    for (const op of ['$eq', '$ne', '$gt', '$lt', '$gte', '$lte', '$beginsWith']) {
+    for (const op of [
+      '$eq',
+      '$ne',
+      '$gt',
+      '$lt',
+      '$gte',
+      '$lte',
+      '$beginsWith',
+    ]) {
       let thrown: unknown;
       try {
         buildConditionExpression({ status: { [op]: undefined } } as never);
@@ -222,5 +232,22 @@ describe('buildConditionExpression', () => {
     expect(result.ExpressionAttributeValues).toEqual({
       ':where_lastMessageAt_lt': { S: '2026-12-24T00:00:00.000Z' },
     });
+  });
+
+  // Found in review: a clause with no known operator was left out, so the
+  // write went ahead unchecked.
+  it('refuses a clause with no known operator', () => {
+    for (const clause of [{ $in: ['draft'] }, { $gtt: 0 }, ['a']]) {
+      let thrown: unknown;
+      try {
+        buildConditionExpression({ status: clause } as never);
+      } catch (err) {
+        thrown = err;
+      }
+      expect(thrown).toBeInstanceOf(StandardError);
+      expect((thrown as StandardError).code).toBe(
+        StandardErrorCode.INVALID_CONDITION,
+      );
+    }
   });
 });

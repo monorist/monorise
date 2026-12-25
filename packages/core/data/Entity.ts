@@ -1020,10 +1020,17 @@ export class EntityRepository extends Repository {
 
           // transactWriteItems doesn't return item attributes, so construct
           // the result locally instead of re-fetching.
+          // A field given as undefined isn't written, so it isn't
+          // changed here either.
+          const written = Object.fromEntries(
+            Object.entries(toUpdate.data).filter(
+              ([, value]) => value !== undefined,
+            ),
+          );
           return new Entity<T>(
             entityType,
             entityId,
-            { ...previousEntity.data, ...toUpdate.data },
+            { ...previousEntity.data, ...written },
             previousEntity.createdAt
               ? new Date(previousEntity.createdAt)
               : undefined,

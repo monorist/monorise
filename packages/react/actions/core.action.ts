@@ -711,7 +711,7 @@ const initCoreActions = (
       const newest = keepNewer(entityType, fetched);
       const cached = monoriseStore
         .getState()
-        .entity[entityType].dataMap.get(fetched.entityId);
+        .entity[entityType]?.dataMap.get(fetched.entityId);
       // Judged by the row's own version, as tag lists do.
       entity = cached && isNewerEntity(cached, fetched) ? cached : newest;
       const matchedValue = (entity.data as Record<string, unknown>)[fieldName];
@@ -3114,6 +3114,26 @@ const initCoreActions = (
     return monoriseStore((state) => state.entity[entityType]);
   };
 
+  // The loaded lists of a tag with these params, read from the default URL
+  // or through any customUrl (which keys its list apart).
+  const tagListKeys = (
+    state: { tag: Record<string, unknown> },
+    entityType: Entity,
+    tagName: string,
+    params?: ListEntitiesByTagParams,
+  ): string[] => {
+    const tagParams = params as Record<string, string>;
+    const plain = getTagStateKey(entityType, tagName, tagParams);
+    // The key through a customUrl, up to the URL itself.
+    const custom = getTagStateKey(entityType, tagName, tagParams, 'x').slice(
+      0,
+      -1,
+    );
+    return Object.keys(state.tag).filter(
+      (key) => key === plain || key.startsWith(custom),
+    );
+  };
+
   const updateLocalTaggedEntity = <T extends Entity>(
     entityType: T,
     entityId: string,
@@ -3121,20 +3141,16 @@ const initCoreActions = (
     data: Partial<DraftEntity<T>> = {},
     params?: ListEntitiesByTagParams,
   ) => {
-    const tagKey = getTagStateKey(
-      entityType,
-      tagName,
-      params as Record<string, string>,
-    );
-
     monoriseStore.setState(
       produce((state) => {
-        const entity = state.tag[tagKey]?.dataMap?.get(entityId);
-        if (entity) {
-          state.tag[tagKey].dataMap.set(entityId, {
-            ...entity,
-            data: { ...entity.data, ...data },
-          });
+        for (const tagKey of tagListKeys(state, entityType, tagName, params)) {
+          const entity = state.tag[tagKey].dataMap?.get(entityId);
+          if (entity) {
+            state.tag[tagKey].dataMap.set(entityId, {
+              ...entity,
+              data: { ...entity.data, ...data },
+            });
+          }
         }
       }),
       undefined,
@@ -3148,16 +3164,10 @@ const initCoreActions = (
     tagName: string,
     params?: ListEntitiesByTagParams,
   ) => {
-    const tagKey = getTagStateKey(
-      entityType,
-      tagName,
-      params as Record<string, string>,
-    );
-
     monoriseStore.setState(
       produce((state) => {
-        if (state.tag[tagKey]?.dataMap?.has(entityId)) {
-          state.tag[tagKey].dataMap.delete(entityId);
+        for (const tagKey of tagListKeys(state, entityType, tagName, params)) {
+          state.tag[tagKey].dataMap?.delete(entityId);
         }
       }),
       undefined,

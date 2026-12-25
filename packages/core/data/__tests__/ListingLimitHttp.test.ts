@@ -55,14 +55,21 @@ describe('limit on every listing', () => {
 
   for (const [name, url] of Object.entries(listings)) {
     it(`${name}: refuses a limit that isn't a whole number of zero or more`, async () => {
-      for (const limit of ['abc', '-1', '1.5', '1e2']) {
+      for (const limit of [
+        'abc',
+        '-1',
+        '1.5',
+        '1e2',
+        '2147483648',
+        '99999999999999999999',
+      ]) {
         const res = await app.request(url(limit));
         expect([limit, res.status]).toEqual([limit, 400]);
       }
     });
 
-    it(`${name}: takes 0 and a positive whole number`, async () => {
-      for (const limit of ['0', '2']) {
+    it(`${name}: takes 0, an empty limit and a positive whole number`, async () => {
+      for (const limit of ['0', '', '2']) {
         const res = await app.request(url(limit));
         expect([limit, res.status]).toEqual([limit, 200]);
       }

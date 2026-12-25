@@ -42,6 +42,15 @@ const makeHarness = () => {
       },
     })),
     listEntitiesByTag: vi.fn(async () => ({ data: { entities: [] } })),
+    getEntityByUniqueField: vi.fn(async () => ({
+      data: {
+        entityType: GHOST,
+        entityId: 'g1',
+        data: { slug: 'casper' },
+        createdAt: T0,
+        updatedAt: T0,
+      },
+    })),
   };
   const coreService = {
     makeEntityService: vi.fn(() => entityService),
@@ -138,5 +147,71 @@ describe('useTaggedEntities', () => {
       'open',
       expect.objectContaining({ customUrl: '/api/open-teams/b' }),
     );
+  });
+});
+
+// Found in review: a customUrl keys its tag list apart, and the local
+// helpers built the key without it.
+describe('local tagged updates and a customUrl tag list', () => {
+  const team = (name: string) => ({
+    entityType: TEAM,
+    entityId: 't1',
+    data: { name },
+    createdAt: T0,
+    updatedAt: T0,
+  });
+  const loadCustomList = async (h: ReturnType<typeof makeHarness>) => {
+    h.entityService.listEntitiesByTag.mockResolvedValue({
+      data: { entities: [team('Kestrels')] },
+    } as never);
+    renderHook(() =>
+      h.actions.useTaggedEntities(TEAM, 'open', {
+        params: { group: 'all' },
+        customUrl: '/api/open-teams',
+      }),
+    );
+    await settle();
+    const keys = Object.keys(h.store.getState().tag);
+    expect(keys).toHaveLength(1);
+    return () => h.store.getState().tag[keys[0]].dataMap.get('t1');
+  };
+
+  it('updates the entity in it', async () => {
+    const h = makeHarness();
+    const listed = await loadCustomList(h);
+
+    h.actions.updateLocalTaggedEntity(
+      TEAM,
+      't1',
+      'open',
+      { name: 'B' } as never,
+      {
+        group: 'all',
+      },
+    );
+
+    expect(listed()?.data.name).toBe('B');
+  });
+
+  it('removes the entity from it', async () => {
+    const h = makeHarness();
+    const listed = await loadCustomList(h);
+
+    h.actions.deleteLocalTaggedEntity(TEAM, 't1', 'open', { group: 'all' });
+
+    expect(listed()).toBeUndefined();
+  });
+});
+
+describe('a unique lookup for a type with no cache slice yet', () => {
+  it('shows the entity', async () => {
+    const h = makeHarness();
+
+    const view = renderHook(() =>
+      h.actions.useEntityByUniqueField(GHOST, 'slug', 'casper'),
+    );
+    await settle();
+
+    expect(view.result.current.entity?.data).toEqual({ slug: 'casper' });
   });
 });
