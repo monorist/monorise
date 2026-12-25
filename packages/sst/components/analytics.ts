@@ -238,6 +238,7 @@ export class Analytics {
 
     // Each function runs queries in this workgroup. It reads this database and
     // the ones the app names, and writes this one only.
+    const readTables = ['glue:GetTable', 'glue:GetTables', 'glue:GetPartition', 'glue:GetPartitions', 'glue:BatchGetPartition'];
     const names = $resolve({
       scope: {
         partition: aws.getPartitionOutput().partition,
@@ -281,7 +282,7 @@ export class Analytics {
         permissions: [
           { actions: ['athena:StartQueryExecution', 'athena:GetQueryExecution', 'athena:GetQueryResults', 'athena:StopQueryExecution'], resources: [workgroup] },
           { actions: ['glue:GetDatabase', 'glue:GetDatabases'], resources: databases },
-          { actions: ['glue:GetTable', 'glue:GetTables'], resources: readableTables },
+          { actions: readTables, resources: readableTables },
           { actions: ['s3:GetBucketLocation', 's3:GetObject', 's3:ListBucket', 's3:PutObject'], resources: [this.bucket.arn, $interpolate`${this.bucket.arn}/*`] },
         ],
       });
@@ -290,7 +291,7 @@ export class Analytics {
     const athenaPermissions = [
       { actions: ['athena:StartQueryExecution', 'athena:GetQueryExecution'], resources: [workgroup] },
       { actions: ['glue:GetDatabase', 'glue:GetDatabases'], resources: databases },
-      { actions: ['glue:GetTable', 'glue:GetTables'], resources: readableTables },
+      { actions: readTables, resources: readableTables },
       { actions: ['glue:CreateTable', 'glue:UpdateTable'], resources: ownTables },
       { actions: ['s3:GetBucketLocation', 's3:GetObject', 's3:ListBucket', 's3:PutObject', 's3:DeleteObject'], resources: [this.bucket.arn, $interpolate`${this.bucket.arn}/*`] },
     ];
