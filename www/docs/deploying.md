@@ -8,7 +8,7 @@ For local development, monorise sets up default API keys automatically — no co
 npx sst dev
 ```
 
-The default keys are `secret1` and `secret2`. These are fine for local development but **must be changed before deploying to any shared environment**.
+The default keys are `secret1` and `secret2`. They're public, so **set your own before deploying to any shared environment**. Only a stage that holds nothing but throwaway data, such as a short-lived e2e stage, can stay on them: see [Set API keys](#set-api-keys-required).
 
 ## Deploy to dev / production
 
@@ -37,6 +37,8 @@ npx sst secret set ANALYTICS_API_KEYS '["your-analytics-key-here"]' --stage dev
 npx sst secret set ANALYTICS_API_KEYS '["your-analytics-key-here"]' --stage production
 ```
 
+Then deploy each stage. Functions get these secrets when they're deployed, so **a new or changed secret takes effect only after the next `npx sst deploy`**. A running `sst dev` applies it to its own stage by itself.
+
 `API_KEYS` is the rotatable allow-list used by Monorise Core to verify requests. `X_API_KEY` is one selected key held by your backend proxy and attached to requests as the `x-api-key` header. It must match one entry in `API_KEYS`.
 
 Every key in the array gets full access. To give keys narrower access, such as read-only or limited to some entities and fields, use the object form, which maps [API key policies](/api-keys) to keys:
@@ -49,25 +51,48 @@ When `analytics.queryApi` is enabled, `ANALYTICS_API_KEYS` is its separate rotat
 
 ::: danger
 The default API keys (`secret1`, `secret2`) are public knowledge. Anyone who knows them can read and write to your database. Always set strong, unique keys for dev and production.
+
+A stage uses its own `API_KEYS` if set, otherwise the [fallback value](#automatically-created-stages) if there is one, otherwise these defaults. Whichever applies replaces the others entirely.
+
+Every stage is reachable from the internet, including the one `npx sst dev` runs, which has a real API and table in your AWS account. So keep only throwaway data in a stage on the default keys, never a copy of production data. Even then, anyone can write to its table and add to your AWS bill.
 :::
+
+### Automatically created stages
+
+For stages created automatically, such as one per pull request or e2e run, set fallback values once. Every stage without its own value then uses them instead of the public defaults:
+
+```bash
+npx sst secret set API_KEYS '["your-test-key-here"]' --fallback
+npx sst secret set X_API_KEY 'your-test-key-here' --fallback
+
+# If analytics.queryApi is enabled
+npx sst secret set ANALYTICS_API_KEYS '["your-analytics-test-key-here"]' --fallback
+```
+
+Set `API_KEYS` and `X_API_KEY` together, so the proxy's key stays one the API accepts. Use different keys from production's, since every stage without its own shares them.
+
+Without a fallback these stages still run, with no setup, on the default keys. That's fine for throwaway data only.
 
 ### Key rotation without downtime
 
-`API_KEYS` is an array, which means you can rotate keys without downtime:
+`API_KEYS` is an array, which means you can rotate keys without downtime. Deploy after each step: until you do, the stage keeps the previous keys, so a key you removed still works.
 
 1. **Add the new key** alongside the old one. With policies, add it under the same policy, e.g. `{"full":["old-key","new-key"]}`:
    ```bash
    npx sst secret set API_KEYS '["old-key", "new-key"]' --stage production
+   npx sst deploy --stage production
    ```
 
 2. **Switch the backend proxy** to the new key:
    ```bash
    npx sst secret set X_API_KEY 'new-key' --stage production
+   npx sst deploy --stage production
    ```
 
 3. **Remove the old key** once all services have switched:
    ```bash
    npx sst secret set API_KEYS '["new-key"]' --stage production
+   npx sst deploy --stage production
    ```
 
 At no point is there a moment where requests are rejected — both keys are valid during the transition.
@@ -83,7 +108,7 @@ npx sst deploy --stage staging    # staging environment
 npx sst deploy --stage production # production environment
 ```
 
-Each stage has its own `API_KEYS` allow-list and `X_API_KEY` proxy secret, so keys are not shared across environments.
+Each stage has its own `API_KEYS` allow-list and `X_API_KEY` proxy secret, so keys you set for one stage don't work on another. Stages where you haven't set them share the [fallback values](#automatically-created-stages) if you set any, otherwise the public [default keys](#set-api-keys-required).
 
 ## Debug logging
 
