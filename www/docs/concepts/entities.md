@@ -275,7 +275,7 @@ Each indexed word is a copy of the entity, kept in sync by the replication proce
 
 On deploy, Monorise builds the index for existing entities whenever an entity's `search` config, or the global settings it uses, change. Until that finishes, queries on that type scan every entity, with the same results. New and updated entities are indexed as they're written.
 
-A part of the build that fails, for example when the table throttles, is retried twice with a growing wait. If it fails a third time, the build stops, the `<stage>-<app>-<id>-search-reindex-errors` alarm notifies the Monorise alarm topic, and the type keeps scanning. Once the cause is fixed, rebuild it with the command below.
+A part of the build that fails, for example when the table throttles, is retried twice with a growing wait. If it fails a third time, the build stops, the `<app>-<stage>-<id>-search-reindex-errors` alarm notifies the Monorise alarm topic, and the type keeps scanning. Once the cause is fixed, rebuild it with the command below.
 
 If you remove `search` from every entity and add it back later with the same settings, the reindex function was removed in between and can't tell. Rebuild by hand after deploying:
 

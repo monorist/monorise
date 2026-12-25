@@ -155,6 +155,43 @@ describe("MonoriseCore's replicator", () => {
   });
 });
 
+describe("MonoriseCore's dead-letter queue alarms", () => {
+  const alarmNames = () =>
+    made
+      .filter(
+        (m) =>
+          m.kind === 'aws.cloudwatch.MetricAlarm' &&
+          m.args.metricName === 'ApproximateNumberOfMessagesVisible',
+      )
+      .map((m) => m.args.name);
+
+  it('cover every queue, the replicator included', () => {
+    new MonoriseCore('core');
+
+    expect(alarmNames().sort()).toEqual([
+      'shop-dev-core-mutual-dlq-alarm',
+      'shop-dev-core-replicator-dlq-alarm',
+      'shop-dev-core-tag-dlq-alarm',
+      'shop-dev-core-tree-dlq-alarm',
+    ]);
+    const { args } = made.find(
+      (m) => m.args.name === 'shop-dev-core-replicator-dlq-alarm',
+    ) as Made;
+    expect(`${args.dimensions.QueueName}`).toBe(
+      'sst.aws.Queue:core-core-replicator-dlq.nodes.queue.name',
+    );
+    expect(`${args.alarmActions[0]}`).toBe(
+      'sst.aws.SnsTopic:core-monorise-dlq-alarm-topic.arn',
+    );
+    expect(args.threshold).toBe(1);
+  });
+
+  it('are left out with `alarms: false`', () => {
+    new MonoriseCore('core', { alarms: false });
+    expect(alarmNames()).toEqual([]);
+  });
+});
+
 describe("MonoriseCore's tag rule", () => {
   it.each([
     ['queue', 'subscribeQueue'],

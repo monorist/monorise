@@ -225,6 +225,25 @@ export class MonoriseCore {
       });
     }
 
+    // A record here wasn't copied, after every retry: some copies of an
+    // entity or relationship are out of date.
+    if (alarms) {
+      new aws.cloudwatch.MetricAlarm(`${id}-replicator-dlq-alarm`, {
+        name: `${namePrefix}-replicator-dlq-alarm`,
+        namespace: 'AWS/SQS',
+        metricName: 'ApproximateNumberOfMessagesVisible',
+        dimensions: { QueueName: this.table.dlq.nodes.queue.name },
+        statistic: 'Sum',
+        period: 60,
+        evaluationPeriods: 1,
+        threshold: 1,
+        comparisonOperator: 'GreaterThanOrEqualToThreshold',
+        alarmDescription:
+          'Alarm when the replicator could not copy a change after retrying it.',
+        alarmActions: [this.alarmTopic.arn],
+      });
+    }
+
     if (analyticsEnabled && args?.analytics) {
       if (
         args.fromTableName &&
