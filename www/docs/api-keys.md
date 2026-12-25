@@ -12,7 +12,7 @@ New projects put their keys under the built-in `default` policy:
 npx sst secret set API_KEYS '{"default": ["your-secure-key-here"]}' --stage production
 ```
 
-Without this, a stage uses the public keys `secret1` and `secret2`, which are only for local development and throwaway test stages. [Set your own keys](/deploying#set-api-keys-required) on every shared stage, then deploy it.
+Without this, a stage uses the [fallback value](/deploying#automatically-created-stages) if you set one, otherwise the public keys `secret1` and `secret2`, which are only for stages with throwaway data. [Set your own keys](/deploying#set-api-keys-required) on every shared stage, then deploy it.
 
 Until you define a policy named `default`, its keys can do everything `full` can, so nothing else needs configuring for local development. When it's time to narrow them, define `default` in your policy file. The keys get exactly what it grants, and the key values stay the same:
 
