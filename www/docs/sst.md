@@ -48,7 +48,7 @@ new MonoriseCore(id: string, args?: MonoriseCoreArgs)
 | `configRoot` | `string` | — | Custom root path for monorise config |
 | `cloudwatchLogRetention` | `sst.aws.FunctionArgs['logging']['retention']` | `'1 month'` | CloudWatch log retention period for Monorise-owned Lambda functions |
 | `cloudwatchDashboard` | `{ enabled?: boolean }` | Disabled | Built-in CloudWatch dashboard. Enable to create it |
-| `alarms` | `boolean` | `true` | CloudWatch alarms on the dead-letter queues, search reindex errors and analytics delivery, sent to `alarmTopic` |
+| `alarms` | `boolean` | `true` | CloudWatch alarms on the dead-letter queues, events that couldn't be sent, search reindex errors and analytics delivery, sent to `alarmTopic` |
 | `eventDelivery` | `'queue' \| 'direct'` | `'queue'` | How the bus's events reach the mutual, tag and tree processors: through an SQS queue each, or with EventBridge invoking them directly — see [Event delivery](#event-delivery) |
 | `analytics` | `AnalyticsArgs` | Disabled | Opt-in Athena analytics for canonical entity and named mutual data — see [Analytics](#analytics) |
 | `webSocket` | `{ enabled: true, entityTypes?: string[], allowUnverifiedTokens?: boolean, handler?: { memory?, timeout? } }` | Disabled | Enable WebSocket support for real-time updates. `entityTypes` limits what's broadcast, and which writes invoke the broadcast Lambda. Connections need a ticket; `allowUnverifiedTokens` accepts `?token=` for local development. Without `entityTypes`, `sst deploy` warns. In an account and region without an API Gateway CloudWatch role, the first deploy sets one, and it stays when the stage is removed: see [AWS account setup](/websocket#aws-account-setup) |
@@ -65,7 +65,7 @@ const { bus, api, table, alarmTopic } = new monorise.module.Core('core', {
 
 Disabling it, or leaving it unset, on a stage where the dashboard already exists will destroy the dashboard on the next deploy.
 
-`alarms` controls Core's CloudWatch alarms: one per dead-letter queue, one for search reindex errors, and four for analytics delivery when analytics is on. They're on by default. AWS bills each alarm, so stages that nobody watches can turn them off:
+`alarms` controls Core's CloudWatch alarms: one per dead-letter queue, one for events that couldn't be sent, one for search reindex errors, and four for analytics delivery when analytics is on. They're on by default. AWS bills each alarm, so stages that nobody watches can turn them off:
 
 ```ts
 new monorise.module.Core('core', {
@@ -220,7 +220,7 @@ Under the hood, `MonoriseCore` creates:
 - **DynamoDB single table** with primary index (`PK`/`SK`) and two GSIs for replication (`R1PK`/`R1SK`, `R2PK`/`R2SK`)
 - **EventBridge bus** for publishing entity events
 - **3 QFunction processors** (mutual, tag, tree) — each with an SQS queue (unless `eventDelivery` is `'direct'`), Lambda, DLQ, and CloudWatch alarm
-- **Replication processor** — DynamoDB stream subscriber that keeps denormalized data in sync, including the search index. Only writes to entities and mutuals themselves invoke it, not writes to their copies. A record that fails is retried up to 10 times, then sent to the replication dead-letter queue, which has a CloudWatch alarm
+- **Replication processor** — DynamoDB stream subscriber that keeps denormalized data in sync, including the search index. Only writes to entities and mutuals themselves invoke it, not writes to their copies. A record that fails is retried up to 10 times, then sent to the replication dead-letter queue, which has a CloudWatch alarm. A message there names only the failed part of the stream, not the record. Find the error in the replication processor's logs (search for `====REPLICATION_ERROR`) and fix the cause. Then update the affected entity or mutual again, which refreshes its copies, and purge the queue: the alarm stays on while the queue has messages. A deleted record can't be updated, so remove any copies it left behind by hand
 - **Search reindex function** (when an entity uses `search`) — builds the index for existing entities on deploy, whenever the search config changes, with a CloudWatch alarm on its errors
 - **Analytics delivery** (when enabled) — a second DynamoDB Stream subscriber, Firehose delivery to S3, and daily Athena/Glue materialization
 - **CloudWatch dashboard** with metrics for all Lambda functions, DLQ depths, and a link to DynamoDB table monitoring (when enabled via `cloudwatchDashboard`)

@@ -177,11 +177,11 @@ describe("MonoriseCore's dead-letter queue alarms", () => {
     const { args } = made.find(
       (m) => m.args.name === 'shop-dev-core-replicator-dlq-alarm',
     ) as Made;
-    expect(`${args.dimensions.QueueName}`).toContain(
-      'core-core-replicator-dlq',
+    expect(`${args.dimensions.QueueName}`).toBe(
+      'sst.aws.Queue:core-core-replicator-dlq.nodes.queue.name',
     );
-    expect(`${args.alarmActions[0]}`).toContain(
-      'core-monorise-dlq-alarm-topic',
+    expect(`${args.alarmActions[0]}`).toBe(
+      'sst.aws.SnsTopic:core-monorise-dlq-alarm-topic.arn',
     );
     expect(args.threshold).toBe(1);
   });
