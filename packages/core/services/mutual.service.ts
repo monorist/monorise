@@ -17,6 +17,7 @@ import {
 } from '../helpers/event';
 import { EVENT } from '../types/event';
 import type { EntityServiceLifeCycle } from './entity-service-lifecycle';
+import { refreshNewLinks } from './refresh-new-links';
 import { debugLog } from '../helpers/debug';
 
 /**
@@ -318,6 +319,17 @@ export class MutualService {
     return { mutual, entity, transactItems, parsedMutualPayload };
   };
 
+  /** Brings a link just written up to date; see refreshNewLinks. */
+  // biome-ignore lint/suspicious/noExplicitAny: a link between any two types
+  refreshNewLink = (mutual: Mutual<any, any, any>) =>
+    refreshNewLinks(
+      {
+        entityRepository: this.entityRepository,
+        mutualRepository: this.mutualRepository,
+      },
+      [mutual],
+    );
+
   createMutual = async <
     B extends EntityType,
     T extends EntityType,
@@ -342,6 +354,15 @@ export class MutualService {
       TransactItems: transactItems,
     });
     debugLog('[MONORISE_DEBUG] createMutual transaction succeeded');
+    if (!params.options?.skipMutualCreation) {
+      // The link is saved, so a failure here isn't the caller's.
+      await this.refreshNewLink(mutual).catch((error) =>
+        console.error(
+          '[monorise] Could not check a new relationship for changes to its entities:',
+          error,
+        ),
+      );
+    }
 
     // duplicated behaviour from entityService.createEntity after write success.
     // `mutualPayload` (raw, unnarrowed) — NOT `parsedMutualPayload`/`mutual.mutualData`, which

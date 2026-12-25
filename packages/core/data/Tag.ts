@@ -251,6 +251,49 @@ export class TagRepository extends Repository {
     return tag;
   }
 
+  /**
+   * Gives a tag row the entity's newer data, unless it already has data as
+   * new, or the tag is gone.
+   */
+  async refreshTag<T extends EntityType>({
+    tagName,
+    group,
+    sortValue,
+    entity,
+  }: {
+    tagName: string;
+    group?: string;
+    sortValue?: string;
+    entity: Entity<T>;
+  }): Promise<void> {
+    const tag = new TaggedEntity({
+      tagName,
+      group,
+      sortValue,
+      entityType: entity.entityType,
+      entityId: entity.entityId as string,
+    });
+
+    try {
+      await this.dynamodbClient.updateItem({
+        TableName: this.TABLE_NAME,
+        Key: tag.keys(),
+        UpdateExpression: 'SET #data = :data, #updatedAt = :updatedAt',
+        ConditionExpression: '#updatedAt < :updatedAt',
+        ExpressionAttributeNames: {
+          '#data': 'data',
+          '#updatedAt': 'updatedAt',
+        },
+        ExpressionAttributeValues: marshall(
+          { ':data': entity.data, ':updatedAt': entity.updatedAt },
+          { removeUndefinedValues: true },
+        ),
+      });
+    } catch (error) {
+      if (!isConditionFailed(error)) throw error;
+    }
+  }
+
   async listTags<T extends EntityType>({
     entityType,
     tagName,

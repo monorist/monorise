@@ -520,6 +520,56 @@ export class MutualRepository extends Repository {
   }
 
   /**
+   * Rewrites a new link's copy of one of its entities. Only while the copy is
+   * as the link was created, or older than the entity: one the replicator has
+   * refreshed since is left alone. The copy's `updatedAt` never goes back, so
+   * readers that keep the newer copy take this one.
+   */
+  async refreshCopy<
+    B extends Entity,
+    T extends Entity,
+    M extends Record<string, unknown>,
+  >(
+    link: Mutual<B, T, M>,
+    // Whose data: the linked entity's, or the one it's linked from.
+    side: 'entity' | 'byEntity',
+    entity: { data: unknown; updatedAt?: string },
+  ): Promise<void> {
+    const linkedAt = link.createdAt ?? '';
+    const entityStamp = entity.updatedAt ?? '';
+    const afterLink = new Date(Date.parse(linkedAt) + 1).toISOString();
+    const [PK, SK] =
+      side === 'entity'
+        ? [link.byFullEntityId, link.fullEntityId]
+        : [link.fullEntityId, link.byFullEntityId];
+
+    try {
+      await this.dynamodbClient.updateItem({
+        TableName: this.TABLE_NAME,
+        Key: { PK: { S: PK }, SK: { S: SK } },
+        UpdateExpression: 'SET #data = :data, #updatedAt = :updatedAt',
+        ConditionExpression:
+          'attribute_exists(PK) AND (#updatedAt = :linkedAt OR #updatedAt < :entityStamp)',
+        ExpressionAttributeNames: {
+          '#data': 'data',
+          '#updatedAt': 'updatedAt',
+        },
+        ExpressionAttributeValues: marshall(
+          {
+            ':data': entity.data,
+            ':updatedAt': entityStamp > afterLink ? entityStamp : afterLink,
+            ':linkedAt': linkedAt,
+            ':entityStamp': entityStamp,
+          },
+          { removeUndefinedValues: true },
+        ),
+      });
+    } catch (err) {
+      if ((err as Error)?.name !== 'ConditionalCheckFailedException') throw err;
+    }
+  }
+
+  /**
    * @description Resolves the live mutual and builds the TransactWriteItems that update its
    * `mutualData` on all three records, without writing them. `updateMutual` writes them on their
    * own; `TransactionService` folds them into a larger transaction. Throws `MUTUAL_IS_UNDEFINED`

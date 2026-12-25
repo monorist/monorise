@@ -64,6 +64,7 @@ describe('TransactionService — mutual operations', () => {
   it('runs an asEntity projection hook after the commit and before publishing', async () => {
     const projection = { entityType: 'enrollment', entityId: 'm1' };
     const mutualService = {
+      refreshNewLink: vi.fn(async () => undefined),
       prepareCreateMutual: vi.fn(async () => ({
         mutual: {
           mutualId: 'm1',
@@ -99,6 +100,7 @@ describe('TransactionService — mutual operations', () => {
 
   it('defaults a missing payload to an empty object', async () => {
     const mutualService = {
+      refreshNewLink: vi.fn(async () => undefined),
       prepareCreateMutual: vi.fn(async () => ({
         mutual: { mutualId: 'm1', data: {}, mutualData: {} },
         transactItems: [],

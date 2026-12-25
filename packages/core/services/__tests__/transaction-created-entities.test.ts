@@ -87,7 +87,10 @@ describe('createMutual with an entity created in the same transaction', () => {
       vi.fn(async () => {}) as never,
       { afterCreateEntityHook: vi.fn() } as never,
       {} as never,
-      { prepareCreateMutual } as never,
+      {
+        prepareCreateMutual,
+        refreshNewLink: vi.fn(async () => undefined),
+      } as never,
     );
 
     // The createMutual comes first: the order inside one transaction doesn't

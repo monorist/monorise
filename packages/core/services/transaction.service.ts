@@ -76,7 +76,8 @@ type ProcessedOperation = {
   items: TransactWriteItem[];
   events: PendingEvent[];
   // Work that must run after the commit and before events are published —
-  // today only an asEntity mutual's afterCreateEntityHook, matching the
+  // today a new mutual's refreshNewLink and, for an asEntity one,
+  // afterCreateEntityHook, matching the
   // order a standalone createMutual runs it in.
   afterCommit?: () => Promise<unknown>;
   resultEntry: TransactionResultEntry;
@@ -565,13 +566,18 @@ export class TransactionService {
           },
         },
       ],
-      afterCommit: entity
-        ? () =>
+      afterCommit: async () => {
+        const [refreshed, hook] = await Promise.allSettled([
+          this.requireMutualService(op).refreshNewLink(mutual),
+          entity &&
             this.entityServiceLifeCycle.afterCreateEntityHook(
               entity,
               mutualPayload,
-            )
-        : undefined,
+            ),
+        ]);
+        if (hook.status === 'rejected') throw hook.reason;
+        if (refreshed.status === 'rejected') throw refreshed.reason;
+      },
       resultEntry: {
         operation: 'createMutual',
         byEntityType: op.byEntityType,

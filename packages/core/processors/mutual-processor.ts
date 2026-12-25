@@ -14,6 +14,7 @@ import {
   reportFailures,
 } from '../helpers/event';
 import { resolveAsEntity } from '../services/mutual.service';
+import { refreshNewLinks } from '../services/refresh-new-links';
 import type { DependencyContainer } from '../services/DependencyContainer';
 import { EVENT } from '../types/event';
 
@@ -200,6 +201,10 @@ export const handler =
             return { entity, processedMutualData, parsedMutualData };
           };
 
+          // The links this event made, to check once they're all written.
+          // biome-ignore lint/suspicious/noExplicitAny: a link between any two types
+          const newLinks: Mutual<any, any, any>[] = [];
+
           const addEntities = await processEntities(
             addedEntityIds,
             async (id) => {
@@ -214,7 +219,7 @@ export const handler =
 
               if (!asEntity) {
                 // Unchanged path — existing configs (no `asEntity`) are completely unaffected.
-                await mutualRepository.createMutual(
+                const link = await mutualRepository.createMutual(
                   byEntityType,
                   byEntityId,
                   byEntity.data,
@@ -234,6 +239,7 @@ export const handler =
                     createAndUpdateDatetime: new Date(publishedAt),
                   },
                 );
+                newLinks.push(link);
                 return;
               }
 
@@ -306,6 +312,7 @@ export const handler =
               await dynamodbClient.transactWriteItems({
                 TransactItems: [...mutualTransactItems, ...entityTransactItems],
               });
+              newLinks.push(mutual);
 
               // `parsedMutualData` (the fuller, mutualDataSchema/finalSchema-shaped value), NOT
               // the narrowed `storedMutualData`: the hook parses what it's given with
@@ -356,11 +363,11 @@ export const handler =
               // twice, as events can. The link's mutualUpdatedAt is already
               // this event's, so there's nothing to update.
               const kept = storedMutuals.get(id);
-              if (
-                asEntity &&
-                kept?.mutualId &&
-                kept.createdAt === new Date(publishedAt).toISOString()
-              ) {
+              const madeByThisEvent =
+                kept?.createdAt === new Date(publishedAt).toISOString();
+              // The earlier attempt may have failed before checking it.
+              if (kept && madeByThisEvent) newLinks.push(kept);
+              if (asEntity && kept?.mutualId && madeByThisEvent) {
                 const [projection, { parsedMutualData }] = await Promise.all([
                   entityRepository.getEntity(asEntity, kept.mutualId, {
                     consistentRead: true,
@@ -468,6 +475,11 @@ export const handler =
               errorContext,
             );
           }
+
+          await refreshNewLinks(
+            { entityRepository, mutualRepository },
+            newLinks,
+          );
 
           await publishEvent({
             event: EVENT.CORE.ENTITY_MUTUAL_PROCESSED,
