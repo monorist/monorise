@@ -3,10 +3,11 @@ import type { z } from 'zod';
 export type WhereOperator =
   | { $eq: string | number | boolean }
   | { $ne: string | number | boolean }
-  | { $gt: number }
-  | { $lt: number }
-  | { $gte: number }
-  | { $lte: number }
+  // Numbers, or strings such as ISO times, which DynamoDB compares in order.
+  | { $gt: number | string }
+  | { $lt: number | string }
+  | { $gte: number | string }
+  | { $lte: number | string }
   | { $exists: boolean }
   | { $beginsWith: string };
 
