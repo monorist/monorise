@@ -2,10 +2,7 @@ import { TransactionCanceledException } from '@aws-sdk/client-dynamodb';
 import { Hono } from 'hono';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Entity as EntityType, createEntityConfig } from '../../../base';
-import {
-  ENTITY_REPLICATION_INDEX,
-  MUTUAL_REPLICATION_INDEX,
-} from '../../configs/service.config';
+import { ENTITY_REPLICATION_INDEX } from '../../configs/service.config';
 import { setupCommonRoutes } from '../../controllers/setupRoutes';
 import { StandardErrorCode } from '../../errors/standard-error';
 import {
@@ -307,17 +304,21 @@ describe('deleting an entity frees its unique values', () => {
     await repo.deleteEntity(USER, first);
     const second = await createUser('gus');
 
-    const removal = (PK: string) => ({
+    const removal = (PK: string, OldImage?: Record<string, unknown>) => ({
       eventName: 'REMOVE',
       dynamodb: {
         Keys: { PK: { S: PK }, SK: { S: '#METADATA#' } },
         SequenceNumber: PK,
+        OldImage,
       },
     });
     // The entity's removal, then that of the mutual it takes with it.
-    for (const PK of [removedPk, mutual.mainPk]) {
+    for (const event of [
+      removal(removedPk),
+      removal(mutual.mainPk, mutual.toItem()),
+    ]) {
       const result = await replicationHandler(container)({
-        Records: [removal(PK)],
+        Records: [event],
       } as never);
       expect(result.batchItemFailures).toEqual([]);
     }
@@ -325,9 +326,19 @@ describe('deleting an entity frees its unique values', () => {
     expect(await replicas(ENTITY_REPLICATION_INDEX, 'R1PK', removedPk)).toEqual(
       [],
     );
-    expect(
-      await replicas(MUTUAL_REPLICATION_INDEX, 'R2PK', mutual.mainPk),
-    ).toEqual([]);
+    // The mutual's rows aren't in the mutual index, so look by key.
+    for (const [PK, SK] of [
+      [mutual.mainPk, '#METADATA#'],
+      [mutual.byFullEntityId, mutual.fullEntityId],
+      [mutual.fullEntityId, mutual.byFullEntityId],
+    ]) {
+      const row = await dynamodbClient.getItem({
+        TableName: TABLE_NAME,
+        Key: { PK: { S: PK }, SK: { S: SK } },
+        ConsistentRead: true,
+      });
+      expect(row.Item).toBeUndefined();
+    }
     expect((await uniqueRow('gus'))?.R1PK?.S).toBe(
       `${MockEntityType.USER}#${second}`,
     );
