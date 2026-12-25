@@ -1,0 +1,229 @@
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
+import { z } from 'zod';
+import {
+  type Entity as EntityType,
+  createEntityConfig,
+  createMutualConfig,
+} from '../../../base';
+import { StandardError, StandardErrorCode } from '../../errors/standard-error';
+import {
+  createDynamoDbClient,
+  createTestTable,
+  deleteTestTable,
+  getTableName,
+} from '../../helpers/test/test-utils';
+import { handler } from '../../processors/mutual-processor';
+import { DependencyContainer } from '../../services/DependencyContainer';
+
+// A relationship event can name an entity deleted since. No retry can link
+// it, so the event must finish, not end up in the dead-letter queue.
+const TABLE_NAME = getTableName();
+const client = createDynamoDbClient();
+const type = (name: string) => name as unknown as EntityType;
+const ITEM = type('item');
+const BOX = type('box');
+const SHELF = type('shelf');
+const SLOT = type('slot');
+
+const schema = z.object({ title: z.string() }).partial();
+const field = (from: EntityType, asEntity?: object) => ({
+  mutualSchema: z.object({ itemIds: z.string().array() }).partial(),
+  mutualFields: {
+    itemIds: {
+      entityType: ITEM,
+      mutual: createMutualConfig({
+        entities: [from, ITEM],
+        ...(asEntity ? { asEntity } : { mutualDataSchema: z.object({}) }),
+      } as never),
+    },
+  },
+});
+const slot = createEntityConfig({
+  name: 'slot',
+  displayName: 'Slot',
+  baseSchema: schema,
+});
+const container = new DependencyContainer({
+  EntityConfig: {
+    item: createEntityConfig({
+      name: 'item',
+      displayName: 'Item',
+      baseSchema: schema,
+    }),
+    // Links to items plainly.
+    box: createEntityConfig({
+      name: 'box',
+      displayName: 'Box',
+      baseSchema: schema,
+      mutual: field(BOX),
+    } as never),
+    // Each of its links to an item is a slot entity too.
+    shelf: createEntityConfig({
+      name: 'shelf',
+      displayName: 'Shelf',
+      baseSchema: schema,
+      mutual: field(SHELF, slot),
+    } as never),
+    slot,
+  } as unknown as Record<EntityType, ReturnType<typeof createEntityConfig>>,
+  AllowedEntityTypes: [ITEM, BOX, SHELF, SLOT],
+  EmailAuthEnabledEntities: [],
+  tableName: TABLE_NAME,
+});
+// biome-ignore lint/suspicious/noExplicitAny: test injection
+type Sent = { event: any; payload: any };
+let sent: Sent[] = [];
+let failSending: ((e: Sent) => boolean) | undefined;
+// biome-ignore lint/suspicious/noExplicitAny: test injection
+(container as any)._instanceCache.set('DynamoDB', client);
+// biome-ignore lint/suspicious/noExplicitAny: test injection
+(container as any)._publishEvent = async (e: Sent) => {
+  if (failSending?.(e)) throw new Error('not sent');
+  sent.push(e);
+};
+
+const { entityRepository, mutualRepository } = container;
+const create = async (entityType: EntityType) =>
+  (await entityRepository.createEntity(entityType, { title: 'x' }))
+    .entityId as string;
+const event = (from: EntityType, fromId: string, mutualIds: string[]) => ({
+  byEntityType: from,
+  byEntityId: fromId,
+  entityType: ITEM,
+  field: 'itemIds',
+  mutualIds,
+  publishedAt: new Date().toISOString(),
+});
+const run = async (detail: object) =>
+  (
+    await handler(container)({
+      Records: [{ messageId: 'm', body: JSON.stringify({ detail }) }],
+    } as never)
+  ).batchItemFailures;
+const linkedItems = async (from: EntityType, fromId: string) =>
+  (
+    await mutualRepository.listEntitiesByEntity(from, fromId, ITEM, {
+      consistentRead: true,
+    })
+  ).items.map((link) => link.entityId);
+
+describe('a relationship event naming an entity that no longer exists', () => {
+  beforeAll(async () => {
+    await createTestTable(TABLE_NAME, client);
+  }, 60000);
+
+  afterAll(async () => {
+    await deleteTestTable(TABLE_NAME, client);
+  }, 60000);
+
+  beforeEach(() => {
+    sent = [];
+    failSending = undefined;
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    ['a plain link', BOX],
+    ['an asEntity link', SHELF],
+  ])('finishes for %s, and links the others', async (_name, from) => {
+    const [fromId, kept, deleted] = await Promise.all([
+      create(from),
+      create(ITEM),
+      create(ITEM),
+    ]);
+    await entityRepository.deleteEntity(ITEM, deleted);
+
+    expect(await run(event(from, fromId, [deleted, kept]))).toEqual([]);
+    expect(await linkedItems(from, fromId)).toEqual([kept]);
+  });
+
+  it.each([
+    ['a plain link', BOX],
+    ['an asEntity link', SHELF],
+  ])(
+    'finishes for %s when the entity it is about is the one gone',
+    async (_name, from) => {
+      const [fromId, itemId] = await Promise.all([create(from), create(ITEM)]);
+      await entityRepository.deleteEntity(from, fromId);
+
+      expect(await run(event(from, fromId, [itemId]))).toEqual([]);
+      expect(await linkedItems(from, fromId)).toEqual([]);
+    },
+  );
+
+  it('finishes on a retry when the item was deleted after an asEntity link was made', async () => {
+    const [shelfId, itemId] = await Promise.all([create(SHELF), create(ITEM)]);
+    const detail = event(SHELF, shelfId, [itemId]);
+    // The first attempt makes the link and its slot, then fails.
+    failSending = (e) => e.payload.entityType === SLOT;
+    expect(await run(detail)).toHaveLength(1);
+    expect(await linkedItems(SHELF, shelfId)).toEqual([itemId]);
+    failSending = undefined;
+    await entityRepository.deleteEntity(ITEM, itemId);
+
+    expect(await run(detail)).toEqual([]);
+    expect(await linkedItems(SHELF, shelfId)).toEqual([]);
+  });
+
+  it("finishes for a transaction's relationship field", async () => {
+    const itemId = await create(ITEM);
+    await entityRepository.deleteEntity(ITEM, itemId);
+    await container.transactionService.executeTransaction([
+      {
+        operation: 'createEntity',
+        entityType: BOX,
+        payload: { title: 'x', itemIds: [itemId] },
+      },
+    ] as never);
+    const linking = sent.find((e) => e.payload.field === 'itemIds');
+
+    expect(linking).toBeDefined();
+    expect(await run(linking?.payload)).toEqual([]);
+  });
+
+  it.each([
+    ['the item', ITEM],
+    ['the box', BOX],
+  ])(
+    'still links when an eventually consistent read misses %s',
+    async (_name, missed) => {
+      const [boxId, itemId] = await Promise.all([create(BOX), create(ITEM)]);
+      const getEntity = entityRepository.getEntity.bind(entityRepository);
+      vi.spyOn(entityRepository, 'getEntity').mockImplementation((async (
+        entityType: EntityType,
+        id: string,
+        opts?: { consistentRead?: boolean },
+      ) => {
+        if (entityType === missed && !opts?.consistentRead) {
+          throw new StandardError(StandardErrorCode.ENTITY_IS_UNDEFINED, '');
+        }
+        return getEntity(entityType, id, opts);
+      }) as never);
+
+      expect(await run(event(BOX, boxId, [itemId]))).toEqual([]);
+      expect(await linkedItems(BOX, boxId)).toEqual([itemId]);
+    },
+  );
+
+  it('still fails when an entity could not be read', async () => {
+    const [boxId, itemId] = await Promise.all([create(BOX), create(ITEM)]);
+    const getEntity = entityRepository.getEntity.bind(entityRepository);
+    vi.spyOn(entityRepository, 'getEntity').mockImplementation((async (
+      entityType: EntityType,
+      ...rest: [string]
+    ) => {
+      if (entityType === ITEM) throw new Error('throttled');
+      return getEntity(entityType, ...rest);
+    }) as never);
+
+    expect(await run(event(BOX, boxId, [itemId]))).toHaveLength(1);
+  });
+});
