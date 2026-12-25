@@ -31,6 +31,16 @@ const processEntities = async (
   action: (id: string) => Promise<void>,
 ) => Promise.allSettled(entityIds.map(action));
 
+// A write the event is too old to make: its conditions compare the link's
+// mutualUpdatedAt with the event's time. A transaction cancelled for any
+// other reason, such as another write to the same link at that moment, wrote
+// nothing and has to be retried.
+const isConditionFailed = (err: unknown) =>
+  err instanceof TransactionCanceledException &&
+  !!err.CancellationReasons?.some(
+    ({ Code }) => Code === 'ConditionalCheckFailed',
+  );
+
 // How long a lock outlives the worker that holds it. Lambda stops a worker
 // at its deadline, so no worker still runs once its lock expires, and a
 // retry of a timed-out worker's event can then take it.
@@ -423,7 +433,7 @@ export const handler =
               (res) =>
                 res.status === 'rejected' &&
                 !(
-                  res.reason instanceof TransactionCanceledException ||
+                  isConditionFailed(res.reason) ||
                   (res.reason instanceof StandardError &&
                     res.reason.code === StandardErrorCode.MUTUAL_NOT_FOUND)
                 ),
