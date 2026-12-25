@@ -16,6 +16,7 @@ import { Entity, type EntityRepository } from '../data/Entity';
 import type { EventUtils } from '../data/EventUtils';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
 import type { publishEvent as publishEventType } from '../helpers/event';
+import { hasTags } from '../helpers/has-tags';
 import { retryOnConflict } from '../helpers/retry-on-conflict';
 import { toPartialUpdateSchema } from '../helpers/update-schema';
 import type { EventDetail } from '../types/event';
@@ -378,6 +379,7 @@ export class TransactionService {
               payload: {
                 entityType: op.entityType,
                 entityId: op.entityId,
+                hasTags: hasTags(this.EntityConfig, op.entityType),
                 publishedAt: updatedAt,
               },
             },
@@ -956,6 +958,7 @@ export class TransactionService {
         entityType: entity.entityType,
         entityId: entity.entityId,
         data: entity.data,
+        hasTags: hasTags(this.EntityConfig, entity.entityType),
         publishedAt,
       },
     });
@@ -1019,6 +1022,7 @@ export class TransactionService {
       payload: {
         entityType: op.entityType,
         entityId: op.entityId,
+        hasTags: hasTags(this.EntityConfig, op.entityType),
         publishedAt: updatedAt,
       },
     });

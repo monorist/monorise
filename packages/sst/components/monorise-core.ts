@@ -336,6 +336,9 @@ export class MonoriseCore {
           EVENT.CORE.ENTITY_CREATED.DetailType,
           EVENT.CORE.ENTITY_UPDATED.DetailType,
         ],
+        // Not the events of entity types without tags. One that doesn't say,
+        // from an older Core or an app's own code, is still delivered.
+        detail: { hasTags: [true, { exists: false }] },
       },
     });
 

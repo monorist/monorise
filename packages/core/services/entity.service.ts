@@ -16,6 +16,7 @@ import {
   ignoreEventNotSent,
   type publishEvent as publishEventType,
 } from '../helpers/event';
+import { hasTags } from '../helpers/has-tags';
 import { toPartialUpdateSchema } from '../helpers/update-schema';
 import type { EventDetailBody as MutualProcessorEventDetailBody } from '../processors/mutual-processor';
 import { EVENT } from '../types/event';
@@ -183,6 +184,7 @@ export class EntityService {
         entityType,
         entityId,
         data: entity.data,
+        hasTags: hasTags(this.EntityConfig, entityType),
         publishedAt: entity.updatedAt || new Date().toISOString(),
       },
     }).catch(ignoreEventNotSent);
@@ -372,6 +374,7 @@ export class EntityService {
           entityType,
           entityId,
           data: entity.data,
+          hasTags: hasTags(this.EntityConfig, entityType),
           publishedAt: entity.updatedAt || new Date().toISOString(),
         },
       }).catch(ignoreEventNotSent);

@@ -52,7 +52,7 @@ With `eventDelivery: 'direct'`, there is no SQS queue: EventBridge invokes the L
 ### Key behaviors
 
 - **Mutual processor**: creates/updates/removes relationship items in both directions with conditional checks and locking.
-- **Tag processor**: calculates tag diffs and syncs tag items.
+- **Tag processor**: calculates tag diffs and syncs tag items. Its rule skips events with `hasTags: false`, which Core sets on `entity-created` and `entity-updated` for entity types without tags.
 - **Tree processor**: walks configured relationship paths and publishes derived mutual updates.
 - **Replication processor**: keeps denormalized copies aligned via stream updates (uses replication indexes).
 - **Analytics delivery**: captures canonical stream changes into durable S3 history and refreshes Athena current-state tables daily when enabled.
