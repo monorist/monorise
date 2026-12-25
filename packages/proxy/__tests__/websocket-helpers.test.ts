@@ -41,6 +41,34 @@ describe('WebSocket helpers', () => {
     });
   });
 
+  it('encodes the IDs in a path', async () => {
+    fetchMock.mockImplementation(async () => new Response('{}'));
+
+    await generateWebSocketTicket({
+      entityType: 'workspace' as never,
+      entityId: 'a b@c',
+    });
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      'https://api.example.test/core/ws/ticket/workspace/a%20b%40c',
+    );
+  });
+
+  it.each(['', '.', '..', '../user', 'a\\b', 'a?b', 'a#b', 'a%2Fb', undefined])(
+    'refuses %j as an ID',
+    async (id) => {
+      await expect(
+        generateWebSocketTicket({
+          entityType: 'workspace' as never,
+          entityId: id as string,
+        }),
+      ).rejects.toThrow('Invalid entityId');
+      await expect(
+        closeWebSocketConnections({ subscriberId: id as string }),
+      ).rejects.toThrow('Invalid subscriberId');
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
+
   it("closes a subscriber's connections with the API key", async () => {
     fetchMock.mockResolvedValue(new Response(JSON.stringify({ closed: 2 })));
 

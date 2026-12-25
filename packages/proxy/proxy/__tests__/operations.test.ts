@@ -46,6 +46,116 @@ const operations = (method: string, url: string, body?: unknown) => {
   return result.operations;
 };
 
+describe('parseOperations: a deployed Core reads the path decoded once', () => {
+  // API Gateway decodes the path, then Core parses it as a URL and decodes each
+  // segment. A rule must see the ID that comes out of that.
+  const asCoreReadsIt = (path: string) =>
+    new URL(`http://core${decodeURIComponent(path)}`).pathname
+      .split('/')
+      .slice(1)
+      .map((segment) => {
+        try {
+          return decodeURIComponent(segment);
+        } catch {
+          return segment; // as Core's router does
+        }
+      });
+
+  it.each([
+    ['another ID, encoded twice', 'adm%69n'],
+    ['a longer path', 'x\\..\\..\\..\\app\\pay'],
+    ['a query', 'o1?latest=true'],
+    ['a fragment', 'o1#x'],
+    ['a control character', 'o\t1'],
+    ['a space at its end', 'o1 '],
+    ['the segment before', '..'],
+    ['the same segment', '.'],
+  ])('refuses an ID that becomes %s', (_what, id) => {
+    // As the client encodes it, dots included.
+    const segment = encodeURIComponent(id).replaceAll('.', '%2E');
+    const path = `/entity/order/${segment}`;
+    expect(asCoreReadsIt(path)).not.toEqual(['entity', 'order', id]);
+
+    const refused = { ok: false, status: 400, message: 'Malformed path' };
+    for (const each of [
+      path,
+      `/mutual/order/${segment}/item`,
+      `/app/${segment}`,
+    ]) {
+      expect(
+        parseOperations({
+          method: 'GET',
+          path: each,
+          searchParams: new URLSearchParams(),
+          body: undefined,
+          entityConfig,
+        }),
+      ).toEqual(refused);
+    }
+  });
+
+  it.each(['a b', 'ann@x.com', 'a:b', 'a+b', 'é', 'a&b=c', '50%', 'v1.2'])(
+    'takes an ID that comes out the same: %s',
+    (id) => {
+      const path = `/entity/order/${encodeURIComponent(id)}`;
+      expect(asCoreReadsIt(path)).toEqual(['entity', 'order', id]);
+      expect(operations('GET', path)).toMatchObject([{ entityId: id }]);
+    },
+  );
+
+  // A rule may look up an ID from a body with `core.get`.
+  it.each<[string, string, string, unknown]>([
+    ['a create', 'POST', '/entity/order', { entityId: 'mine?x' }],
+    [
+      'a relationship field',
+      'PATCH',
+      '/entity/learner/u1',
+      { courseIds: ['c1', 'mine?x'] },
+    ],
+    [
+      'a transaction entry',
+      'POST',
+      '/transaction',
+      {
+        operations: [
+          {
+            operation: 'updateEntity',
+            entityType: 'order',
+            entityId: 'mine?x',
+            payload: {},
+          },
+        ],
+      },
+    ],
+    [
+      "a transaction entry's owner",
+      'POST',
+      '/transaction',
+      {
+        operations: [
+          {
+            operation: 'deleteMutual',
+            byEntityType: 'user',
+            byEntityId: 'mine?x',
+            entityType: 'order',
+            entityId: 'o1',
+          },
+        ],
+      },
+    ],
+  ])('refuses such an ID in %s', (_what, method, path, body) => {
+    expect(
+      parseOperations({
+        method,
+        path,
+        searchParams: new URLSearchParams(),
+        body,
+        entityConfig,
+      }),
+    ).toMatchObject({ ok: false, status: 400 });
+  });
+});
+
 describe('parseOperations: entities', () => {
   it.each<[string, string, unknown, unknown[]]>([
     [

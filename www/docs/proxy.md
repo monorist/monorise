@@ -355,6 +355,7 @@ An allowed result also has the `caller`, `session` and `operations`; a refused o
 | 400 | `{ code: 'BAD_REQUEST' }` | Proxy | A body that isn't JSON, a malformed transaction, an `entityId` that isn't a string, or a path with an empty segment or an encoded `/` |
 | 403 | `{ code: 'FORBIDDEN', message: "No proxy rule for delete on 'order'" }` | Proxy | No rule matches an operation |
 | 403 | `{ code: 'FORBIDDEN', message: "Proxy rule refused delete on 'order'" }` | Proxy | A rule didn't return `true` |
+| 403 | `{ code: 'CROSS_SITE_REQUEST' }` | Proxy | A `POST` from another origin that isn't sent as `application/json` (see [below](#requests-from-other-sites)) |
 | 500 | `{ code: 'PROXY_MISCONFIGURED' }` | Proxy | The caller has no key, or Core has no URL |
 | 500 | `{ code: 'PROXY_ERROR', message: "The rule for get on 'order' threw" }` | Proxy | `authenticate`, `caller` or a rule threw; the error is logged |
 | 502 | `{ code: 'BAD_GATEWAY' }` | Proxy | Core is unreachable |
@@ -363,6 +364,19 @@ An allowed result also has the `caller`, `session` and `operations`; a refused o
 The proxy forwards only `content-type`, `accept`, `accept-language` and `x-request-id`, and sets `x-api-key` itself. Cookies, `authorization`, and any key the browser sends never reach Core.
 
 Every response carries `cache-control: private, no-store` unless Core set its own. A response depends on who asked, so a CDN in front of the app must never serve it to the next user of the same URL.
+
+The proxy also answers 400 to a path that a deployed Core would read as another ID or route than your rules checked: one with an encoded `\`, `?`, `#` or control character in a segment, a `%` followed by two hex digits, or a space at its end. API Gateway decodes a path before Core reads it. An `entityId` or `byEntityId` in a body, or an ID listed in a relationship field, is refused in the same way, so a rule can look one up with `core.get`. The proxy can't check other values in a `payload`, such as those of a field with `toMutualIds`, so check those before you put them in a path.
+
+This applies to unique lookups too: a value such as the email `a#b@x.com` can't be looked up by path.
+
+### Requests from other sites
+
+A page on another site can make a visitor's browser send your app a form, plain text or an empty `POST`, with the visitor's cookies if they allow it. The proxy refuses those on Core's own routes. JSON, and any `PUT`, `PATCH` or `DELETE`, is still taken from another origin, since a browser sends it only after your app's CORS settings allow it. Servers, and pages of your own origin, are unaffected.
+
+Two things stay yours:
+
+- **Cookies.** Set `SameSite=Lax` or `Strict` on the session cookie.
+- **Custom routes.** `/app/*` still takes other bodies from other sites, for uses such as payment callbacks. A custom route that acts on the visitor's session should check the request's origin in its rule.
 
 ## Moving from `proxy-request.ts`
 

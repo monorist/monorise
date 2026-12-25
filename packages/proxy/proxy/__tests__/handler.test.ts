@@ -105,6 +105,111 @@ const read = async (response: Response) => ({
   body: await response.json(),
 });
 
+describe('createProxyHandler: cross-site writes', () => {
+  const path = '/api/core/entity/order';
+  const write = async (
+    headers: Record<string, string>,
+    {
+      method = 'POST',
+      body = '{"total":1}' as string | undefined,
+      to = path,
+    } = {},
+  ) => {
+    // A string body gets text/plain, as in a browser, unless a type is given.
+    const sent = new Request(`http://app.example.com${to}`, {
+      method,
+      headers: { cookie: 'hirer-cookie', ...headers },
+      body,
+    });
+    return read(await proxy.handle(sent));
+  };
+  const refused = {
+    status: 403,
+    body: {
+      code: 'CROSS_SITE_REQUEST',
+      message:
+        'A POST from another origin must send content-type: application/json',
+    },
+  };
+  const json = { 'content-type': 'application/json' };
+
+  it.each([
+    ['plain text', { 'sec-fetch-site': 'cross-site' }],
+    ['plain text from a sibling subdomain', { 'sec-fetch-site': 'same-site' }],
+    [
+      'a form',
+      {
+        'sec-fetch-site': 'cross-site',
+        'content-type': 'application/x-www-form-urlencoded',
+      },
+    ],
+    [
+      'a type that only mentions JSON',
+      {
+        'sec-fetch-site': 'cross-site',
+        'content-type': 'text/plain; application/json',
+      },
+    ],
+    ['plain text from an older browser', { origin: 'https://evil.example' }],
+    ['plain text from a sandboxed page', { origin: 'null' }],
+  ])('refuses %s', async (_what, headers) => {
+    expect(await write(headers as Record<string, string>)).toEqual(refused);
+    expect(coreFetch).not.toHaveBeenCalled();
+  });
+
+  it.each(['PUT', 'PATCH', 'DELETE'])(
+    'forwards a %s with no body, which a browser always asks about first',
+    async (method) => {
+      // axios drops content-type when there is no body.
+      const res = await write(
+        { 'sec-fetch-site': 'cross-site' },
+        { method, body: undefined, to: `${path}/o1` },
+      );
+      expect(res.status).toBe(200);
+    },
+  );
+
+  it('refuses a cross-site POST with no body', async () => {
+    expect(
+      await write({ 'sec-fetch-site': 'cross-site' }, { body: undefined }),
+    ).toEqual(refused);
+  });
+
+  it.each([
+    [
+      'JSON the browser asked about first',
+      { 'sec-fetch-site': 'cross-site', ...json },
+    ],
+    ['the same origin', { 'sec-fetch-site': 'same-origin' }],
+    [
+      'the same origin, from an older browser',
+      { origin: 'http://app.example.com' },
+    ],
+    [
+      'the same origin, behind a reverse proxy',
+      { origin: 'https://shop.example', 'x-forwarded-host': 'shop.example' },
+    ],
+    [
+      'the same origin, behind several proxies',
+      {
+        origin: 'https://shop.example',
+        'x-forwarded-host': 'shop.example, internal.example',
+      },
+    ],
+    ['a server', {}],
+  ])('forwards a write from %s', async (_what, headers) => {
+    expect((await write(headers as Record<string, string>)).status).toBe(200);
+  });
+
+  it('leaves custom routes to take cross-site forms', async () => {
+    const res = await write(
+      { 'sec-fetch-site': 'cross-site' },
+      { to: '/api/core/app/invite-casting', body: '{"hirerId":"h1"}' },
+    );
+    expect(res.status).toBe(200);
+  });
+});
+
 describe('createProxyHandler: forwarding', () => {
   it("forwards to Core under /core with the caller's key and the query string", async () => {
     await proxy.handle(

@@ -1,4 +1,5 @@
 import type { Entity } from '@monorise/base';
+import { changesOnTheWay } from './proxy/path-segment';
 
 interface GenerateTicketOptions {
   /** The feed's entity: the connection receives changes around it. */
@@ -56,6 +57,17 @@ const getApiKey = (): string => {
 };
 
 /**
+ * One segment of a Core path. An ID from a request could otherwise change
+ * which route the full key calls.
+ */
+const pathSegment = (name: string, value: unknown): string => {
+  if (typeof value !== 'string' || !value || changesOnTheWay(value)) {
+    throw new Error(`Invalid ${name}: ${JSON.stringify(value)}`);
+  }
+  return encodeURIComponent(value);
+};
+
+/**
  * Generate a WebSocket ticket for entity feed subscriptions.
  * Call this from your proxy route (e.g., Next.js API route) after validating auth.
  * A WebSocket connects only with a ticket, which is used once and expires
@@ -90,7 +102,7 @@ export const generateWebSocketTicket = async (
     // `/core` is monorise's own Hono basePath (packages/core/handles/app.ts),
     // not part of API_BASE_URL -- the React default endpoint spells the same
     // path as `/api/core/ws/ticket/...`.
-    `${apiBaseUrl}/core/ws/ticket/${entityType}/${entityId}`,
+    `${apiBaseUrl}/core/ws/ticket/${pathSegment('entityType', entityType)}/${pathSegment('entityId', entityId)}`,
     {
       method: 'POST',
       headers: {
@@ -129,7 +141,7 @@ export const closeWebSocketConnections = async (options: {
   const apiKey = getApiKey();
 
   const response = await fetch(
-    `${apiBaseUrl}/core/ws/subscriber/${encodeURIComponent(options.subscriberId)}/connections`,
+    `${apiBaseUrl}/core/ws/subscriber/${pathSegment('subscriberId', options.subscriberId)}/connections`,
     {
       method: 'DELETE',
       headers: { ...(apiKey && { 'x-api-key': apiKey }) },
