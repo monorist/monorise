@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { databaseArns, tableArns, workgroupArn } from './analytics-permissions';
 
 type ManifestColumn = {
   name: string;
@@ -42,6 +43,11 @@ export type AnalyticsArgs = {
   /** Omit or set false to leave analytics disabled. */
   enabled?: boolean;
   resources?: SuppliedAnalyticsResources;
+  /**
+   * Other Glue databases your queries, views and models read. The functions
+   * that run them can read only the analytics database otherwise.
+   */
+  readableGlueDatabases?: $util.Input<string>[];
   fields?: { omit?: string[] };
   partitions?: Record<string, 'day' | 'hour'>;
   /** Required when `fromTableName` is used because DynamoDB does not expose PITR through table metadata. */
@@ -230,6 +236,24 @@ export class Analytics {
     this.glueDatabase = args.resources?.glueDatabase ?? { name: managedDatabase!.name };
     this.workgroup = args.resources?.workgroup ?? { name: managedWorkgroup!.name };
 
+    // Each function runs queries in this workgroup. It reads this database and
+    // the ones the app names, and writes this one only.
+    const readTables = ['glue:GetTable', 'glue:GetTables', 'glue:GetPartition', 'glue:GetPartitions', 'glue:BatchGetPartition'];
+    const names = $resolve({
+      scope: {
+        partition: aws.getPartitionOutput().partition,
+        region: aws.getRegionOutput().region,
+        account: aws.getCallerIdentityOutput().accountId,
+      },
+      workgroup: this.workgroup.name,
+      database: this.glueDatabase.name,
+      others: args.readableGlueDatabases ?? [],
+    });
+    const workgroup = names.apply(({ scope, workgroup }) => workgroupArn(scope, workgroup));
+    const databases = names.apply(({ scope, database, others }) => databaseArns(scope, [database, ...others]));
+    const readableTables = names.apply(({ scope, database, others }) => tableArns(scope, [database, ...others]));
+    const ownTables = names.apply(({ scope, database }) => tableArns(scope, [database]));
+
     if (args.queryApi?.enabled !== false && args.queryApi) {
       validateQueries(args.queryApi.queries);
       const queryKeys = new sst.Secret('ANALYTICS_API_KEYS', '["analytics-secret-1", "analytics-secret-2"]');
@@ -256,16 +280,19 @@ export class Analytics {
           ANALYTICS_ATHENA_OUTPUT: $interpolate`s3://${this.bucket.name}/athena-results/`,
         },
         permissions: [
-          { actions: ['athena:StartQueryExecution', 'athena:GetQueryExecution', 'athena:GetQueryResults', 'athena:StopQueryExecution'], resources: ['*'] },
-          { actions: ['glue:GetDatabase', 'glue:GetDatabases', 'glue:GetTable', 'glue:GetTables'], resources: ['*'] },
+          { actions: ['athena:StartQueryExecution', 'athena:GetQueryExecution', 'athena:GetQueryResults', 'athena:StopQueryExecution'], resources: [workgroup] },
+          { actions: ['glue:GetDatabase', 'glue:GetDatabases'], resources: databases },
+          { actions: readTables, resources: readableTables },
           { actions: ['s3:GetBucketLocation', 's3:GetObject', 's3:ListBucket', 's3:PutObject'], resources: [this.bucket.arn, $interpolate`${this.bucket.arn}/*`] },
         ],
       });
     }
 
     const athenaPermissions = [
-      { actions: ['athena:StartQueryExecution', 'athena:GetQueryExecution'], resources: ['*'] },
-      { actions: ['glue:GetDatabase', 'glue:GetDatabases', 'glue:GetTable', 'glue:GetTables', 'glue:CreateTable', 'glue:UpdateTable'], resources: ['*'] },
+      { actions: ['athena:StartQueryExecution', 'athena:GetQueryExecution'], resources: [workgroup] },
+      { actions: ['glue:GetDatabase', 'glue:GetDatabases'], resources: databases },
+      { actions: readTables, resources: readableTables },
+      { actions: ['glue:CreateTable', 'glue:UpdateTable'], resources: ownTables },
       { actions: ['s3:GetBucketLocation', 's3:GetObject', 's3:ListBucket', 's3:PutObject', 's3:DeleteObject'], resources: [this.bucket.arn, $interpolate`${this.bucket.arn}/*`] },
     ];
     if (args.models) {
@@ -366,8 +393,9 @@ export class Analytics {
           ANALYTICS_ATHENA_OUTPUT: $interpolate`s3://${this.bucket.name}/athena-results/`,
         },
         permissions: [
-          { actions: ['athena:StartQueryExecution', 'athena:GetQueryExecution', 'athena:GetQueryResults'], resources: ['*'] },
-          { actions: ['glue:GetDatabase', 'glue:GetDatabases', 'glue:GetTable', 'glue:GetTables', 'glue:CreateTable', 'glue:UpdateTable'], resources: ['*'] },
+          { actions: ['athena:StartQueryExecution', 'athena:GetQueryExecution', 'athena:GetQueryResults'], resources: [workgroup] },
+          { actions: ['glue:GetDatabase', 'glue:GetDatabases'], resources: databases },
+          { actions: ['glue:GetTable', 'glue:GetTables', 'glue:CreateTable', 'glue:UpdateTable'], resources: ownTables },
           { actions: ['s3:GetBucketLocation', 's3:GetObject', 's3:PutObject', 's3:ListBucket'], resources: [this.bucket.arn, $interpolate`${this.bucket.arn}/*`] },
         ],
       },

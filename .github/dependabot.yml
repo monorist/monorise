@@ -1,0 +1,12 @@
+# Keeps the actions, which are pinned by commit, up to date. Dependabot reads
+# this file from the default branch.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: dev
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ['*']

@@ -1004,3 +1004,36 @@ describe('createProxyHandler: frameworks', () => {
     );
   });
 });
+
+describe('createProxyHandler: an open proxy in production', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+  const open = { config, apiKey: 'admin-key', rules: { '*': allow } };
+
+  it('warns, and still forwards', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.stubEnv('NODE_ENV', 'production');
+    const handler = createProxyHandler({
+      ...open,
+      apiBaseUrl: 'https://core.example.com',
+    });
+
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).toContain('without signing anyone in');
+    const res = await handler.handle(request('GET', '/api/core/entity/order'));
+    expect(res.status).toBe(200);
+  });
+
+  it('says nothing in development, or once it checks anything', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.stubEnv('NODE_ENV', 'development');
+    createProxyHandler(open);
+    vi.stubEnv('NODE_ENV', 'production');
+    createProxyHandler({ ...open, authenticate: () => ({ id: 'u1' }) });
+    createProxyHandler({ ...open, rules: { order: allow } });
+
+    expect(warn).not.toHaveBeenCalled();
+  });
+});
