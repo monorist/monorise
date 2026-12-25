@@ -79,7 +79,9 @@ describe('conflict status', () => {
 
   it('answers 409 for a relationship write that lost a race', async () => {
     const res = await send(
-      app({ createMutual: failingWith(StandardErrorCode.TRANSACTION_CONFLICT) }),
+      app({
+        createMutual: failingWith(StandardErrorCode.TRANSACTION_CONFLICT),
+      }),
       'POST',
       '/mutual/user/u1/team/t1',
     );

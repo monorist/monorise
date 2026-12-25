@@ -97,4 +97,6 @@ if ($app.stage !== 'production') {
 }
 ```
 
-Internal server errors are always logged, with or without the flag.
+Internal server errors are always logged, with or without the flag. They name the records involved by ID, with field names, error messages and codes. The fields' values appear only with the flag on, as their type otherwise: `"email": "[string]"`.
+
+One line always carries values: `[monorise] EVENT_NOT_SENT` holds the event's whole payload, since it's the only copy left to send again. Give the log groups of Core's functions a retention and access that suit the data you store.

@@ -52,6 +52,7 @@ import {
   resolveLegacyAdjustmentConstraints,
   resolveUpdateCondition,
 } from './resolve-condition';
+import { forLog } from '../helpers/debug';
 
 const MAX_TRANSACTION_ITEMS = 100;
 
@@ -369,7 +370,7 @@ export class TransactionService {
       if (result.status === 'rejected') {
         console.error(
           '[monorise] Post-commit hook failed after transaction commit:',
-          { reason: result.reason },
+          { reason: forLog(result.reason) },
         );
       }
     }
@@ -389,8 +390,9 @@ export class TransactionService {
           '[monorise] Failed to publish event after transaction commit:',
           {
             event: pendingEvents[i].event,
-            payload: pendingEvents[i].payload,
-            reason: result.reason,
+            // publishEvent has logged it whole.
+            payload: forLog(pendingEvents[i].payload),
+            reason: forLog(result.reason),
           },
         );
       }
@@ -1070,7 +1072,8 @@ export class TransactionService {
     // effectiveMutualSchema is missing (older @monorise/base) — see that
     // method's identical fallback for the full reasoning.
     const config = this.EntityConfig[entity.entityType];
-    const mutualSchema = config?.effectiveMutualSchema ?? config?.mutual?.mutualSchema;
+    const mutualSchema =
+      config?.effectiveMutualSchema ?? config?.mutual?.mutualSchema;
     if (mutualSchema) {
       const parsedMutualPayload = mutualSchema.parse(payload);
       if (parsedMutualPayload) {

@@ -4,6 +4,7 @@ import { z } from 'zod';
 import type { EntityRepository } from '../../data/Entity';
 import type { SearchRepository } from '../../data/Search';
 import { invalidQuery, limitParam } from '../limit-param';
+import { forLog } from '../../helpers/debug';
 
 const querySchema = z.object({
   limit: limitParam,
@@ -63,7 +64,7 @@ export class ListEntitiesController {
         lastKey: results.lastKey,
       });
     } catch (error) {
-      console.log({ error, errorContext });
+      console.log(forLog({ error, errorContext }));
       throw error;
     }
   });

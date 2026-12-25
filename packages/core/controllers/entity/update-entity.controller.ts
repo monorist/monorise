@@ -5,6 +5,7 @@ import type { ZodError } from 'zod';
 import { StandardError, StandardErrorCode } from '../../errors/standard-error';
 import type { EntityService } from '../../services/entity.service';
 import { isNamedCondition } from '../../services/resolve-condition';
+import { forLog } from '../../helpers/debug';
 
 export class UpdateEntityController {
   constructor(private entityService: EntityService) {}
@@ -101,8 +102,8 @@ export class UpdateEntityController {
 
       console.log(
         '====UPDATE_ENTITY_CONTROLLER_ERROR',
-        err,
-        JSON.stringify({ errorContext }, null, 2),
+        forLog(err),
+        JSON.stringify(forLog({ errorContext }), null, 2),
       );
       throw err;
     }

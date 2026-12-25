@@ -1,5 +1,11 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { debugLog } from '../debug';
+import { inspect } from 'node:util';
+import { Hono } from 'hono';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
+import { StandardError } from '../../errors/standard-error';
+import generalErrorHandler from '../../middlewares/general-error-handler';
+import { handler as createEntityHandler } from '../../processors/create-entity-processor';
+import { debugLog, forLog } from '../debug';
 
 describe('debugLog', () => {
   afterEach(() => {
@@ -26,5 +32,154 @@ describe('debugLog', () => {
     debugLog('[MONORISE_DEBUG] trace', { id: 1 });
 
     expect(log).toHaveBeenCalledWith('[MONORISE_DEBUG] trace', { id: 1 });
+  });
+});
+
+describe('forLog', () => {
+  beforeEach(() => vi.stubEnv('MONORISE_DEBUG', ''));
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  it('keeps IDs and field names, and the type of every other value', () => {
+    expect(
+      forLog({
+        entityType: 'user',
+        entityId: 'u1',
+        mutualIds: ['a', 'b'],
+        data: { email: 'secret', age: 7, tags: ['secret'], none: null },
+      }),
+    ).toEqual({
+      entityType: 'user',
+      entityId: 'u1',
+      mutualIds: ['a', 'b'],
+      data: {
+        email: '[string]',
+        age: '[number]',
+        tags: ['[string]'],
+        none: null,
+      },
+    });
+  });
+
+  it('reads DynamoDB items the same way', () => {
+    expect(
+      forLog({
+        PK: { S: 'UNIQUE#email#secret' },
+        entityId: { S: 'u1' },
+        data: { M: { email: { S: 'secret' } } },
+      }),
+    ).toEqual({
+      PK: { S: '[string]' },
+      entityId: { S: 'u1' },
+      data: { M: { email: { S: '[string]' } } },
+    });
+  });
+
+  it('does not take an object under an ID key for an ID', () => {
+    expect(forLog({ entityId: { email: 'secret' } })).toEqual({
+      entityId: { email: '[string]' },
+    });
+  });
+
+  it("keeps an error's message, code, frames and cause, not the data on it", () => {
+    const cancelled = Object.assign(new Error('Transaction cancelled'), {
+      CancellationReasons: [
+        { Code: 'ConditionalCheckFailed', Item: { email: { S: 'secret' } } },
+      ],
+      $metadata: { requestId: 'r1', httpStatusCode: 400 },
+    });
+    const logged = forLog(
+      new StandardError('TRANSACTION_FAILED', 'Failed', cancelled, {
+        entityId: 'u1',
+        payload: { email: 'secret' },
+      }),
+    ) as Record<string, unknown>;
+
+    expect(JSON.stringify(logged)).not.toContain('secret');
+    expect(logged).toMatchObject({
+      message: 'Failed',
+      code: 'TRANSACTION_FAILED',
+      stack: expect.stringContaining('debug.test.ts'),
+      lastError: {
+        message: 'Transaction cancelled',
+        CancellationReasons: [{ Code: 'ConditionalCheckFailed' }],
+        $metadata: { requestId: 'r1', httpStatusCode: 400 },
+      },
+    });
+    expect(JSON.parse(logged.context as string)).toEqual({
+      entityId: 'u1',
+      payload: { email: '[string]' },
+    });
+  });
+
+  it('names the fields a ZodError refused, not their values', () => {
+    const { error } = z
+      .object({ role: z.enum(['a', 'b']) })
+      .safeParse({ role: 'secret' });
+    const logged = forLog(error) as { message: string };
+
+    expect(logged.message).toBe('role: invalid_enum_value');
+    expect(JSON.stringify(logged)).not.toContain('secret');
+  });
+
+  it('takes anything, including a value that contains itself', () => {
+    const loop: Record<string, unknown> = {};
+    loop.self = loop;
+    expect(forLog(loop)).toEqual({ self: '[circular]' });
+    expect(forLog('secret')).toBe('[string]');
+    expect(forLog(undefined)).toBeUndefined();
+  });
+
+  it('changes nothing with MONORISE_DEBUG set', () => {
+    vi.stubEnv('MONORISE_DEBUG', '1');
+    const value = { data: { email: 'secret' } };
+    expect(forLog(value)).toBe(value);
+  });
+});
+
+describe("Core's error logs", () => {
+  beforeEach(() => vi.stubEnv('MONORISE_DEBUG', ''));
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+  const failure = () =>
+    new StandardError('SOME_ERROR', 'It failed', null, {
+      data: { email: 'secret' },
+    });
+  const printed = (log: { mock: { calls: unknown[][] } }) =>
+    log.mock.calls.map((call) => inspect(call, { depth: 20 })).join('\n');
+
+  it('leave out values when a request fails', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const app = new Hono()
+      .onError(generalErrorHandler({ nanoid: () => 'e1' } as never))
+      .get('/', () => {
+        throw failure();
+      });
+
+    expect((await app.request('/')).status).toBe(500);
+    expect(printed(warn)).toContain('It failed');
+    expect(printed(warn)).toContain('email');
+    expect(printed(warn)).not.toContain('secret');
+  });
+
+  it('leave out values when a processor fails', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const createEntity = vi.fn().mockRejectedValue(failure());
+    const detail = {
+      entityType: 'user',
+      entityId: 'u1',
+      entityPayload: { email: 'secret' },
+    };
+    await createEntityHandler({ entityService: { createEntity } } as never)({
+      Records: [{ messageId: 'm1', body: JSON.stringify({ detail }) }],
+    } as never);
+
+    expect(createEntity).toHaveBeenCalled();
+    expect(printed(error)).toContain('u1');
+    expect(printed(error)).not.toContain('secret');
   });
 });
