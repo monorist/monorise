@@ -5,6 +5,9 @@ import { z } from 'zod';
 import type { Mutual, MutualRepository } from '../../data/Mutual';
 import { invalidQuery, limitParam } from '../limit-param';
 
+// Each hop reads a list for every entity the hop before it found.
+const MAX_CHAIN_TYPES = 10;
+
 export class ListEntitiesByEntityController {
   constructor(private associateRepository: MutualRepository) {}
 
@@ -23,7 +26,13 @@ export class ListEntitiesByEntityController {
      * then finally look for list of pathways in type2 by list of entityId of type2.
      */
     const querySchema = z.object({
-      chainEntityQuery: z.string().optional(),
+      chainEntityQuery: z
+        .string()
+        .refine(
+          (chain) => chain.split(',').length <= MAX_CHAIN_TYPES,
+          `chainEntityQuery takes at most ${MAX_CHAIN_TYPES} entity types`,
+        )
+        .optional(),
       limit: limitParam,
       lastKey: z.string().optional(),
     });
@@ -58,7 +67,9 @@ export class ListEntitiesByEntityController {
             );
             items = items.concat(resp.items);
           }
-          byIds = items.map((item) => item.entityId);
+          // Each once: several paths can lead to one entity, and reading it for
+          // every path would multiply the reads at each hop.
+          byIds = [...new Set(items.map((item) => item.entityId))];
         }
 
         return c.json({
