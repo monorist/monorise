@@ -122,7 +122,7 @@ Define named `updateConditions` in the entity config, then send the permitted co
 }
 ```
 
-An adjustment must fit the entity's schema: a field it doesn't declare, a field that isn't a number, or a fraction of an `.int()` field returns `400 INVALID_ADJUSTMENT`, and one that would pass a field's `.min()` or `.max()` returns `409`. For a union, the result must fit one of its number types. Other rules, such as `.multipleOf()`, `.refine()` and `finalSchema`, aren't checked.
+An adjustment must fit the entity's schema: a field it doesn't declare, a field that isn't a number, or a fraction of an `.int()` field returns `400 INVALID_ADJUSTMENT`, and one that would pass a field's `.min()` or `.max()` returns `409`. For a union, the result must be within one of its number types, wherever the value was before. `.int()` is checked on the adjustment, not on the value already stored. Other rules, such as `.multipleOf()`, `.refine()` and `finalSchema`, aren't checked.
 
 `$condition` is optional for entity updates, but required for adjustments when the entity defines `adjustmentConditions`. A failed condition returns `409 CONFLICT`. See [Entities: Conditional writes](/concepts/entities#conditional-writes) for configuration examples.
 

@@ -95,7 +95,7 @@ const numberKinds = (schema: Schema): Check[][] => {
   if (typeName === 'ZodUnion' && options) return options.flatMap(numberKinds);
   if (typeName === 'ZodLiteral') {
     if (typeof value !== 'number') return [];
-    return [['min', 'max'].map((kind) => ({ kind, value, inclusive: true }))];
+    return [[{ kind: 'equal', value }]];
   }
   return [[]];
 };
@@ -148,6 +148,48 @@ const thresholdOf = (
   return `${digits}e${exponent}`;
 };
 
+type Limit = {
+  operator: '<' | '<=' | '>' | '>=' | '=';
+  /** What to compare the value stored before the adjustment with. */
+  threshold: string;
+  /** Whether the adjustment alone, of a missing field, is within it. */
+  takesDelta: boolean;
+};
+
+/**
+ * The limit a check puts on the stored value, so that adding `delta` meets it.
+ * None for a `min` or `max` the adjustment moves away from, unless `always`.
+ */
+const limitOf = (
+  { kind, value = 0, inclusive }: Check,
+  delta: number,
+  always: boolean,
+): Limit[] => {
+  const isMin = kind === 'min' && (always || delta < 0);
+  const isMax = kind === 'max' && (always || delta > 0);
+  const isEqual = kind === 'equal';
+  if (!isMin && !isMax && !isEqual) return [];
+  const threshold = thresholdOf(value, delta, isMin);
+  if (threshold === undefined) return [];
+  if (isEqual) {
+    return [{ operator: '=', threshold, takesDelta: delta === value }];
+  }
+  return [
+    {
+      operator: `${isMin ? '>' : '<'}${inclusive ? '=' : ''}`,
+      threshold,
+      takesDelta:
+        (isMin ? delta > value : delta < value) ||
+        (!!inclusive && delta === value),
+    },
+  ];
+};
+
+// DynamoDB takes 100 values in an IN, and 4 KB in an expression, which the
+// entity's own conditions share.
+const MAX_IN_VALUES = 100;
+const MAX_LIMITS_LENGTH = 3000;
+
 /**
  * Checks an adjustment against the entity's schema. Throws
  * `INVALID_ADJUSTMENT` for a field the schema doesn't declare, one that can't
@@ -155,7 +197,8 @@ const thresholdOf = (
  *
  * Returns the condition that keeps each result within its field's `min` and
  * `max`, or undefined when none applies. Only the limit an adjustment moves
- * towards is checked, so a value already outside can be brought back.
+ * towards is checked, so a value already outside can be brought back. A union
+ * of several has no such direction: the result must be within one of them.
  */
 export const adjustmentLimits = (
   entityType: EntityType,
@@ -168,16 +211,15 @@ export const adjustmentLimits = (
   if (!schemas.length) return undefined;
 
   const conditions: string[] = [];
-  // Names as `toAdjustUpdate` gives them, since the two are merged.
   const names: Record<string, string> = { '#data': 'data' };
   const values: Record<string, AttributeValue> = {};
-  // It names each value after its field, so these start as no field does.
-  let prefix = 'limit';
-  while (Object.keys(adjustments).some((field) => field.startsWith(prefix))) {
-    prefix += '_';
-  }
+  const valueOf = (number: string) => {
+    const placeholder = `:limit${Object.keys(values).length}`;
+    values[placeholder] = { N: number };
+    return placeholder;
+  };
 
-  for (const [field, delta] of Object.entries(adjustments)) {
+  for (const [index, [field, delta]] of Object.entries(adjustments).entries()) {
     const declaring = schemas.find(
       ({ shape }) =>
         shape && Object.prototype.hasOwnProperty.call(shape, field),
@@ -199,46 +241,52 @@ export const adjustmentLimits = (
       return refuse(`'${field}' of '${entityType}' takes whole numbers`);
     }
 
-    // The result fits the field when it fits any one kind of number.
     const limits = fitting.map((checks) =>
-      checks.flatMap(({ kind, value = 0, inclusive }) => {
-        const isMin = kind === 'min' && delta < 0;
-        const isMax = kind === 'max' && delta > 0;
-        if (!isMin && !isMax) return [];
-        const threshold = thresholdOf(value, delta, isMin);
-        if (threshold === undefined) return [];
-
-        const placeholder = `:${prefix}${Object.keys(values).length}`;
-        values[placeholder] = { N: threshold };
-        const operator = `${isMin ? '>' : '<'}${inclusive ? '=' : ''}`;
-        const within = `#data.#${field} ${operator} ${placeholder}`;
-
-        // A missing field counts as 0, as the adjustment itself reads it.
-        const zeroIsWithin =
-          (isMin ? delta > value : delta < value) ||
-          (!!inclusive && delta === value);
-        return zeroIsWithin
-          ? `(attribute_not_exists(#data.#${field}) OR ${within})`
-          : within;
-      }),
+      checks.flatMap((check) => limitOf(check, delta, kinds.length > 1)),
     );
-    if (limits.some((limit) => !limit.length)) {
-      // One kind has no limit this way. DynamoDB refuses unused values.
-      for (const placeholder of limits.flat().join(' ').match(/:\w+/g) ?? []) {
-        delete values[placeholder];
-      }
-      continue;
+    // A kind without a limit takes any result.
+    if (limits.some((limit) => !limit.length)) continue;
+
+    const ref = `#data.#limit${index}`;
+    names[`#limit${index}`] = field;
+    // The result fits the field when it fits any one kind of number.
+    const fits: string[] = [];
+    // A missing field counts as 0, as the adjustment itself reads it.
+    if (limits.some((limit) => limit.every(({ takesDelta }) => takesDelta))) {
+      fits.push(`attribute_not_exists(${ref})`);
     }
-    names[`#${field}`] = field;
+    const exact: string[] = [];
+    for (const limit of limits) {
+      if (limit[0].operator === '=') {
+        exact.push(valueOf(limit[0].threshold));
+        continue;
+      }
+      fits.push(
+        limit
+          .map(
+            ({ operator, threshold }) =>
+              `${ref} ${operator} ${valueOf(threshold)}`,
+          )
+          .join(' AND '),
+      );
+    }
+    while (exact.length) {
+      fits.push(`${ref} IN (${exact.splice(0, MAX_IN_VALUES).join(', ')})`);
+    }
     // DynamoDB refuses parentheses that aren't needed.
-    const fits = limits.map((limit) => limit.join(' AND ')).join(' OR ');
-    conditions.push(limits.length > 1 ? `(${fits})` : fits);
+    conditions.push(fits.length > 1 ? `(${fits.join(' OR ')})` : fits[0]);
   }
 
   if (!conditions.length) return undefined;
+  // A condition on a missing field alone would hold for a missing entity.
+  const expression = ['attribute_exists(PK)', ...conditions].join(' AND ');
+  if (expression.length > MAX_LIMITS_LENGTH) {
+    return refuse(
+      `The fields of '${entityType}' take too many kinds of number to check in one adjustment`,
+    );
+  }
   return {
-    // A condition on a missing field alone would hold for a missing entity.
-    ConditionExpression: ['attribute_exists(PK)', ...conditions].join(' AND '),
+    ConditionExpression: expression,
     ExpressionAttributeNames: names,
     ExpressionAttributeValues: values,
   };

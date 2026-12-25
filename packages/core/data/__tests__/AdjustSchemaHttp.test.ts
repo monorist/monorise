@@ -40,6 +40,21 @@ const container = new DependencyContainer({
             z.number().int().max(20),
             z.string(),
           ]),
+          bands: z.union([
+            z.number().min(0).max(10),
+            z.number().min(100).max(200),
+          ]),
+          steps: z.union([z.literal(0), z.literal(10), z.literal('x')]),
+          // As many as DynamoDB takes in several lists of values.
+          levels: z.union(
+            Array.from({ length: 150 }, (_, at) => z.literal(at * 2)) as never,
+          ),
+          tooMany: z.union(
+            Array.from({ length: 900 }, (_, at) => z.literal(at)) as never,
+          ),
+          zero: z.number().min(0),
+          stampType: z.number(),
+          updatedAt: z.number(),
           word: z.literal('x'),
           one: z.literal(1),
         })
@@ -110,6 +125,7 @@ describe.each(Object.entries(ways))('adjust, %s', (_way, adjust) => {
     ['a field that is not a number', { name: 1 }],
     ['a fraction of a whole number', { taken: 0.5 }],
     ['a word', { word: 1 }],
+    ['a field with too many values to check', { tooMany: 1 }],
     ['one bad field among good ones', { free: 1, isAdmin: 1 }],
   ])('refuses %s', async (_what, adjustments) => {
     const id = await create(SEAT, { name: 'a', taken: 5 });
@@ -138,6 +154,12 @@ describe.each(Object.entries(ways))('adjust, %s', (_way, adjust) => {
     ['past every range of a union', { ranges: 10 }, { ranges: 11 }],
     ['past the range that takes fractions', { ranges: 10 }, { ranges: 0.5 }],
     ['off its only value', { one: 1 }, { one: 1 }],
+    ['towards its only value, but not to it', { one: 5 }, { one: -1 }],
+    ['between the ranges of a union', { bands: 5 }, { bands: 50 }],
+    ['below every range of a union', { bands: 5 }, { bands: -6 }],
+    ['between the values of a union', { steps: 0 }, { steps: 5 }],
+    ['between ranges when missing', {}, { bands: 50 }],
+    ['off a long list of values', { levels: 0 }, { levels: 201 }],
   ])('refuses to take a field %s', async (_what, data, adjustments) => {
     const id = await create(SEAT, data);
 
@@ -163,6 +185,30 @@ describe.each(Object.entries(ways))('adjust, %s', (_way, adjust) => {
       { endless: 1 },
       { endless: 1 },
       { endless: 2 },
+    ],
+    [
+      'from one range of a union to another',
+      { bands: 5 },
+      { bands: 95 },
+      { bands: 100 },
+    ],
+    [
+      'from one value of a union to another',
+      { steps: 0 },
+      { steps: 10 },
+      { steps: 10 },
+    ],
+    [
+      'along a long list of values',
+      { levels: 0 },
+      { levels: 298 },
+      { levels: 298 },
+    ],
+    [
+      "that shares a name with the update's own values",
+      { zero: 1, stampType: 1, updatedAt: 1 },
+      { zero: 5, stampType: 2, updatedAt: 3 },
+      { zero: 6, stampType: 3, updatedAt: 4 },
     ],
     ['of a union, when missing', {}, { ranges: 5 }, { ranges: 5 }],
     ['by a tiny step', { fine: 0 }, { fine: 1e-30 }, { fine: 1e-30 }],
