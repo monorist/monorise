@@ -352,7 +352,7 @@ An allowed result also has the `caller`, `session` and `operations`; a refused o
 |---|---|---|---|
 | 401 | `authenticate`'s response, or `{ code: 'UNAUTHORIZED' }` | Proxy | No caller matches the request |
 | 404 | `{ code: 'NOT_FOUND' }` | Proxy | A path Core doesn't serve, or outside `basePath` |
-| 400 | `{ code: 'BAD_REQUEST' }` | Proxy | A body that isn't JSON, a malformed transaction, an `entityId` that isn't a string, or a path with an empty segment, or one that Core would read differently: with a `/`, `\`, `?`, `#` or control character in it, a `%` and two hex digits, or a space at its end |
+| 400 | `{ code: 'BAD_REQUEST' }` | Proxy | A body that isn't JSON, a malformed transaction, an `entityId` that isn't a string, or a path with an empty segment or an encoded `/` |
 | 403 | `{ code: 'FORBIDDEN', message: "No proxy rule for delete on 'order'" }` | Proxy | No rule matches an operation |
 | 403 | `{ code: 'FORBIDDEN', message: "Proxy rule refused delete on 'order'" }` | Proxy | A rule didn't return `true` |
 | 403 | `{ code: 'CROSS_SITE_REQUEST' }` | Proxy | A `POST` from another origin that isn't sent as `application/json` (see [below](#requests-from-other-sites)) |
@@ -364,6 +364,8 @@ An allowed result also has the `caller`, `session` and `operations`; a refused o
 The proxy forwards only `content-type`, `accept`, `accept-language` and `x-request-id`, and sets `x-api-key` itself. Cookies, `authorization`, and any key the browser sends never reach Core.
 
 Every response carries `cache-control: private, no-store` unless Core set its own. A response depends on who asked, so a CDN in front of the app must never serve it to the next user of the same URL.
+
+The proxy also answers 400 to a path that a deployed Core would read as another ID or route than your rules checked: one with an encoded `\`, `?`, `#` or control character in a segment, a `%` followed by two hex digits, or a space at its end. API Gateway decodes a path before Core reads it.
 
 ### Requests from other sites
 
