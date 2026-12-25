@@ -5,6 +5,7 @@ import {
   isEventNotSent,
   type publishEvent as publishEventType,
 } from '../helpers/event';
+import { hasTags } from '../helpers/has-tags';
 import { EVENT } from '../types/event';
 
 export class EntityServiceLifeCycle {
@@ -51,6 +52,7 @@ export class EntityServiceLifeCycle {
           entityType: entity.entityType,
           entityId: entity.entityId,
           data: entity.data,
+          hasTags: hasTags(this.EntityConfig, entity.entityType),
           publishedAt: entity.updatedAt || new Date().toISOString(),
         },
       });

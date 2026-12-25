@@ -397,5 +397,85 @@ describe('Transaction + Processors', () => {
       expect(updatedEvent[0].payload.entityType).toBe(MockEntityType.WALLET);
       expect(updatedEvent[0].payload.entityId).toBe(wallet.entityId);
     });
+
+    // The tag processor's rule skips events with `hasTags: false`, so one
+    // sent with it for a tagged type would lose that type's tags.
+    it('says on every created and updated event whether the type has tags', async () => {
+      const wallet = { balance: 100, minBalance: 0 };
+      const product = { name: 'tagged', description: 'd', price: 1 };
+      const config = mockEntityConfig as unknown as Record<
+        string,
+        { tags?: unknown[] }
+      >;
+      config[MockEntityType.PRODUCT].tags = [
+        { name: 'all', processor: () => [{}] },
+      ];
+
+      try {
+        const { entityService } = container;
+        for (const [entityType, payload, patch] of [
+          [WALLET, wallet, { minBalance: 1 }],
+          [PRODUCT, product, { price: 2 }],
+        ] as const) {
+          const { entityId } = await entityService.createEntity({
+            entityType,
+            entityPayload: payload as never,
+          });
+          await entityService.updateEntity({
+            entityType,
+            entityId: entityId as string,
+            entityPayload: patch as never,
+          });
+          const { status } = await postTransaction({
+            operations: [
+              { operation: 'createEntity', entityType, payload },
+              {
+                operation: 'updateEntity',
+                entityType,
+                entityId,
+                payload: patch,
+              },
+            ],
+          });
+          expect(status).toBe(200);
+        }
+        const { entityId } = await entityService.createEntity({
+          entityType: WALLET,
+          entityPayload: wallet as never,
+        });
+        await entityService.adjustEntity({
+          entityType: WALLET,
+          entityId: entityId as string,
+          adjustments: { balance: 5 },
+          condition: 'deposit',
+        } as never);
+        const { status } = await postTransaction({
+          operations: [
+            {
+              operation: 'adjustEntity',
+              entityType: WALLET,
+              entityId,
+              adjustments: { balance: 5 },
+              condition: 'deposit',
+            },
+          ],
+        });
+        expect(status).toBe(200);
+
+        const sent = mockPublishEvent.mock.calls
+          .map(([call]) => call)
+          .filter(({ event }) =>
+            ['entity-created', 'entity-updated'].includes(event.DetailType),
+          )
+          .map(({ payload }) => [payload.entityType, payload.hasTags]);
+        expect(sent).toEqual([
+          ...Array(4).fill([MockEntityType.WALLET, false]),
+          ...Array(4).fill([MockEntityType.PRODUCT, true]),
+          ...Array(3).fill([MockEntityType.WALLET, false]),
+        ]);
+      } finally {
+        config[MockEntityType.PRODUCT].tags = undefined;
+      }
+    });
   });
 });

@@ -154,3 +154,27 @@ describe("MonoriseCore's replicator", () => {
     ]);
   });
 });
+
+describe("MonoriseCore's tag rule", () => {
+  it.each([
+    ['queue', 'subscribeQueue'],
+    ['direct', 'subscribe'],
+  ] as const)(
+    'with %s delivery, skips only events that say their type has no tags',
+    (eventDelivery, method) => {
+      new MonoriseCore('core', { eventDelivery });
+
+      const patterns = Object.fromEntries(
+        busCalls(method).map(({ args: [name, , args] }) => [
+          name,
+          args.pattern.detail,
+        ]),
+      );
+      expect(patterns).toEqual({
+        'core-mutual-queue-rule': undefined,
+        'core-tag-queue-rule': { hasTags: [true, { exists: false }] },
+        'core-tree-queue-rule': undefined,
+      });
+    },
+  );
+});

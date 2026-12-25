@@ -24,6 +24,7 @@ import {
 } from '../data/utils/commit-ordered-stamp';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
 import type { publishEvent as publishEventType } from '../helpers/event';
+import { hasTags } from '../helpers/has-tags';
 import {
   CONFLICT_ATTEMPTS,
   retryOnConflict,
@@ -481,6 +482,7 @@ export class TransactionService {
               payload: {
                 entityType: op.entityType,
                 entityId: op.entityId,
+                hasTags: hasTags(this.EntityConfig, op.entityType),
                 publishedAt: updatedAt,
               },
             },
@@ -1079,6 +1081,7 @@ export class TransactionService {
         entityType: entity.entityType,
         entityId: entity.entityId,
         data: entity.data,
+        hasTags: hasTags(this.EntityConfig, entity.entityType),
         publishedAt,
       },
     });
@@ -1142,6 +1145,7 @@ export class TransactionService {
       payload: {
         entityType: op.entityType,
         entityId: op.entityId,
+        hasTags: hasTags(this.EntityConfig, op.entityType),
         publishedAt: updatedAt,
       },
     });
