@@ -9,8 +9,10 @@ Out of the box, keys can do everything: an array of keys gets the built-in `full
 New projects put their keys under the built-in `default` policy:
 
 ```bash
-npx sst secret set API_KEYS '{"default": ["secret1", "secret2"]}'
+npx sst secret set API_KEYS '{"default": ["your-secure-key-here"]}' --stage production
 ```
+
+Without this, a stage uses the public keys `secret1` and `secret2`, which are only for local development and throwaway test stages. [Set your own keys](/deploying#set-api-keys-required) on every shared stage, then deploy it.
 
 Until you define a policy named `default`, its keys can do everything `full` can, so nothing else needs configuring for local development. When it's time to narrow them, define `default` in your policy file. The keys get exactly what it grants, and the key values stay the same:
 
@@ -21,7 +23,7 @@ export default defineApiKeyPolicies({
 });
 ```
 
-The array form still works too: `'["secret1", "secret2"]'` gives every key `full`, which can't be narrowed. Upgrading Monorise never changes what an array key can do.
+The array form still works too: `'["key-1", "key-2"]'` gives every key `full`, which can't be narrowed. Upgrading Monorise never changes what an array key can do.
 
 ## Declaring policies
 
