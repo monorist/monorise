@@ -64,7 +64,7 @@ Lists, unique lookups and even entity fetches can read a copy of an entity that 
 
 - `getEntity` and `useEntity`, forced fetches and fetches through a `customUrl` included, return and cache the newer copy.
 - `useTaggedEntities` shows the newer copy, and so does `useEntityByUniqueField`, through a `customUrl` too.
-- `useEntities`, its `listMore` and its search results keep the newer of a listed copy and the one cached, and live updates from `useEntityFeed` and `useEntitySocket` do the same.
+- `useEntities`, its `listMore` and its search results keep the newer of a listed copy and the one cached, and live updates from `useEntityFeed` and `useEntitySocket`, and `useEntitySocket`'s own list reads, do the same. Through a `customUrl`, a list keeps a copy already cached, as its rows may be partial.
 - `useMutuals` items take the newer copy's `data` and `updatedAt` when it's newer than the item's `updatedAt`, and keep their own relationship fields.
 
 Local changes (`updateLocalEntity`, `upsertLocalMutual` and the like) aren't server copies, and they don't count as versions either. A local copy keeps the `createdAt` and `updatedAt` of the copy it replaced, so the next server copy read after it replaces it, even one whose `updatedAt` is a moment before your local change. The exception is a read older than the server copy the local change was made on: it brings nothing newer, so the local change stays. A local entity with no copy before it has an empty `updatedAt`. An upserted local relationship keeps its link's ID and timestamps.

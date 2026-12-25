@@ -10,6 +10,7 @@ import type { Mutual } from '../../types/mutual.type';
 import { initAppActions } from '../app.action';
 import { initConfigActions } from '../config.action';
 import { initCoreActions } from '../core.action';
+import { initWebSocketActions } from '../websocket.action';
 
 // After this client gets a copy of an entity from the server (a write, a
 // fetch, a tag listing), a later read that returns an older copy, from a
@@ -612,6 +613,99 @@ describe('copies from lists, search, live events and creates', () => {
       data: team('Kestrels', T2),
     });
     await h.actions.getEntity(TEAM, 't1', { forceFetch: true });
+
+    expect(h.cachedName()).toBe('Falcons');
+  });
+});
+
+// Found in review: paths that still stored a copy without judging it.
+describe('copies judged by their own version', () => {
+  // A local change made on a newer copy stays over an older search row, as
+  // documented, even though a newer server copy is remembered.
+  it('keeps a local change over an older search result', async () => {
+    const h = makeHarness();
+    await h.save('Falcons', T3);
+    await h.actions.updateLocalEntity(TEAM, 't1', {
+      name: 'Guess',
+      slug: 'kestrels',
+    } as never);
+    h.entityService.listEntities.mockResolvedValue({ data: { data: [] } });
+    h.entityService.searchEntities.mockResolvedValue({
+      data: { data: [team('Kestrels', T2)] },
+    });
+    const hook = renderHook(() =>
+      h.actions.useEntities(TEAM, {}, { searchInterval: 0 }),
+    );
+    await act(async () => {});
+
+    act(() => {
+      hook.result.current.searchField.onChange({
+        target: { value: 'kes' },
+      } as never);
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(h.entityService.searchEntities).toHaveBeenCalled();
+
+    expect(h.cachedName()).toBe('Guess');
+    expect(h.store.getState().entity[TEAM].searchResults?.[0]?.data.name).toBe(
+      'Guess',
+    );
+  });
+
+  it("keeps the cached copy over a custom endpoint's list row, as before", async () => {
+    const h = makeHarness();
+    await h.save('Falcons', T3);
+    h.entityService.listEntities.mockResolvedValue({
+      data: { data: [{ entityId: 't1', data: { name: 'Summary' } }] },
+    });
+
+    renderHook(() =>
+      h.actions.useEntities(
+        TEAM,
+        {},
+        { customUrl: '/custom/teams', forceFetch: true },
+      ),
+    );
+    await act(async () => {});
+
+    expect(h.cachedName()).toBe('Falcons');
+  });
+
+  // A live event for the new entity can arrive before the create response.
+  it('keeps a newer copy that arrived before the create response', async () => {
+    const h = makeHarness();
+    h.entityService.createEntity.mockImplementation(async () => {
+      h.store.setState((state) => ({
+        entity: {
+          ...state.entity,
+          [TEAM]: {
+            ...state.entity[TEAM],
+            dataMap: new Map([['t1', team('Renamed', T3)]]),
+          },
+        },
+      }));
+      return { data: team('Falcons', T2) };
+    });
+
+    await h.actions.createEntity(TEAM, { name: 'Falcons' } as never);
+
+    expect(h.cachedName()).toBe('Renamed');
+  });
+
+  // useEntitySocket's own list read, as on a reconnect, can lag a live event.
+  it("keeps a newer copy over useEntitySocket's lagging list", async () => {
+    const h = makeHarness();
+    await h.save('Falcons', T3);
+    const socket = initWebSocketActions(h.store, {
+      listEntities: vi.fn(async () => ({ data: [team('Kestrels', T2)] })),
+      listEntitiesByEntity: vi.fn(),
+      receiveServerCopy: h.actions.receiveServerCopy,
+    } as never);
+
+    renderHook(() => socket.useEntitySocket(TEAM));
+    await act(async () => {});
 
     expect(h.cachedName()).toBe('Falcons');
   });

@@ -233,11 +233,20 @@ const initCoreActions = (
           state.entity[entityType] ??= { dataMap: new Map() };
           const slice = state.entity[entityType];
           for (const [id, fetched] of newEntityMap) {
-            // The newest copy: a cached one stays only if it's newer.
-            slice.dataMap.set(
-              id,
-              newestCopy(entityType, fetched, slice.dataMap.get(id)),
-            );
+            if (opts.customUrl) {
+              // A custom endpoint's rows may be partial and aren't server
+              // copies: as before, a copy already cached is kept, and a
+              // range takes the endpoint's.
+              if (skRange || !slice.dataMap.has(id)) {
+                slice.dataMap.set(id, fetched);
+              }
+            } else {
+              // The newest copy: a cached one stays only if it's newer.
+              slice.dataMap.set(
+                id,
+                newestCopy(entityType, fetched, slice.dataMap.get(id)),
+              );
+            }
           }
           // A range read in full: what it didn't return in the range is gone.
           if (skRange && !result.lastKey) {
@@ -342,15 +351,23 @@ const initCoreActions = (
       const { data: result } = await entityService.searchEntities(query, opts);
       if (latestSearchQueries.get(entityType) !== query) return;
 
-      // A search reads an index that lags writes: each result is remembered
-      // and shown as the newest copy.
-      const results = (result.data as CreatedEntity<Entity>[]).map((found) =>
-        opts.customUrl
-          ? keepNewer(entityType, found)
-          : receiveServerCopy(entityType, found),
-      );
+      // A search reads an index that lags writes. Its results are server
+      // copies, remembered as the other reads' are (not from a customUrl),
+      // and each is shown as the newest copy, judged by the row's own
+      // version against the cached copy, so a local change made on a newer
+      // copy stays.
+      const found = result.data as CreatedEntity<Entity>[];
+      if (!opts.customUrl) {
+        for (const copy of found) noteServerCopy(entityType, copy);
+      }
       monoriseStore.setState(
         produce((state) => {
+          const dataMap = state.entity[entityType]?.dataMap;
+          const results = opts.customUrl
+            ? found
+            : found.map((copy) =>
+                newestCopy(entityType, copy, dataMap?.get(copy.entityId)),
+              );
           applySearchResults(state, entityType, query, results);
         }),
       );
@@ -790,7 +807,15 @@ const initCoreActions = (
 
       monoriseStore.setState(
         produce((state) => {
-          state.entity[entityType].dataMap.set(data.entityId, data);
+          // The newest copy: a live event for the entity can arrive before
+          // this response.
+          const { dataMap } = state.entity[entityType];
+          dataMap.set(
+            data.entityId,
+            opts.customUrl
+              ? data
+              : newestCopy(entityType, data, dataMap.get(data.entityId)),
+          );
 
           reconcileTaggedEntityStore(state, entityType, data.entityId, data);
 

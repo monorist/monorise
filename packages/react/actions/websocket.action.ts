@@ -197,12 +197,25 @@ export const initWebSocketActions = (
           lastKey: fetchLastKey,
         });
 
+        // Server copies, kept only as the newest: a list read after a live
+        // event, as on a reconnect, can lag it. Judged against the copies
+        // cached before a refresh clears them.
+        const cached = monoriseStore.getState().entity[entityType]?.dataMap;
+        const kept = result.data.map((entity) =>
+          keepServerCopy(
+            entityType,
+            entity as CreatedEntity<Entity>,
+            cached?.get(entity.entityId) as CreatedEntity<Entity> | undefined,
+          ),
+        );
+
         monoriseStore.setState(
           produce((state) => {
+            state.entity[entityType as unknown as string] ??= { dataMap: new Map() };
             if (type === 'refresh') {
               state.entity[entityType as unknown as string].dataMap.clear();
             }
-            for (const entity of result.data) {
+            for (const entity of kept) {
               state.entity[entityType as unknown as string].dataMap.set(entity.entityId, entity);
             }
             state.entity[entityType as unknown as string].isFirstFetched = true;
