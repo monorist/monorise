@@ -220,7 +220,7 @@ Under the hood, `MonoriseCore` creates:
 - **DynamoDB single table** with primary index (`PK`/`SK`) and two GSIs for replication (`R1PK`/`R1SK`, `R2PK`/`R2SK`)
 - **EventBridge bus** for publishing entity events
 - **3 QFunction processors** (mutual, tag, tree) — each with an SQS queue (unless `eventDelivery` is `'direct'`), Lambda, DLQ, and CloudWatch alarm
-- **Replication processor** — DynamoDB stream subscriber that keeps denormalized data in sync, including the search index. Only writes to entities and mutuals themselves invoke it, not writes to their copies. A record that fails is retried up to 10 times, then sent to the replication dead-letter queue
+- **Replication processor** — DynamoDB stream subscriber that keeps denormalized data in sync, including the search index. Only writes to entities and mutuals themselves invoke it, not writes to their copies. A record that fails is retried up to 10 times, then sent to the replication dead-letter queue, which has a CloudWatch alarm
 - **Search reindex function** (when an entity uses `search`) — builds the index for existing entities on deploy, whenever the search config changes, with a CloudWatch alarm on its errors
 - **Analytics delivery** (when enabled) — a second DynamoDB Stream subscriber, Firehose delivery to S3, and daily Athena/Glue materialization
 - **CloudWatch dashboard** with metrics for all Lambda functions, DLQ depths, and a link to DynamoDB table monitoring (when enabled via `cloudwatchDashboard`)
