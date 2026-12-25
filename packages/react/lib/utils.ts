@@ -46,11 +46,17 @@ export const getTagStateKey = (
   entityType: Entity,
   tagName: string,
   params: Record<string, string | number | undefined> = {},
+  // A list read through another URL can hold other entities, so it gets its
+  // own key.
+  customUrl?: string,
 ) => {
   const { lastKey, ...stateParams } = params;
 
   // Escape the path separator without changing ordinary filter values.
-  const paramsKey = Object.entries(stateParams)
+  const paramsKey = Object.entries({
+    ...stateParams,
+    ...(customUrl && { customUrl }),
+  })
     .map(
       ([key, value]) =>
         `${key}:${String(value).replace(/[%/]/g, encodeURIComponent)}`,
@@ -99,8 +105,9 @@ export const getTagRequestKey = (
   entityType: Entity,
   tagName: string,
   params: Record<string, string | number | undefined> = {},
+  customUrl?: string,
 ) => {
-  return `tag/${getTagStateKey(entityType, tagName, params)}/${mode}`;
+  return `tag/${getTagStateKey(entityType, tagName, params, customUrl)}/${mode}`;
 };
 
 export const getUniqueFieldRequestKey = (

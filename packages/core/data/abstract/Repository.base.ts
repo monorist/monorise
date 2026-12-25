@@ -57,6 +57,8 @@ export abstract class Repository {
     const expressionAttributeValues: Record<string, unknown> = {};
 
     for (const key in flattenedData) {
+      // Undefined means "leave it as it is": DynamoDB can't store it.
+      if (flattenedData[key] === undefined) continue;
       if (updateExpression.length > 0) {
         updateExpression += ', ';
       }
@@ -83,7 +85,9 @@ export abstract class Repository {
         ...expressionAttributeNames,
       },
       ExpressionAttributeValues: {
-        ...marshall(expressionAttributeValues),
+        // A value nested deeper than the flattening keeps its undefined keys
+        // out, the same way.
+        ...marshall(expressionAttributeValues, { removeUndefinedValues: true }),
       },
     };
 

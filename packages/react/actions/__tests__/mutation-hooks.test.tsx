@@ -244,6 +244,33 @@ describe('mutation hooks', () => {
     expect(hook.result.current.error).toBeUndefined();
   });
 
+  // A hook given its own requestKey reports that key's state, so two edits
+  // of one record (a rename and an archive, say) don't share an error.
+  it('reports its own requestKey, not the record shared by every edit hook', async () => {
+    const h = makeHarness(async (config) => {
+      throw requestError(config, 'Rename refused');
+    });
+    const rename = renderHook(() =>
+      h.actions.useEditEntity(USER, 'u1', {
+        requestKey: 'rename-u1',
+        isInterruptive: false,
+      }),
+    );
+    const archive = renderHook(() =>
+      h.actions.useEditEntity(USER, 'u1', {
+        requestKey: 'archive-u1',
+        isInterruptive: false,
+      }),
+    );
+
+    await act(async () => {
+      await rename.result.current.mutate({ name: '' } as never);
+    });
+
+    expect(rename.result.current.error?.message).toBe('Rename refused');
+    expect(archive.result.current.error).toBeUndefined();
+  });
+
   it('keeps the latest error across consecutive failures', async () => {
     let attempt = 0;
     const h = makeHarness(async (config) => {

@@ -154,7 +154,13 @@ const initCoreService = (
       {
         requestKey:
           opts.requestKey ||
-          getTagRequestKey('list', entityType, tagName, opts.params),
+          getTagRequestKey(
+            'list',
+            entityType,
+            tagName,
+            opts.params,
+            opts.customUrl,
+          ),
         params: opts.params,
         isInterruptive: opts.isInterruptive,
         feedback: opts.feedback,
