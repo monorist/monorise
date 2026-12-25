@@ -99,7 +99,8 @@ export const adjustmentLimits = (
 
   for (const [index, [field, delta]] of Object.entries(adjustments).entries()) {
     const declaring = schemas.find(
-      ({ shape }) => shape && Object.hasOwn(shape, field),
+      ({ shape }) =>
+        shape && Object.prototype.hasOwnProperty.call(shape, field),
     );
     if (!declaring?.shape) {
       if (schemas.some(acceptsUndeclared)) continue;
