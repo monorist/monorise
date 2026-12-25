@@ -276,16 +276,38 @@ export const createRouteGuards = (entityConfig: EntityConfigs) => {
     const actions: RelationshipAction[] =
       write === 'create' ? ['create'] : ['create', 'delete'];
     for (const field of Object.keys(payload)) {
-      const target = relationshipFields[field]?.entityType as
-        | string
-        | undefined;
+      const config = relationshipFields[field];
+      const target = config?.entityType as string | undefined;
       if (!target) continue;
       for (const action of actions) {
-        const denial = checkDirection(key, entityType, target, action);
+        const denial = checkDirection(
+          key,
+          entityType,
+          target,
+          action,
+          // The field's own: another field to the same type may create another.
+          config.mutual?.asEntity?.name as string | undefined,
+        );
         if (denial) return denial;
       }
     }
     return null;
+  };
+
+  // Creating a relationship directly also writes the relationship fields of
+  // the asEntity entity it creates, when the mutualData has them.
+  const checkAsEntityFields = (
+    key: ApiKeyPrincipal,
+    byEntityType: string,
+    entityType: string,
+    payload: unknown,
+    requestedAsEntity?: string,
+  ): Denial | null => {
+    const asEntity =
+      requestedAsEntity || asEntityType(byEntityType, entityType);
+    return asEntity
+      ? checkRelationshipFields(key, asEntity, payload, 'create')
+      : null;
   };
 
   const checkCreate = (
@@ -489,13 +511,18 @@ export const createRouteGuards = (entityConfig: EntityConfigs) => {
           }
 
           if (action === 'create' || action === 'update') {
-            const denial = checkMutualData(
-              key,
-              byEntityType,
-              entityType,
-              action,
-              await jsonBody(c),
-            );
+            const body = await jsonBody(c);
+            const denial =
+              checkMutualData(key, byEntityType, entityType, action, body) ??
+              (action === 'create'
+                ? checkAsEntityFields(
+                    key,
+                    byEntityType,
+                    entityType,
+                    body,
+                    requestedAsEntity,
+                  )
+                : null);
             if (denial) return deny(c, denial);
           }
         }
@@ -544,6 +571,12 @@ export const createRouteGuards = (entityConfig: EntityConfigs) => {
             operation.byEntityType,
             operation.entityType,
             'create',
+            operation.payload,
+          ) ??
+          checkAsEntityFields(
+            key,
+            operation.byEntityType,
+            operation.entityType,
             operation.payload,
           )
         );

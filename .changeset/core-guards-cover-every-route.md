@@ -1,0 +1,12 @@
+---
+"@monorise/core": patch
+"monorise": patch
+---
+
+Core checks the entity type on every route, and a scoped API key on every relationship a write makes.
+
+- **Entity types.** Every route that names an entity type answers 404 to one the project doesn't define. Before, only listings and creates did, so a route by ID could reach the table's internal items. Tag listings, WebSocket tickets, the hops of a `chainEntityQuery` and `?asEntity=` are checked too.
+- **Relationship fields of an `asEntity` entity.** When creating a relationship also creates an entity, and the `mutualData` sets that entity's own relationship fields, the key now needs create on those relationships.
+- **Two fields to the same type.** A relationship field is checked against its own `asEntity`, not that of another field to the same entity type.
+
+`full` keys, and policies that grant every relationship of the types they write, are affected only by the 404s.

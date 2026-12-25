@@ -26,7 +26,18 @@ const named = (name: string) =>
     baseSchema: z.object({ name: z.string() }).partial(),
   });
 
-const enrollment = named('enrollment');
+// Creating learner→cohort creates one. Its own relationship fields can be
+// sent in the relationship's mutualData.
+const enrollment = createEntityConfig({
+  name: 'enrollment',
+  displayName: 'enrollment',
+  baseSchema: z.object({ name: z.string() }).partial(),
+  mutual: {
+    mutualSchema: z.object({ moduleIds: z.string().array() }).partial(),
+    mutualFields: { moduleIds: { entityType: as('module') } },
+  },
+});
+const captaincy = named('captaincy');
 const entityConfig = {
   learner: createEntityConfig({
     name: 'learner',
@@ -37,6 +48,7 @@ const entityConfig = {
         .object({
           courseIds: z.string().array(),
           cohortIds: z.string().array(),
+          captainOfIds: z.string().array(),
         })
         .partial(),
       mutualFields: {
@@ -46,6 +58,14 @@ const entityConfig = {
           mutual: createMutualConfig({
             entities: [as('learner'), as('cohort')],
             asEntity: enrollment,
+          }),
+        },
+        // The same type again, creating another entity.
+        captainOfIds: {
+          entityType: as('cohort'),
+          mutual: createMutualConfig({
+            entities: [as('learner'), as('cohort')],
+            asEntity: captaincy,
           }),
         },
       },
@@ -76,6 +96,7 @@ const entityConfig = {
   module: named('module'),
   cohort: named('cohort'),
   enrollment,
+  captaincy,
   ticket: createEntityConfig({
     name: 'ticket',
     displayName: 'Ticket',
@@ -130,6 +151,15 @@ const policies: ApiKeyPolicies = {
       enrollment: 'write',
     },
   },
+  // May enroll, but not relate the enrollment to a module.
+  'enroller-without-modules': {
+    entities: {
+      learner: { read: '*', update: '*', mutuals: { cohort: 'write' } },
+      cohort: 'read',
+      module: 'read',
+      enrollment: { read: '*', create: '*' },
+    },
+  },
   'enroller-without-enrollment': {
     entities: {
       learner: { read: '*', mutuals: { cohort: 'write' } },
@@ -147,6 +177,7 @@ const API_KEYS = JSON.stringify({
   writer: ['writer-key'],
   enroller: ['enroller-key'],
   'enroller-without-enrollment': ['enroller-without-enrollment-key'],
+  'enroller-without-modules': ['enroller-without-modules-key'],
 });
 
 const guard = createRouteGuards(entityConfig);
@@ -680,7 +711,8 @@ describe('relationship directions', () => {
         query,
       ).toEqual({
         code: 'FORBIDDEN',
-        message: "API key policy 'client' does not allow read on learner→cohort",
+        message:
+          "API key policy 'client' does not allow read on learner→cohort",
       });
     }
   });
@@ -696,6 +728,59 @@ describe('relationship directions', () => {
         )
       ).status,
     ).toBe(403);
+  });
+
+  it("checks an asEntity entity's own relationship fields, sent in mutualData", async () => {
+    const post = (key: string, body: unknown) =>
+      call(key, 'POST', '/mutual/learner/1/cohort/2', body);
+    const transact = (key: string, payload: unknown) =>
+      call(key, 'POST', '/transaction', {
+        operations: [
+          {
+            operation: 'createMutual',
+            byEntityType: 'learner',
+            byEntityId: '1',
+            entityType: 'cohort',
+            entityId: '2',
+            payload,
+          },
+        ],
+      });
+    const denied = {
+      code: 'FORBIDDEN',
+      message:
+        "API key policy 'enroller-without-modules' does not allow create on enrollment→module",
+    };
+    const body = { name: 'a', moduleIds: ['m1'] };
+
+    expect(await post('enroller-without-modules-key', body)).toEqual({
+      status: 403,
+      body: denied,
+    });
+    expect(await transact('enroller-without-modules-key', body)).toEqual({
+      status: 403,
+      body: { ...denied, operationIndex: 0 },
+    });
+    // Without the field, or with a key that may write it.
+    expect(
+      (await post('enroller-without-modules-key', { name: 'a' })).status,
+    ).toBe(200);
+    expect(
+      (await transact('enroller-without-modules-key', { name: 'a' })).status,
+    ).toBe(200);
+    expect((await post('full-key', body)).status).toBe(200);
+  });
+
+  it("checks a relationship field's own asEntity when two relate to the same type", async () => {
+    const patch = (body: unknown) =>
+      call('enroller-without-modules-key', 'PATCH', '/entity/learner/1', body);
+
+    expect((await patch({ cohortIds: ['2'] })).status).toBe(200);
+    expect((await patch({ captainOfIds: ['2'] })).body).toEqual({
+      code: 'FORBIDDEN',
+      message:
+        "API key policy 'enroller-without-modules' does not allow create on 'captaincy', which learner→cohort creates",
+    });
   });
 
   it('checks relationship fields in a create body as create on their direction', async () => {

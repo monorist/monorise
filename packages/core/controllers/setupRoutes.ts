@@ -15,8 +15,11 @@ export const setupCommonRoutes = (container: DependencyContainer): Hono => {
    * Mutual endpoint
    */
 
+  // The type checks end in `/*` to cover every route of a type, not just its
+  // list: the table also holds internal items, such as WebSocket tickets, whose
+  // keys look like an entity's.
   app.use(
-    '/mutual/:byEntityType/:byEntityId/:entityType',
+    '/mutual/:byEntityType/:byEntityId/:entityType/*',
     mutualTypeCheck(container),
   );
   app.get(
@@ -49,7 +52,7 @@ export const setupCommonRoutes = (container: DependencyContainer): Hono => {
    * Entities endpoint
    */
 
-  app.use('/entity/:entityType', entityTypeCheck(container));
+  app.use('/entity/:entityType/*', entityTypeCheck(container));
   app.get(
     '/entity/:entityType',
     guard.entity('list'),
@@ -94,6 +97,7 @@ export const setupCommonRoutes = (container: DependencyContainer): Hono => {
   /*
    * Tag endpoint
    */
+  app.use('/tag/:entityType/*', entityTypeCheck(container));
   app.get(
     '/tag/:entityType/:tagName',
     guard.entity('tag'),
@@ -114,6 +118,7 @@ export const setupCommonRoutes = (container: DependencyContainer): Hono => {
    * streams unmasked data, so both take a `full` key, which an app's own
    * server route holds.
    */
+  app.use('/ws/ticket/:entityType/*', entityTypeCheck(container));
   app.post(
     '/ws/ticket/:entityType/:entityId',
     requireFullPolicy(),

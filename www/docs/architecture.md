@@ -59,7 +59,7 @@ With `eventDelivery: 'direct'`, there is no SQS queue: EventBridge invokes the L
 
 ## API reference
 
-The default Hono API exposes the following routes under `/core`. All entity routes are validated by `entityTypeCheck` middleware, and mutual routes by `mutualTypeCheck` middleware. Every route also checks the request's API key against its policy; see [API Keys](/api-keys).
+The default Hono API exposes the following routes under `/core`. Every route that names an entity type answers 404 to one the project doesn't define (`entityTypeCheck` and `mutualTypeCheck` middleware). Every route also checks the request's API key against its policy; see [API Keys](/api-keys).
 
 ### Errors
 
