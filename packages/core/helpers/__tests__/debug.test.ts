@@ -111,6 +111,80 @@ describe('forLog', () => {
     expect(message("sec'ret\n'secret")).toBe("email '[string]' already exists");
   });
 
+  it('keeps the code and message of an error stored as JSON', () => {
+    const rejected = (error: Error) => ({ status: 'rejected', reason: error });
+    const logged = forLog(
+      new StandardError(
+        'MUTUAL_PROCESSOR_ERROR',
+        'Mutual processor error',
+        null,
+        {
+          results: {
+            addEntities: [
+              rejected(new StandardError('MUTUAL_EXISTS', 'Entities linked')),
+              rejected(
+                new StandardError(
+                  'UNIQUE_VALUE_EXISTS',
+                  "email 'secret' already exists",
+                ),
+              ),
+              rejected(
+                Object.assign(new Error('unseen'), {
+                  name: 'ValidationException',
+                  $fault: 'client',
+                  $metadata: { requestId: 'r1' },
+                  input: 'secret',
+                }),
+              ),
+            ],
+          },
+          body: { detail: { data: { code: 'secret', message: 'secret' } } },
+        },
+      ),
+    ) as { context: string };
+
+    expect(logged.context).not.toContain('secret');
+    expect(JSON.parse(logged.context).results.addEntities).toMatchObject([
+      { reason: { code: 'MUTUAL_EXISTS', message: 'Entities linked' } },
+      {
+        reason: {
+          code: 'UNIQUE_VALUE_EXISTS',
+          message: "email '[string]' already exists",
+        },
+      },
+      {
+        status: 'rejected',
+        reason: { name: 'ValidationException', $metadata: { requestId: 'r1' } },
+      },
+    ]);
+  });
+
+  it.each([
+    ['an entity', 'user#u1', '#METADATA#'],
+    ['a relationship', 'user#u1', 'order#o1'],
+    ['a list row', 'LIST#user', 'user#u1'],
+    ['a relationship itself', 'MUTUAL#m1', '#METADATA#'],
+  ])("keeps a stream record's keys: %s", (_what, PK, SK) => {
+    const record = {
+      eventName: 'MODIFY',
+      dynamodb: { Keys: { PK: { S: PK }, SK: { S: SK } } },
+    };
+    expect(forLog({ record })).toEqual({ record });
+  });
+
+  // These keys are made of a user's values, or of a ticket that lets them in.
+  it.each([
+    ['UNIQUE#email#secret', 'user', 'UNIQUE#[string]', '[string]'],
+    ['EMAIL#secret', 'user#u1', 'EMAIL#[string]', '[string]'],
+    ['SEARCH#user', 'secret#u1', 'SEARCH#[string]', '[string]'],
+    ['TICKET#secret', '#METADATA#', 'TICKET#[string]', '[string]'],
+    ['user#u1', 'TAG#user#region#secret', 'user#u1', 'TAG#[string]'],
+  ])('leaves values out of the keys %s, %s', (PK, SK, loggedPK, loggedSK) => {
+    expect(forLog({ Keys: { PK: { S: PK }, SK: { S: SK } } })).toEqual({
+      Keys: { PK: { S: loggedPK }, SK: { S: loggedSK } },
+    });
+  });
+
   it('leaves the text out of a JSON syntax error', async () => {
     const error = await new Response('secret')
       .json()
@@ -118,7 +192,7 @@ describe('forLog', () => {
     expect((error as Error).message).toContain('secret');
     expect(forLog(error)).toMatchObject({
       name: 'SyntaxError',
-      message: '[string]',
+      message: expect.stringMatching(/"\[string\]" is not valid JSON$/),
     });
   });
 
@@ -138,6 +212,7 @@ describe('forLog', () => {
 
   it("keeps an error's message, code, frames and lastError, not the data on it", () => {
     const cancelled = Object.assign(new Error('Transaction cancelled'), {
+      $fault: 'client',
       CancellationReasons: [
         { Code: 'ConditionalCheckFailed', Item: { email: { S: 'secret' } } },
       ],

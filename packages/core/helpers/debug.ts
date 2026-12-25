@@ -83,23 +83,67 @@ const isPlainId = (value: unknown): boolean =>
     ? value.every(isPrimitive)
     : Object.keys(value as object).join() === 'S');
 
+// A key made of a type and an ID, or a fixed one such as `#METADATA#`. Core's
+// other rows start with a word in capitals, and hold values: `UNIQUE#email#...`.
+const PLAIN_KEY = /^(#|LIST#|MUTUAL#|CONN#|(?![A-Z_]+#))/;
+
+const keyForLog = (key: string) =>
+  PLAIN_KEY.test(key) ? key : `${key.split('#')[0]}#[string]`;
+
+// The keys of a stream record: which row it's about.
+const recordKeys = ({ PK, SK }: { PK: { S: string }; SK: { S: string } }) => ({
+  PK: { S: keyForLog(PK.S) },
+  // On a row of values, this side can be one too: `SEARCH#<type>`, `<word>#...`.
+  SK: { S: PLAIN_KEY.test(PK.S) ? keyForLog(SK.S) : '[string]' },
+});
+
+const isRecordKeys = (
+  key: string,
+  value: unknown,
+): value is Parameters<typeof recordKeys>[0] => {
+  const { PK, SK } = (value ?? {}) as Record<string, { S?: unknown }>;
+  return (
+    key === 'Keys' && typeof PK?.S === 'string' && typeof SK?.S === 'string'
+  );
+};
+
+// An error that went through JSON, as those in a StandardError's context have:
+// Core's own keep a code and message, and an AWS one its other fields.
+const isStoredError = (value: object) => {
+  const { code, message, name, issues, $fault } = value as Record<
+    string,
+    unknown
+  >;
+  return (
+    (typeof code === 'string' && typeof message === 'string') ||
+    (name === 'ZodError' && Array.isArray(issues)) ||
+    typeof $fault === 'string'
+  );
+};
+
+const fieldsOf = (value: object, seen: object[], isData: boolean) =>
+  Object.fromEntries(
+    Object.entries(value).map(([key, item]) => {
+      if (!isData && LOGGED_KEYS.has(key) && isPlainId(item)) {
+        return [key, item];
+      }
+      if (!isData && isRecordKeys(key, item)) return [key, recordKeys(item)];
+      return [key, shapeOf(item, seen, isData || DATA_KEYS.has(key))];
+    }),
+  );
+
 const shapeOf = (value: unknown, seen: object[], isData = false): unknown => {
   if (value === null || value === undefined) return value;
   if (typeof value !== 'object') return `[${typeof value}]`;
   if (seen.includes(value)) return '[circular]';
   const path = [...seen, value];
-  if (value instanceof Error) return errorForLog(value, path);
+  if (value instanceof Error || (!isData && isStoredError(value))) {
+    return errorForLog(value as Error, path);
+  }
   if (Array.isArray(value))
     return value.map((item) => shapeOf(item, path, isData));
   if (value instanceof Date || ArrayBuffer.isView(value)) return '[object]';
-  return Object.fromEntries(
-    Object.entries(value).map(([key, item]) => [
-      key,
-      !isData && LOGGED_KEYS.has(key) && isPlainId(item)
-        ? item
-        : shapeOf(item, path, isData || DATA_KEYS.has(key)),
-    ]),
-  );
+  return fieldsOf(value, path, isData);
 };
 
 // `context` is what a StandardError was thrown with, as JSON.
@@ -125,10 +169,14 @@ const messageForLog = ({
       .join('; ');
   }
   // One from JSON.parse quotes the text it couldn't read, such as a body.
-  if (name === 'SyntaxError') return '[string]';
+  if (name === 'SyntaxError') {
+    return /\bJSON\b/.test(message)
+      ? message.replace(/"[\s\S]*"/, '"[string]"')
+      : '[string]';
+  }
   // `email 'ann@example.com' already exists`
   if (code === StandardErrorCode.UNIQUE_VALUE_EXISTS) {
-    return message.replace(/'[\s\S]*'/, "'[string]'");
+    return message?.replace(/'[\s\S]*'/, "'[string]'");
   }
   return message;
 };
@@ -160,7 +208,7 @@ const errorForLog = (error: Error, seen: object[]): object => {
     ...(cause !== undefined && { cause: shapeOf(cause, seen) }),
     // An AggregateError's. A ZodError's repeats its issues.
     ...(errors !== undefined && !issues && { errors: shapeOf(errors, seen) }),
-    ...(shapeOf(rest, seen) as object),
+    ...fieldsOf(rest, seen, false),
   };
 };
 
