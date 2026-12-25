@@ -431,6 +431,11 @@ const entityWrite = (
   ];
 };
 
+// Core refuses more than these with a 400, so they're refused here before any
+// rule runs: each hop and operation is one more rule to run.
+const MAX_CHAIN_TYPES = 10;
+const MAX_TRANSACTION_OPERATIONS = 100;
+
 const transactionOperations = (
   entityConfig: ProxyEntityConfig | undefined,
   body: unknown,
@@ -438,6 +443,11 @@ const transactionOperations = (
   const entries = isRecord(body) ? body.operations : undefined;
   if (!Array.isArray(entries)) {
     return invalid('Request body must contain an "operations" array');
+  }
+  if (entries.length > MAX_TRANSACTION_OPERATIONS) {
+    return invalid(
+      `A transaction takes at most ${MAX_TRANSACTION_OPERATIONS} operations`,
+    );
   }
 
   const operations: ProxyOperation[] = [];
@@ -719,11 +729,13 @@ const describeRequest = ({
       // A chain query reads every relationship along the chain. Only the
       // first hop's byEntityId is known before Core runs the query.
       const chain = searchParams.get('chainEntityQuery');
-      const types = [
-        byEntityType,
-        ...(chain ? chain.split(',') : []),
-        entityType,
-      ];
+      const chainTypes = chain ? chain.split(',') : [];
+      if (chainTypes.length > MAX_CHAIN_TYPES) {
+        return invalid(
+          `chainEntityQuery takes at most ${MAX_CHAIN_TYPES} entity types`,
+        );
+      }
+      const types = [byEntityType, ...chainTypes, entityType];
       return {
         ok: true,
         operations: types.slice(1).map(

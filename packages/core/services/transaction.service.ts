@@ -141,6 +141,15 @@ export class TransactionService {
       );
     }
 
+    // Every operation writes at least one item, so more can never commit.
+    // Checked again below, once the items are known.
+    if (operations.length > MAX_TRANSACTION_ITEMS) {
+      throw new StandardError(
+        StandardErrorCode.TRANSACTION_ITEM_LIMIT_EXCEEDED,
+        `Transaction contains ${operations.length} operations, exceeds limit of ${MAX_TRANSACTION_ITEMS} items`,
+      );
+    }
+
     const allTransactItems: TransactWriteItem[] = [];
     const pendingEvents: PendingEvent[] = [];
     const resultEntries: TransactionResultEntry[] = [];
