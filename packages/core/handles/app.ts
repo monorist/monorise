@@ -8,7 +8,7 @@ import { customRouteGate } from '../middlewares/authorize';
 import generalErrorHandler from '../middlewares/general-error-handler';
 import type { DependencyContainer } from '../services/DependencyContainer';
 
-type AppHandleArgs = {
+export type AppHandleArgs = {
   routes?: (container: DependencyContainer) => Hono | Hono;
 };
 

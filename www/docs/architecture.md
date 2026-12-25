@@ -5,11 +5,11 @@
 Monorise uses a small build step to turn entity configs into runnable handlers.
 
 ```
-monorise.config.ts + entity configs  →  monorise dev/build (CLI)  →  .monorise/config.ts + handle.ts  →  SST stack
+monorise.config.ts + entity configs  →  monorise dev/build (CLI)  →  .monorise/config.ts + handlers/  →  SST stack
 ```
 
 - `monorise.config.ts` points to your entity config directory and optional custom routes (Hono). When analytics is enabled, the CLI also generates its analytics schema manifest from entity and named mutual configs.
-- The CLI writes `.monorise/handle.ts` which exports Lambda handlers used by SST (API + processors + replication).
+- The CLI writes one entry per Lambda function in `.monorise/handlers/` (API, processors, replication, WebSocket, analytics), which SST deploys. Each imports only its function's entry in `monorise/core/handlers/*`, so a function's bundle leaves out the others' code. `.monorise/handle.ts` still exports every handler, for code that points at it.
 
 ## SST infrastructure
 

@@ -56,7 +56,8 @@ my-app/
 └── .monorise/             # Generated types + handlers (do not edit)
     ├── config.ts          # Entity enum, types, EntityConfig — import from '#/monorise'
     ├── index.ts           # Re-exports config.ts, for older aliases
-    └── handle.ts
+    ├── handlers/          # One entry per Lambda function, which MonoriseCore deploys
+    └── handle.ts          # Every handler in one file, for code that still points at it
 ```
 
 ### What's included out of the box
@@ -223,7 +224,7 @@ export default {
 | `search` | `{ maxWords?, ignoreWords? }` | No | Defaults for entities that use [`search`](/concepts/entities#search). An entity's own setting replaces these |
 
 ::: tip
-The CLI auto-detects whether your project uses the combined `monorise` package or scoped `@monorise/*` packages and generates the correct import paths in `.monorise/handle.ts` accordingly.
+The CLI auto-detects whether your project uses the combined `monorise` package or scoped `@monorise/*` packages and generates the correct import paths in `.monorise/handlers/` and `.monorise/handle.ts` accordingly.
 :::
 
 ### Entity config directory

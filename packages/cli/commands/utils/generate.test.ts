@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { detectCombinedPackage } from './detect-package';
-import { generateConfigFile, generateFiles } from './generate';
+import {
+  generateConfigFile,
+  generateFiles,
+  generateFunctionEntries,
+} from './generate';
 
 const dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -13,7 +18,10 @@ const dirname = path.dirname(fileURLToPath(import.meta.url));
 // `zod` is hoisted to the monorepo root, not duplicated into packages/cli/node_modules, and a
 // system tmpdir sits outside that tree entirely.
 function makeFixtureDirs() {
-  const root = path.join(dirname, `.generate-test-fixture-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+  const root = path.join(
+    dirname,
+    `.generate-test-fixture-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+  );
   const configDir = path.join(root, 'config');
   const outDir = path.join(root, 'out');
   fs.mkdirSync(configDir, { recursive: true });
@@ -210,8 +218,14 @@ test('generateConfigFile loads entity configs from subdirectories of configDir',
 
     const outputPath = await generateConfigFile(configDir, outDir);
     const output = fs.readFileSync(outputPath, 'utf8');
-    assert.match(output, /import orderItemConfig from '\.\.\/config\/payment\/item';/);
-    assert.match(output, /import cartItemConfig from '\.\.\/config\/cart\/item';/);
+    assert.match(
+      output,
+      /import orderItemConfig from '\.\.\/config\/payment\/item';/,
+    );
+    assert.match(
+      output,
+      /import cartItemConfig from '\.\.\/config\/cart\/item';/,
+    );
     assert.match(
       output,
       /import instalmentPlanConfig from '\.\.\/config\/payment\/instalment\/plan';/,
@@ -415,7 +429,9 @@ test('generateFiles, as the CLI runs it, builds a mutual shared by both sides an
       path.join(root, '.monorise', 'config.ts'),
       'utf-8',
     );
-    const base = detectCombinedPackage(root) ? 'monorise/base' : '@monorise/base';
+    const base = detectCombinedPackage(root)
+      ? 'monorise/base'
+      : '@monorise/base';
     const declared = [...output.matchAll(/declare module '([^']+)'/g)].map(
       ([, name]) => name,
     );
@@ -424,6 +440,94 @@ test('generateFiles, as the CLI runs it, builds a mutual shared by both sides an
     assert.match(output, /COURSE = 'course'/);
     assert.ok(fs.existsSync(path.join(root, '.monorise', 'index.ts')));
     assert.ok(fs.existsSync(path.join(root, '.monorise', 'handle.ts')));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// One entry per function, each importing only its own Core entry, so a
+// function's bundle carries only what it runs.
+test('generateFunctionEntries writes one entry per function, importing only its own Core entry', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'monorise-entries-'));
+  try {
+    const out = path.join(root, '.monorise');
+    fs.mkdirSync(out);
+    const routes = path.join(root, 'services', 'routes.ts');
+    const policies = path.join(root, 'monorise', 'api-keys.ts');
+
+    const written = generateFunctionEntries(
+      out,
+      'monorise/core',
+      routes,
+      policies,
+    );
+
+    const files = written.map((file) => path.basename(file, '.ts')).sort();
+    assert.deepEqual(files, [
+      'analytics',
+      'analytics-backfill',
+      'analytics-materialization',
+      'analytics-model',
+      'analytics-query',
+      'analytics-view',
+      'app',
+      'mutual',
+      'replication',
+      'search-reindex',
+      'tag',
+      'tree',
+      'ws-broadcast',
+      'ws-connect',
+      'ws-default',
+      'ws-disconnect',
+    ]);
+    const read = (name: string) =>
+      fs.readFileSync(path.join(out, 'handlers', `${name}.ts`), 'utf-8');
+
+    const tag = read('tag');
+    assert.match(tag, /from 'monorise\/core\/handlers\/tag'/);
+    assert.match(tag, /import config from '\.\.\/config'/);
+    assert.match(
+      tag,
+      /import apiKeyPolicies from '\.\.\/\.\.\/monorise\/api-keys'/,
+    );
+    assert.match(
+      tag,
+      /export const handler = createTagHandler\(\{ \.\.\.config, ApiKeyPolicies: apiKeyPolicies \}\)/,
+    );
+    assert.doesNotMatch(tag, /routes/);
+
+    const app = read('app');
+    assert.match(app, /import routes from '\.\.\/\.\.\/services\/routes'/);
+    assert.match(app, /createAppHandler\(.*, \{ routes \}\)/);
+
+    assert.match(
+      read('ws-connect'),
+      /createWsConnect.*from 'monorise\/core\/handlers\/websocket'/,
+    );
+    assert.match(
+      read('analytics-materialization'),
+      /import analyticsManifest from '\.\.\/analytics-manifest\.json'/,
+    );
+    // Analytics clients only in analytics entries.
+    for (const name of ['app', 'tag', 'mutual', 'replication']) {
+      assert.doesNotMatch(read(name), /analytics/);
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('generateFunctionEntries imports scoped packages and leaves out routes and policies when not set', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'monorise-entries-'));
+  try {
+    const out = path.join(root, '.monorise');
+    fs.mkdirSync(out);
+    generateFunctionEntries(out, '@monorise/core', undefined, undefined);
+    const app = fs.readFileSync(path.join(out, 'handlers', 'app.ts'), 'utf-8');
+    assert.match(app, /from '@monorise\/core\/handlers\/app'/);
+    assert.match(app, /export const handler = createAppHandler\(config\);/);
+    assert.doesNotMatch(app, /routes|apiKeyPolicies/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

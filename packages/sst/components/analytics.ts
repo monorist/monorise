@@ -265,7 +265,7 @@ export class Analytics {
       this.queryApi = new sst.aws.ApiGatewayV2(`${id}-analytics-api`);
       this.queryApi.route('ANY /analytics/{proxy+}', {
         name: `${$app.stage}-${$app.name}-${id}-analytics-query-api`,
-        handler: path.join(configRoot ?? '', '.monorise/handle.analyticsQueryHandler'),
+        handler: path.join(configRoot ?? '', '.monorise/handlers/analytics-query.handler'),
         runtime: 'nodejs22.x',
         timeout: '30 seconds',
         memory: '512 MB',
@@ -303,7 +303,7 @@ export class Analytics {
         new sst.aws.CronV2(`${id}-${name}-analytics-model`, {
           schedule: model.schedule,
           function: {
-            handler: path.join(configRoot ?? '', '.monorise/handle.analyticsModelHandler'),
+            handler: path.join(configRoot ?? '', '.monorise/handlers/analytics-model.handler'),
             runtime: 'nodejs22.x', timeout: '15 minutes', memory: '1024 MB', logging,
             environment: {
               ANALYTICS_MODEL: JSON.stringify({ name, sql: model.sql, partitionColumn: model.partitionColumn, lookbackDays: model.lookbackDays ?? 3 }),
@@ -347,7 +347,7 @@ export class Analytics {
     this.dlq = new sst.aws.Queue(`${id}-analytics-dlq`);
     table.subscribe(`${id}-analytics`, {
       name: this.processorFunctionName,
-      handler: path.join(configRoot ?? '', '.monorise/handle.analyticsHandler'),
+      handler: path.join(configRoot ?? '', '.monorise/handlers/analytics.handler'),
       runtime: 'nodejs22.x',
       timeout: '60 seconds',
       memory: '512 MB',
@@ -381,7 +381,7 @@ export class Analytics {
     this.schedule = new sst.aws.CronV2(`${id}-analytics-daily`, {
       schedule: 'cron(0 0 * * ? *)',
       function: {
-        handler: path.join(configRoot ?? '', '.monorise/handle.analyticsMaterializationHandler'),
+        handler: path.join(configRoot ?? '', '.monorise/handlers/analytics-materialization.handler'),
         runtime: 'nodejs22.x',
         timeout: '15 minutes',
         memory: '1024 MB',
@@ -403,7 +403,7 @@ export class Analytics {
     const backfillPrefix = 'backfill';
     const backfillFunction = new sst.aws.Function(`${id}-analytics-backfill`, {
       name: this.backfillFunctionName,
-      handler: path.join(configRoot ?? '', '.monorise/handle.analyticsBackfillHandler'),
+      handler: path.join(configRoot ?? '', '.monorise/handlers/analytics-backfill.handler'),
       runtime: 'nodejs22.x',
       timeout: '15 minutes',
       memory: '1024 MB',
@@ -509,7 +509,7 @@ export class Analytics {
       validateDefinitions(args.views, 'view');
       for (const [name, view] of Object.entries(args.views)) {
         const viewFunction = new sst.aws.Function(`${id}-${name}-analytics-view`, {
-          handler: path.join(configRoot ?? '', '.monorise/handle.analyticsViewHandler'),
+          handler: path.join(configRoot ?? '', '.monorise/handlers/analytics-view.handler'),
           runtime: 'nodejs22.x', timeout: '15 minutes', memory: '512 MB', logging,
           environment: {
             ANALYTICS_VIEW: JSON.stringify({ name, sql: view.sql }), ANALYTICS_DATABASE: this.glueDatabase.name,

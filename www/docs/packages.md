@@ -45,7 +45,8 @@ The backend runtime. Provides:
 
 The code generation tool. Watches your entity config files and generates:
 - `.monorise/config.ts` — aggregated entity types, schemas, and configs
-- `.monorise/handle.ts` — Lambda handler exports for SST wiring
+- `.monorise/handlers/*.ts` — one entry per Lambda function, which `MonoriseCore` points each function at. Each imports only its own entry in `monorise/core/handlers/*`, so a function's bundle carries only what it runs: the analytics SDK clients only in analytics functions, your custom routes only in the API's.
+- `.monorise/handle.ts` — every handler in one file, kept for code that still points at it
 
 `monorise dev` regenerates on every save of an entity config, the API key policy file, or a project file the configs import, such as a shared mutual config or `monorise.config.ts`. Each run reads them as they are on disk, without a restart.
 
