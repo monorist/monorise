@@ -8,19 +8,25 @@ import {
 } from '../analytics-permissions';
 
 describe('analytics permissions', () => {
-  it('names the one workgroup and database', () => {
-    expect(workgroupArn({ workgroup: 'wg' })).toBe(
-      'arn:aws:athena:*:*:workgroup/wg',
+  const scope = { partition: 'aws-cn', region: 'cn-north-1', account: '123' };
+  const glue = 'arn:aws-cn:glue:cn-north-1:123';
+
+  it('names the workgroup and databases, where the stage is', () => {
+    expect(workgroupArn(scope, 'wg')).toBe(
+      'arn:aws-cn:athena:cn-north-1:123:workgroup/wg',
     );
-    expect(databaseArns({ database: 'db' })).toEqual([
-      'arn:aws:glue:*:*:catalog',
-      'arn:aws:glue:*:*:database/default',
-      'arn:aws:glue:*:*:database/db',
+    expect(databaseArns(scope, ['db', 'sales'])).toEqual([
+      `${glue}:catalog`,
+      `${glue}:database/default`,
+      `${glue}:database/db`,
+      `${glue}:database/sales`,
     ]);
-    expect(tableArns({ database: 'db' })).toEqual([
-      'arn:aws:glue:*:*:catalog',
-      'arn:aws:glue:*:*:database/db',
-      'arn:aws:glue:*:*:table/db/*',
+    expect(tableArns(scope, ['db', 'sales'])).toEqual([
+      `${glue}:catalog`,
+      `${glue}:database/db`,
+      `${glue}:table/db/*`,
+      `${glue}:database/sales`,
+      `${glue}:table/sales/*`,
     ]);
   });
 

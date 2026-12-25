@@ -2,7 +2,7 @@
 
 ## Reporting a vulnerability
 
-Please don't open a public issue, pull request or discussion for a security problem. Report it privately on GitHub: open the repository's **Security** tab and choose [**Report a vulnerability**](https://github.com/monorist/monorise/security/advisories/new).
+Please don't open a public issue, pull request or discussion for a security problem. Report it privately on GitHub: open the repository's **Security** tab and choose [**Report a vulnerability**](https://github.com/monorist/monorise/security/advisories/new). If you don't see that button, open an issue that only asks for a private contact, with no details of the problem.
 
 Include what you can of:
 

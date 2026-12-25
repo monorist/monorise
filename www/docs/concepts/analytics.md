@@ -90,7 +90,14 @@ WHERE occurred_at >= TIMESTAMP '2026-07-01 00:00:00'
 
 The local-development default analytics keys are public. Before enabling `analytics.queryApi` in a shared stage, set a strong `ANALYTICS_API_KEYS` value with `npx sst secret set ANALYTICS_API_KEYS '["your-analytics-key"]' --stage production`. See [Deploying: Set API keys](/deploying.html#set-api-keys-required) for rotation guidance.
 
-Queries, views and models can read only the analytics database: the functions that run them have no access to other Glue databases, or to other Athena workgroups.
+Queries, views and models can read only the analytics database, in its own Athena workgroup. If your SQL reads other Glue databases, name them. They're only ever read, and their data must be in the analytics bucket:
+
+```ts
+analytics: {
+  enabled: true,
+  readableGlueDatabases: ['sales'],
+}
+```
 
 Keep query, view, and model definitions in regular TypeScript modules to keep the infrastructure file small:
 

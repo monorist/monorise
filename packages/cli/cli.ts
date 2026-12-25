@@ -229,6 +229,8 @@ async function runInitCommand(rootPath?: string) {
   console.log('📄 Creating example page in apps/web...');
   const webSrcAppDir = path.join(projectRoot, 'apps', 'web', 'src', 'app');
   const webAppDir = path.join(projectRoot, 'apps', 'web', 'app');
+  // The generated API routes, once written.
+  let apiRoutes: { proxy: string; ticket: string } | undefined;
   const pagePath = fs.existsSync(webSrcAppDir)
     ? path.join(webSrcAppDir, 'page.tsx')
     : fs.existsSync(webAppDir)
@@ -363,6 +365,10 @@ async function runInitCommand(rootPath?: string) {
       path.join(ticketDir, 'route.ts'),
       readTemplate('ws-ticket-route.ts'),
     );
+    apiRoutes = {
+      proxy: path.relative(projectRoot, path.join(proxyDir, 'route.ts')),
+      ticket: path.relative(projectRoot, path.join(ticketDir, 'route.ts')),
+    };
   }
 
   // Step 16: Update apps/web tsconfig.json with monorise path alias
@@ -430,10 +436,12 @@ async function runInitCommand(rootPath?: string) {
   console.log(`  cd ${projectName}`);
   console.log(`  npx sst dev`);
   console.log(`\n🔒 Before real users sign in:`);
-  console.log(`  The generated API routes don't check who is asking. Add your sign-in to both:`);
-  console.log(`  • Requests → app/api/core/[...path]/route.ts (https://monorise.dev/proxy)`);
-  console.log(`  • Live updates → app/api/core/ws/ticket/[entityType]/[entityId]/route.ts`);
-  console.log(`  Then set your own API keys: https://monorise.dev/api-keys`);
+  if (apiRoutes) {
+    console.log(`  • The generated API routes don't check who is asking. Add your sign-in to both:`);
+    console.log(`      Requests → ${apiRoutes.proxy} (https://monorise.dev/proxy)`);
+    console.log(`      Live updates → ${apiRoutes.ticket}`);
+  }
+  console.log(`  • Set your own API keys: https://monorise.dev/api-keys`);
   console.log('\n📚 Documentation: https://monorise.dev');
   console.log('');
 }

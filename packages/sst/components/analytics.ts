@@ -43,6 +43,11 @@ export type AnalyticsArgs = {
   /** Omit or set false to leave analytics disabled. */
   enabled?: boolean;
   resources?: SuppliedAnalyticsResources;
+  /**
+   * Other Glue databases your queries, views and models read. The functions
+   * that run them can read only the analytics database otherwise.
+   */
+  readableGlueDatabases?: $util.Input<string>[];
   fields?: { omit?: string[] };
   partitions?: Record<string, 'day' | 'hour'>;
   /** Required when `fromTableName` is used because DynamoDB does not expose PITR through table metadata. */
@@ -231,12 +236,22 @@ export class Analytics {
     this.glueDatabase = args.resources?.glueDatabase ?? { name: managedDatabase!.name };
     this.workgroup = args.resources?.workgroup ?? { name: managedWorkgroup!.name };
 
-    // Each function runs queries in this workgroup, over this database only.
-    const workgroup = $resolve([this.workgroup.name]).apply(([name]) => workgroupArn({ workgroup: name }));
-    const inDatabase = (arns: typeof tableArns) =>
-      [0, 1, 2].map((i) => $resolve([this.glueDatabase.name]).apply(([name]) => arns({ database: name })[i]));
-    const databases = inDatabase(databaseArns);
-    const tables = inDatabase(tableArns);
+    // Each function runs queries in this workgroup. It reads this database and
+    // the ones the app names, and writes this one only.
+    const names = $resolve({
+      scope: {
+        partition: aws.getPartitionOutput().partition,
+        region: aws.getRegionOutput().region,
+        account: aws.getCallerIdentityOutput().accountId,
+      },
+      workgroup: this.workgroup.name,
+      database: this.glueDatabase.name,
+      others: args.readableGlueDatabases ?? [],
+    });
+    const workgroup = names.apply(({ scope, workgroup }) => workgroupArn(scope, workgroup));
+    const databases = names.apply(({ scope, database, others }) => databaseArns(scope, [database, ...others]));
+    const readableTables = names.apply(({ scope, database, others }) => tableArns(scope, [database, ...others]));
+    const ownTables = names.apply(({ scope, database }) => tableArns(scope, [database]));
 
     if (args.queryApi?.enabled !== false && args.queryApi) {
       validateQueries(args.queryApi.queries);
@@ -266,7 +281,7 @@ export class Analytics {
         permissions: [
           { actions: ['athena:StartQueryExecution', 'athena:GetQueryExecution', 'athena:GetQueryResults', 'athena:StopQueryExecution'], resources: [workgroup] },
           { actions: ['glue:GetDatabase', 'glue:GetDatabases'], resources: databases },
-          { actions: ['glue:GetTable', 'glue:GetTables'], resources: tables },
+          { actions: ['glue:GetTable', 'glue:GetTables'], resources: readableTables },
           { actions: ['s3:GetBucketLocation', 's3:GetObject', 's3:ListBucket', 's3:PutObject'], resources: [this.bucket.arn, $interpolate`${this.bucket.arn}/*`] },
         ],
       });
@@ -275,7 +290,8 @@ export class Analytics {
     const athenaPermissions = [
       { actions: ['athena:StartQueryExecution', 'athena:GetQueryExecution'], resources: [workgroup] },
       { actions: ['glue:GetDatabase', 'glue:GetDatabases'], resources: databases },
-      { actions: ['glue:GetTable', 'glue:GetTables', 'glue:CreateTable', 'glue:UpdateTable'], resources: tables },
+      { actions: ['glue:GetTable', 'glue:GetTables'], resources: readableTables },
+      { actions: ['glue:CreateTable', 'glue:UpdateTable'], resources: ownTables },
       { actions: ['s3:GetBucketLocation', 's3:GetObject', 's3:ListBucket', 's3:PutObject', 's3:DeleteObject'], resources: [this.bucket.arn, $interpolate`${this.bucket.arn}/*`] },
     ];
     if (args.models) {
@@ -378,7 +394,7 @@ export class Analytics {
         permissions: [
           { actions: ['athena:StartQueryExecution', 'athena:GetQueryExecution', 'athena:GetQueryResults'], resources: [workgroup] },
           { actions: ['glue:GetDatabase', 'glue:GetDatabases'], resources: databases },
-          { actions: ['glue:GetTable', 'glue:GetTables', 'glue:CreateTable', 'glue:UpdateTable'], resources: tables },
+          { actions: ['glue:GetTable', 'glue:GetTables', 'glue:CreateTable', 'glue:UpdateTable'], resources: ownTables },
           { actions: ['s3:GetBucketLocation', 's3:GetObject', 's3:PutObject', 's3:ListBucket'], resources: [this.bucket.arn, $interpolate`${this.bucket.arn}/*`] },
         ],
       },

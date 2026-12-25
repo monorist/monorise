@@ -106,7 +106,7 @@
   "peerDependencies": {
     "@tabler/icons-react": "^3.30.0",
     "zod": "^3.25.67",
-    "hono": "^4.13.25",
+    "hono": "^4.13.26",
     "react": "^19",
     "react-dom": "^19",
     "sst": "^4.17.1"

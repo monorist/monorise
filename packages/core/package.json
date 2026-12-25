@@ -42,6 +42,6 @@
   },
   "peerDependencies": {
     "@monorise/base": "^4.8.0 || ^4.9.0-dev.0",
-    "hono": "^4.13.25"
+    "hono": "^4.13.26"
   }
 }
