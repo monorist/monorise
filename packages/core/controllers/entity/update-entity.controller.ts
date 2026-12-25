@@ -2,11 +2,11 @@ import type { Entity } from '@monorise/base';
 import { createMiddleware } from 'hono/factory';
 import httpStatus from 'http-status';
 import type { ZodError } from 'zod';
+import { jsonBody } from '../json-body';
 import { StandardError, StandardErrorCode } from '../../errors/standard-error';
 import type { EntityService } from '../../services/entity.service';
 import { isNamedCondition } from '../../services/resolve-condition';
 import { forLog } from '../../helpers/debug';
-import { jsonBody } from '../json-body';
 
 export class UpdateEntityController {
   constructor(private entityService: EntityService) {}
