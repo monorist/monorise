@@ -23,14 +23,18 @@ export function buildConditionExpression(where: WhereConditions): {
     // since DynamoDB refuses an attribute name that no expression uses.
     if (clause === null || clause === undefined) continue;
 
-    const namePlaceholder = `#where_${field}`;
+    // Numbered, not named after the field: `status` with `$eq` and a field
+    // called `status_eq` would share a value, and DynamoDB refuses a
+    // placeholder with a character such as `-`.
+    const index = Object.keys(expressionAttributeNames).length - 1;
+    const namePlaceholder = `#where${index}`;
+    const valPlaceholder = `:where${index}`;
     expressionAttributeNames[namePlaceholder] = field;
     const fieldRef = `#data.${namePlaceholder}`;
     const conditionCount = conditions.length;
 
     // Bare value — treat as $eq
     if (typeof clause !== 'object') {
-      const valPlaceholder = `:where_${field}`;
       expressionAttributeValues[valPlaceholder] = clause;
       conditions.push(`${fieldRef} = ${valPlaceholder}`);
       continue;
@@ -51,27 +55,21 @@ export function buildConditionExpression(where: WhereConditions): {
     };
 
     if ('$eq' in op) {
-      const valPlaceholder = `:where_${field}_eq`;
       expressionAttributeValues[valPlaceholder] = operand('$eq');
       conditions.push(`${fieldRef} = ${valPlaceholder}`);
     } else if ('$ne' in op) {
-      const valPlaceholder = `:where_${field}_ne`;
       expressionAttributeValues[valPlaceholder] = operand('$ne');
       conditions.push(`${fieldRef} <> ${valPlaceholder}`);
     } else if ('$gt' in op) {
-      const valPlaceholder = `:where_${field}_gt`;
       expressionAttributeValues[valPlaceholder] = operand('$gt');
       conditions.push(`${fieldRef} > ${valPlaceholder}`);
     } else if ('$lt' in op) {
-      const valPlaceholder = `:where_${field}_lt`;
       expressionAttributeValues[valPlaceholder] = operand('$lt');
       conditions.push(`${fieldRef} < ${valPlaceholder}`);
     } else if ('$gte' in op) {
-      const valPlaceholder = `:where_${field}_gte`;
       expressionAttributeValues[valPlaceholder] = operand('$gte');
       conditions.push(`${fieldRef} >= ${valPlaceholder}`);
     } else if ('$lte' in op) {
-      const valPlaceholder = `:where_${field}_lte`;
       expressionAttributeValues[valPlaceholder] = operand('$lte');
       conditions.push(`${fieldRef} <= ${valPlaceholder}`);
     } else if ('$exists' in op) {
@@ -81,7 +79,6 @@ export function buildConditionExpression(where: WhereConditions): {
         conditions.push(`attribute_not_exists(${fieldRef})`);
       }
     } else if ('$beginsWith' in op) {
-      const valPlaceholder = `:where_${field}_beginsWith`;
       expressionAttributeValues[valPlaceholder] = operand('$beginsWith');
       conditions.push(`begins_with(${fieldRef}, ${valPlaceholder})`);
     }

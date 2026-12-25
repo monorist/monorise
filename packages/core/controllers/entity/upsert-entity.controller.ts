@@ -9,6 +9,7 @@ import {
   type publishEvent as publishEventType,
 } from '../../helpers/event';
 import { EVENT } from '../../types/event';
+import { jsonBody } from '../json-body';
 
 export class UpsertEntityController {
   constructor(
@@ -80,7 +81,7 @@ export class UpsertEntityController {
         ? (entityConfig.effectiveMutualSchema ?? mutualSchema)
         : mutualSchema;
 
-      const body = await c.req.json();
+      const body = await jsonBody(c);
 
       const parsedEntityPayload = entitySchema.parse(body);
       const parsedMutualPayload = effectiveMutualSchema.parse(body);

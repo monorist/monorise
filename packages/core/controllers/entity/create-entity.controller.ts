@@ -5,6 +5,7 @@ import type { ZodError } from 'zod';
 import { StandardError, StandardErrorCode } from '../../errors/standard-error';
 import type { EntityService } from '../../services/entity.service';
 import { forLog } from '../../helpers/debug';
+import { jsonBody } from '../json-body';
 
 export class CreateEntityController {
   constructor(private entityService: EntityService) {}
@@ -14,7 +15,7 @@ export class CreateEntityController {
       entityType: Entity;
     };
 
-    const body = await c.req.json();
+    const body = await jsonBody(c);
 
     // A falsy one is left out, and a generated ID used.
     if (body?.entityId && typeof body.entityId !== 'string') {

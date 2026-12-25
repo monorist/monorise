@@ -65,6 +65,7 @@ The default Hono API exposes the following routes under `/core`. Every route tha
 
 Every error answers JSON with a `code`, so a client can branch on it:
 
+- `400 API_VALIDATION_ERROR`: the body isn't a JSON object, or it or a query parameter fails validation
 - `400 INVALID_ENTITY_ID`: a create, upsert or transaction chose an `entityId` that no route could read: one that contains `/`, `\`, `?`, `#`, `%` or a control character, ends in a space, or is `.` or `..`
 - `401 UNAUTHORIZED`: the `x-api-key` header is missing or the key is unknown
 - `403 FORBIDDEN`: the key's policy doesn't grant the request (see [API keys](/api-keys))
