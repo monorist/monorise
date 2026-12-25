@@ -1,5 +1,5 @@
 import { TransactionConflictException } from '@aws-sdk/client-dynamodb';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import {
   type Entity as EntityType,
@@ -334,6 +334,24 @@ describe('a copy written from a read the entity has since outrun', () => {
     expect(batchItemFailures).toHaveLength(1);
     const made = await row(`${BOX}#${boxId}`, `${ITEM}#${itemId}`);
     expect(made?.data.M?.title.S).toBe('new');
+  });
+
+  it('a failed refresh is logged when its event fails for another reason', async () => {
+    const itemId = await create(ITEM, 'old');
+    const boxId = await create(BOX, 'old');
+    beforeFirstLink(() => rename(ITEM, itemId, 'new'));
+    const { refreshCopy } = mutualRepository;
+    mutualRepository.refreshCopy = async () => {
+      throw new Error('refresh failed');
+    };
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    await attempt(linkEvent(boxId, [itemId, 'missing']));
+    const messages = logged.mock.calls.flat().map(String);
+    logged.mockRestore();
+    mutualRepository.refreshCopy = refreshCopy;
+
+    expect(messages).toContain('Error: refresh failed');
   });
 
   it("a retry doesn't rewrite a link that's up to date", async () => {

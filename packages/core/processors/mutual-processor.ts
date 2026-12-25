@@ -461,9 +461,6 @@ export const handler =
           const [refreshed] = await Promise.allSettled([
             refreshNewLinks({ entityRepository, mutualRepository }, newLinks),
           ]);
-          if (refreshed.status === 'rejected') {
-            errorContext.refreshError = refreshed.reason;
-          }
 
           // Check for unprocessable errors in processing results
           if (
@@ -477,6 +474,14 @@ export const handler =
                 ),
             )
           ) {
+            // Logged itself: the error thrown here takes its place, and
+            // errors in errorContext lose their message as JSON.
+            if (refreshed.status === 'rejected') {
+              console.error(
+                '[monorise] Could not check new relationships for changes to their entities:',
+                refreshed.reason,
+              );
+            }
             throw new StandardError(
               StandardErrorCode.MUTUAL_PROCESSOR_ERROR,
               'Mutual processor error',
