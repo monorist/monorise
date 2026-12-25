@@ -3,6 +3,7 @@ import { createMiddleware } from 'hono/factory';
 import httpStatus from 'http-status';
 import type { MutualRepository } from '../../data/Mutual';
 import { StandardError, StandardErrorCode } from '../../errors/standard-error';
+import { queryParam } from '../../helpers/query-param';
 
 export class GetMutualController {
   constructor(private associateRepository: MutualRepository) {}
@@ -18,7 +19,7 @@ export class GetMutualController {
 
     // `?latest=true` reads the latest write: a strongly consistent read, at
     // twice the read capacity, as on an entity get.
-    const latest = c.req.query('latest') === 'true';
+    const latest = queryParam(c, 'latest') === 'true';
 
     try {
       const associate = await this.associateRepository.getMutual(

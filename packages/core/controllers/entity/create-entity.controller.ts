@@ -15,6 +15,15 @@ export class CreateEntityController {
 
     const body = await c.req.json();
 
+    // A falsy one is left out, and a generated ID used.
+    if (body?.entityId && typeof body.entityId !== 'string') {
+      c.status(httpStatus.BAD_REQUEST);
+      return c.json({
+        code: 'API_VALIDATION_ERROR',
+        message: 'entityId must be a string',
+      });
+    }
+
     try {
       const entity = await this.entityService.createEntity({
         entityType,

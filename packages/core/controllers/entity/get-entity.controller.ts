@@ -3,6 +3,7 @@ import { createMiddleware } from 'hono/factory';
 import httpStatus from 'http-status';
 import type { EntityRepository } from '../../data/Entity';
 import { StandardError, StandardErrorCode } from '../../errors/standard-error';
+import { queryParam } from '../../helpers/query-param';
 
 export class GetEntityController {
   constructor(private entityRepository: EntityRepository) {}
@@ -15,7 +16,7 @@ export class GetEntityController {
 
     // `?latest=true` reads the latest write: a strongly consistent read, at
     // twice the read capacity. A plain read can lag a write by a moment.
-    const latest = c.req.query('latest') === 'true';
+    const latest = queryParam(c, 'latest') === 'true';
 
     try {
       const entity = await this.entityRepository.getEntity(

@@ -3,6 +3,7 @@ import { createMiddleware } from 'hono/factory';
 import httpStatus from 'http-status';
 import { ZodError } from 'zod';
 import { StandardError, StandardErrorCode } from '../../errors/standard-error';
+import { queryParam } from '../../helpers/query-param';
 import type { MutualService } from '../../services/mutual.service';
 
 export class CreateMutualController {
@@ -17,7 +18,7 @@ export class CreateMutualController {
         entityId: string;
       };
 
-    const asEntity = c.req.query('asEntity');
+    const asEntity = queryParam(c, 'asEntity');
     const body = await c.req.json();
 
     try {

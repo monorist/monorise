@@ -26,10 +26,11 @@ export class ListEntitiesByEntityController {
       limit: z.coerce.number().optional(),
       lastKey: z.string().optional(),
     });
-    const queryParam = querySchema.parse(c.req.query());
+    const query = c.req.query();
+    const queryParam = querySchema.parse(query);
     // `?latest=true` reads the latest write: a strongly consistent read, at
     // twice the read capacity, as on an entity get. A chain reads every hop so.
-    const consistentRead = c.req.query('latest') === 'true';
+    const consistentRead = query.latest === 'true';
     if (queryParam?.chainEntityQuery) {
       try {
         const mutualTypes = queryParam.chainEntityQuery.split(

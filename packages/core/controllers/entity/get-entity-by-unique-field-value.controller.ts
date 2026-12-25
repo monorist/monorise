@@ -3,6 +3,7 @@ import { createMiddleware } from 'hono/factory';
 import httpStatus from 'http-status';
 import type { EntityRepository } from '../../data/Entity';
 import { StandardError, StandardErrorCode } from '../../errors/standard-error';
+import { queryParam } from '../../helpers/query-param';
 
 export class GetEntityByUniqueFieldValueController {
   constructor(private entityRepository: EntityRepository) {}
@@ -16,7 +17,7 @@ export class GetEntityByUniqueFieldValueController {
 
     // `?latest=true` reads the entity's latest write rather than the unique
     // row's replicated copy, as on a get by ID.
-    const latest = c.req.query('latest') === 'true';
+    const latest = queryParam(c, 'latest') === 'true';
 
     try {
       const entity = await this.entityRepository.getEntityByUniqueField(
