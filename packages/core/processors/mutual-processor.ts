@@ -548,15 +548,11 @@ export const handler =
           });
           lockOwner = undefined;
         } catch (err) {
-          // The event's own entity is gone, and its links with it.
-          const isGone = err instanceof EntityGone;
-          if (!isGone) {
-            console.error(
-              '=====MUTUAL_PROCESSOR_ERROR=====',
-              err,
-              JSON.stringify({ errorContext }, null, 2),
-            );
-          }
+          console.error(
+            '=====MUTUAL_PROCESSOR_ERROR=====',
+            err,
+            JSON.stringify({ errorContext }, null, 2),
+          );
 
           // Give up the lock, only if this run took it, or it would affect
           // another worker's. Expired rather than released, so this event's
@@ -572,7 +568,8 @@ export const handler =
           }
 
           if (
-            isGone ||
+            // The event's own entity is gone, and its links with it.
+            err instanceof EntityGone ||
             (err instanceof StandardError &&
               (err.code === StandardErrorCode.INVALID_MUTUAL ||
                 err.code === StandardErrorCode.MUTUAL_LOCK_CONFLICT))
