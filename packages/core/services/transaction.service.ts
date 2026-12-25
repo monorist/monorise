@@ -435,6 +435,7 @@ export class TransactionService {
     stampFloors?: ReadonlyMap<string, string>,
     ordered = true,
   ): Promise<ProcessedOperation> {
+    this.assertTargets(op);
     switch (op.operation) {
       case 'createEntity': {
         const { items, entity } = await this.buildCreateItems(op);
@@ -671,6 +672,32 @@ export class TransactionService {
         mutualId: mutual.mutualId,
       },
     };
+  }
+
+  // Operations come from the request body. An array would still find its
+  // entity config and build a key, since JavaScript turns `['order']` into
+  // 'order', but a check that compares it by value, such as an API key's
+  // grants, would not see the type or ID it names.
+  private assertTargets(op: TransactionOperation) {
+    const types: unknown[] =
+      'byEntityType' in op ? [op.byEntityType, op.entityType] : [op.entityType];
+    for (const type of types) {
+      if (type !== undefined && typeof type !== 'string') {
+        throw new StandardError(
+          StandardErrorCode.INVALID_ENTITY_TYPE,
+          'An entity type must be a string',
+        );
+      }
+    }
+    // Only a create may leave its ID out, for a generated one.
+    const entityId: unknown = op.entityId;
+    if (op.operation === 'createEntity' && !entityId) return;
+    if (typeof entityId !== 'string' || entityId.length === 0) {
+      throw new StandardError(
+        StandardErrorCode.TRANSACTION_INVALID_OPERATION,
+        `'${op.operation}' requires a non-empty entityId`,
+      );
+    }
   }
 
   private assertMutualOperation(

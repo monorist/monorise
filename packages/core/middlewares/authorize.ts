@@ -7,6 +7,7 @@ import type {
 import type { Context, MiddlewareHandler } from 'hono';
 import { createMiddleware } from 'hono/factory';
 import httpStatus from 'http-status';
+import { queryParam } from '../helpers/query-param';
 import type { ApiKeyPrincipal } from './api-key-auth';
 
 /**
@@ -408,7 +409,7 @@ export const createRouteGuards = (entityConfig: EntityConfigs) => {
           }
 
           let denial: Denial | null = null;
-          if (route === 'list' && c.req.query('query')) {
+          if (route === 'list' && queryParam(c, 'query')) {
             denial = checkSearch(key, entityType);
           } else if (route === 'unique') {
             denial = checkUniqueLookup(
@@ -467,7 +468,7 @@ export const createRouteGuards = (entityConfig: EntityConfigs) => {
         if (key) {
           const byEntityType = c.req.param('byEntityType') ?? '';
           const entityType = c.req.param('entityType') ?? '';
-          const chain = c.req.query('chainEntityQuery');
+          const chain = queryParam(c, 'chainEntityQuery');
           const path =
             action === 'read' && chain
               ? [byEntityType, ...chain.split(','), entityType]
@@ -475,7 +476,7 @@ export const createRouteGuards = (entityConfig: EntityConfigs) => {
 
           // CreateMutualController passes ?asEntity= through to the service.
           const requestedAsEntity =
-            action === 'create' ? c.req.query('asEntity') : undefined;
+            action === 'create' ? queryParam(c, 'asEntity') : undefined;
           for (let hop = 1; hop < path.length; hop++) {
             const denial = checkDirection(
               key,

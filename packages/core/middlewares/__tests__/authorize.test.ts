@@ -666,6 +666,38 @@ describe('relationship directions', () => {
     ).toBe(404);
   });
 
+  // The guard has to see the parameters the controllers act on, whichever way
+  // their names are encoded.
+  it('checks a chain query whose name is percent-encoded', async () => {
+    for (const query of [
+      'chain%45ntityQuery=cohort',
+      'chain%45ntityQuery=cohort&chainEntityQuery=',
+      'chain%45ntityQuery=cohort&chainEntityQuery=module',
+    ]) {
+      expect(
+        (await call('client-key', 'GET', `/mutual/learner/1/course?${query}`))
+          .body,
+        query,
+      ).toEqual({
+        code: 'FORBIDDEN',
+        message: "API key policy 'client' does not allow read on learner→cohort",
+      });
+    }
+  });
+
+  it('checks an asEntity whose name is percent-encoded', async () => {
+    expect(
+      (
+        await call(
+          'client-key',
+          'POST',
+          '/mutual/learner/1/course/9?%61sEntity=order&asEntity=',
+          {},
+        )
+      ).status,
+    ).toBe(403);
+  });
+
   it('checks relationship fields in a create body as create on their direction', async () => {
     expect(
       (
@@ -1077,6 +1109,15 @@ describe('read paths that match on fields', () => {
     });
     // Listing without a search term matches on no field.
     expect((await call('writer-key', 'GET', '/entity/order')).status).toBe(200);
+  });
+
+  it('checks a search whose parameter name is percent-encoded', async () => {
+    for (const query of ['qu%65ry=ann', 'qu%65ry=ann&query=']) {
+      expect(
+        (await call('writer-key', 'GET', `/entity/order?${query}`)).body,
+        query,
+      ).toMatchObject({ code: 'FORBIDDEN_FIELDS' });
+    }
   });
 
   it('checks the indexed search fields of an entity that uses search', async () => {
