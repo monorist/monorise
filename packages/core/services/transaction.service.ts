@@ -18,11 +18,16 @@ import {
   STAMP_CONDITION,
   stampAfter,
   stampLost,
+  stampValues,
+  stampedCondition,
   storedStamp,
 } from '../data/utils/commit-ordered-stamp';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
 import type { publishEvent as publishEventType } from '../helpers/event';
-import { retryOnConflict } from '../helpers/retry-on-conflict';
+import {
+  CONFLICT_ATTEMPTS,
+  retryOnConflict,
+} from '../helpers/retry-on-conflict';
 import { toPartialUpdateSchema } from '../helpers/update-schema';
 import type { EventDetail } from '../types/event';
 import { EVENT } from '../types/event';
@@ -94,14 +99,25 @@ export class TransactionService {
     // Commit-ordered `updatedAt` (see commit-ordered-stamp.ts): the stamp an
     // entity's update or adjust must pass, kept across the runs of one call.
     const stampFloors = new Map<string, string>();
-    return retryOnConflict(() =>
-      this.executeTransactionOnce(operations, stampFloors),
-    );
+    // The last run after a run lost on a stamp is written unordered, as a
+    // standalone write is after repeated losses, rather than failing.
+    let run = 0;
+    return retryOnConflict(() => {
+      run += 1;
+      const ordered = run < CONFLICT_ATTEMPTS || stampFloors.size === 0;
+      if (!ordered) {
+        console.warn(
+          'Writing a transaction unordered: lost on updatedAt; another write keeps committing first',
+        );
+      }
+      return this.executeTransactionOnce(operations, stampFloors, ordered);
+    });
   };
 
   private executeTransactionOnce = async (
     operations: TransactionOperation[],
     stampFloors: Map<string, string> = new Map(),
+    ordered = true,
   ): Promise<TransactionResult> => {
     if (!operations || operations.length === 0) {
       throw new StandardError(
@@ -143,6 +159,7 @@ export class TransactionService {
             op,
             entitiesInTransaction,
             stampFloors,
+            ordered,
           );
         }
       }),
@@ -362,8 +379,8 @@ export class TransactionService {
 
   /**
    * The entities whose update or adjust lost on its stamp, with the stamp
-   * each must pass: from the item the failed condition returned, or else a
-   * strongly consistent read.
+   * each must pass, from the item each failed condition returned (DynamoDB
+   * returns it whenever the item exists).
    */
   private async stampsLost(
     err: TransactionCanceledException,
@@ -371,7 +388,7 @@ export class TransactionService {
   ): Promise<{ pk: string; stored: string }[]> {
     const reasons = err.CancellationReasons ?? [];
     const lost = await Promise.all(
-      reasons.map(async (reason, index) => {
+      reasons.map((reason, index) => {
         const update = items[index]?.Update;
         const stamp = update?.ExpressionAttributeValues?.[':updatedAt']?.S;
         if (
@@ -381,19 +398,7 @@ export class TransactionService {
         ) {
           return undefined;
         }
-        const stored =
-          storedStamp(reason.Item) ??
-          storedStamp(
-            (
-              await this.dynamodbClient.getItem({
-                TableName: this.entityRepository.TABLE_NAME,
-                Key: update.Key,
-                ConsistentRead: true,
-                ProjectionExpression: '#updatedAt',
-                ExpressionAttributeNames: { '#updatedAt': 'updatedAt' },
-              })
-            ).Item,
-          );
+        const stored = storedStamp(reason.Item);
         return stampLost(stored, stamp)
           ? { pk: update.Key?.PK?.S as string, stored: stored as string }
           : undefined;
@@ -406,6 +411,7 @@ export class TransactionService {
     op: TransactionOperation,
     entitiesInTransaction?: ReadonlyMap<string, Record<string, unknown>>,
     stampFloors?: ReadonlyMap<string, string>,
+    ordered = true,
   ): Promise<ProcessedOperation> {
     switch (op.operation) {
       case 'createEntity': {
@@ -427,6 +433,7 @@ export class TransactionService {
         const { item, updatedAt } = await this.buildUpdateItem(
           op,
           stampFloors,
+          ordered,
         );
         return {
           items: [item],
@@ -443,6 +450,7 @@ export class TransactionService {
         const { item, updatedAt } = await this.buildAdjustItem(
           op,
           stampFloors,
+          ordered,
         );
         return {
           items: [item],
@@ -745,6 +753,7 @@ export class TransactionService {
   private async buildUpdateItem(
     op: TransactionUpdateEntity,
     stampFloors?: ReadonlyMap<string, string>,
+    ordered = true,
   ): Promise<{ item: TransactWriteItem; updatedAt: string }> {
     const config = this.EntityConfig[op.entityType];
     if (!config) {
@@ -827,9 +836,10 @@ export class TransactionService {
       Update: {
         TableName: this.entityRepository.TABLE_NAME,
         Key: entity.keys(),
-        ConditionExpression: `(${
-          conditionOpts?.ConditionExpression || 'attribute_exists(PK)'
-        }) AND ${STAMP_CONDITION}`,
+        ConditionExpression: stampedCondition(
+          conditionOpts?.ConditionExpression || 'attribute_exists(PK)',
+          ordered,
+        ),
         ReturnValuesOnConditionCheckFailure: 'ALL_OLD',
         UpdateExpression: toUpdateExpressions.UpdateExpression,
         ExpressionAttributeNames: {
@@ -839,6 +849,7 @@ export class TransactionService {
         ExpressionAttributeValues: {
           ...toUpdateExpressions.ExpressionAttributeValues,
           ...conditionOpts?.ExpressionAttributeValues,
+          ...stampValues(ordered),
         },
       },
     };
@@ -849,6 +860,7 @@ export class TransactionService {
   private async buildAdjustItem(
     op: TransactionAdjustEntity,
     stampFloors?: ReadonlyMap<string, string>,
+    ordered = true,
   ): Promise<{ item: TransactWriteItem; updatedAt: string }> {
     const config = this.EntityConfig[op.entityType];
     if (!config) {
@@ -943,9 +955,10 @@ export class TransactionService {
         TableName: this.entityRepository.TABLE_NAME,
         Key: entity.keys(),
         UpdateExpression: fullUpdateExpression,
-        ConditionExpression: `(${
-          conditionOpts?.ConditionExpression || 'attribute_exists(PK)'
-        }) AND ${STAMP_CONDITION}`,
+        ConditionExpression: stampedCondition(
+          conditionOpts?.ConditionExpression || 'attribute_exists(PK)',
+          ordered,
+        ),
         ReturnValuesOnConditionCheckFailure: 'ALL_OLD',
         ExpressionAttributeNames: {
           ...ExpressionAttributeNames,
@@ -954,6 +967,7 @@ export class TransactionService {
         ExpressionAttributeValues: {
           ...ExpressionAttributeValues,
           ...conditionOpts?.ExpressionAttributeValues,
+          ...stampValues(ordered),
         },
       },
     };

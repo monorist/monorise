@@ -200,4 +200,62 @@ describe('TransactionService: commit-ordered updatedAt', () => {
     );
     expect(second.ConditionExpression).toContain('#updatedAt < :updatedAt');
   });
+
+  // As a standalone write does after repeated losses: the last run is
+  // written without the stamp's condition rather than failing.
+  it('writes the last run unordered after losing on stamps', async () => {
+    // Each later than the stamp the run before it wrote past.
+    const ahead = (minutes: number) =>
+      new Date(Date.now() + minutes * 60_000).toISOString();
+    const lostOnStamp = (minutes: number) =>
+      new TransactionCanceledException({
+        message: 'Transaction cancelled',
+        $metadata: {},
+        CancellationReasons: [
+          {
+            Code: 'ConditionalCheckFailed',
+            Item: { updatedAt: { S: ahead(minutes) } },
+          },
+        ],
+      });
+    const transactWriteItems = vi
+      .fn()
+      .mockRejectedValueOnce(lostOnStamp(1))
+      .mockRejectedValueOnce(lostOnStamp(2))
+      .mockResolvedValueOnce({});
+    const entityRepository = {
+      TABLE_NAME: 't',
+      toUpdate: vi.fn((input: { updatedAt: string }) => ({
+        UpdateExpression: 'SET #updatedAt = :updatedAt',
+        ExpressionAttributeNames: { '#updatedAt': 'updatedAt' },
+        ExpressionAttributeValues: { ':updatedAt': { S: input.updatedAt } },
+      })),
+      getEntity: vi.fn(async () => ({ data: { label: 'Main' } })),
+    };
+    const service = new TransactionService(
+      EntityConfig,
+      [],
+      entityRepository as never,
+      { transactWriteItems } as never,
+      vi.fn(async () => {}) as never,
+      {} as never,
+      {} as never,
+    );
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await service.executeTransaction([
+      {
+        operation: 'updateEntity',
+        entityType: wallet,
+        entityId: 'w1',
+        payload: { label: 'Main' },
+      },
+    ]);
+    warn.mockRestore();
+
+    expect(transactWriteItems).toHaveBeenCalledTimes(3);
+    const last = transactWriteItems.mock.calls[2][0].TransactItems[0].Update;
+    expect(last.ConditionExpression).toBe('attribute_exists(PK)');
+    expect(last.ExpressionAttributeValues).not.toHaveProperty(':stampType');
+  });
 });

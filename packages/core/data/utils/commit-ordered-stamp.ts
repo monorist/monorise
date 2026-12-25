@@ -1,5 +1,4 @@
 import type { AttributeValue } from '@aws-sdk/client-dynamodb';
-import { StandardError, StandardErrorCode } from '../../errors/standard-error';
 
 /**
  * An entity's main item stamps `updatedAt` in commit order.
@@ -20,15 +19,30 @@ import { StandardError, StandardErrorCode } from '../../errors/standard-error';
  * every comparison of them agrees with it.
  */
 export const STAMP_CONDITION =
-  '(attribute_not_exists(#updatedAt) OR #updatedAt < :updatedAt)';
+  '(attribute_not_exists(#updatedAt) OR NOT attribute_type(#updatedAt, :stampType) OR #updatedAt < :updatedAt)';
+
+/**
+ * A write's condition with the stamp's added, when the write is ordered.
+ * A stamp stored as something other than a string never blocks a write.
+ */
+export const stampedCondition = (base: string, ordered: boolean) =>
+  ordered ? `(${base}) AND ${STAMP_CONDITION}` : base;
+
+/** The values the stamp's condition uses, when the write is ordered. */
+export const stampValues = (
+  ordered: boolean,
+): Record<string, AttributeValue> =>
+  ordered ? { ':stampType': { S: 'S' } } : {};
 
 /**
  * The stamp for a write: now, or 1ms past the stored stamp when that's later,
- * since another Lambda's clock can run ahead of this one.
+ * since another Lambda's clock can run ahead of this one. A stored stamp
+ * that isn't a time is ignored.
  */
 export const stampAfter = (stored?: string): string => {
   const now = Date.now();
-  const after = stored ? Date.parse(stored) + 1 : Number.NEGATIVE_INFINITY;
+  const parsed = stored ? Date.parse(stored) : Number.NaN;
+  const after = Number.isNaN(parsed) ? Number.NEGATIVE_INFINITY : parsed + 1;
   return new Date(Math.max(now, after)).toISOString();
 };
 
@@ -57,31 +71,41 @@ export class StampLost extends Error {
   }
 }
 
-// Losing again after this many new stamps means writes keep landing in
-// between: answered as the conflict it is, which callers retry.
-const MAX_RESTAMPS = 3;
+// New stamps before a write gives up on ordering. Each waits a moment, at
+// random, so writers racing for one item spread out and commit in order.
+const MAX_RESTAMPS = 5;
+const restampDelayMs = (attempt: number) => Math.random() * 10 * attempt;
 
 /**
  * Runs a write with a commit-ordered stamp: `firstStamp` (now, by default),
  * then past the stored stamp each time the write lost on it.
+ *
+ * A write that still loses after MAX_RESTAMPS new stamps, such as one of
+ * many concurrent adjustments to a counter, is written unordered: without
+ * the stamp's condition, as before commit-ordered stamps, rather than
+ * failing. Its stamp is still past the last one it saw.
  */
 export async function withCommitOrderedStamp<R>(
-  write: (stamp: string) => Promise<R>,
+  write: (stamp: string, ordered: boolean) => Promise<R>,
   firstStamp: string = new Date().toISOString(),
 ): Promise<R> {
   let stamp = firstStamp;
   for (let attempt = 1; ; attempt++) {
+    const ordered = attempt <= MAX_RESTAMPS + 1;
     try {
-      return await write(stamp);
+      return await write(stamp, ordered);
     } catch (err) {
-      if (!(err instanceof StampLost)) throw err;
+      if (!(err instanceof StampLost) || !ordered) throw err;
       if (attempt > MAX_RESTAMPS) {
-        throw new StandardError(
-          StandardErrorCode.TRANSACTION_CONFLICT,
-          'Another request wrote the same data at the same time; retry',
-          err.failure,
+        console.warn(
+          'Writing unordered: lost on updatedAt',
+          attempt,
+          'times; another write keeps committing first',
         );
       }
+      await new Promise((resolve) =>
+        setTimeout(resolve, restampDelayMs(attempt)),
+      );
       stamp = stampAfter(err.stored);
     }
   }

@@ -256,4 +256,92 @@ describe('commit-ordered updatedAt', () => {
 
     expect((await listCopy())?.data.M?.name.S).toBe('Published');
   });
+
+  // Found in review. A stamp condition makes writes to one item contend:
+  // they must never fail where they didn't before.
+  it('lets concurrent adjustments and upserts to one entity all through', async () => {
+    const wallet = await repo.createEntity(WALLET, { balance: 0 });
+    const walletId = wallet.entityId as string;
+    const userId = await createUser();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const results = await Promise.allSettled([
+      ...Array.from({ length: 60 }, () =>
+        repo.adjustEntity(WALLET, walletId, { balance: 1 }),
+      ),
+      ...Array.from({ length: 60 }, (_, i) =>
+        repo.upsertEntity(USER, userId, { name: `u${i}` }),
+      ),
+      ...Array.from({ length: 60 }, (_, i) =>
+        repo.updateEntity(USER, userId, { data: { name: `n${i}` } }),
+      ),
+    ]);
+    warn.mockRestore();
+
+    expect(results.filter((r) => r.status === 'rejected')).toEqual([]);
+    expect((await stored(WALLET, walletId)).data.M?.balance.N).toBe('60');
+  }, 60000);
+
+  // A unique value's row is stamped as the main item is, so the replicator
+  // refreshes it from a later write.
+  it("refreshes a unique value's copy from a write after a unique move", async () => {
+    const id = await createUser();
+    const username = `claim-${Date.now()}`;
+    await repo.updateEntity(USER, id, { data: { username } });
+    const claimKey = {
+      PK: { S: `UNIQUE#username#${username}` },
+      SK: { S: USER as unknown as string },
+    };
+    const claim = async () =>
+      (
+        await dynamodbClient.getItem({
+          TableName: TABLE_NAME,
+          Key: claimKey,
+          ConsistentRead: true,
+        })
+      ).Item as Record<string, AttributeValue>;
+    expect((await claim()).updatedAt.S).toBe(
+      (await stored(USER, id)).updatedAt.S,
+    );
+
+    await repo.updateEntity(USER, id, {
+      data: { name: 'Second' },
+      updatedAt: justAfter((await stored(USER, id)).updatedAt.S as string),
+    });
+    await replicationHandler(container)({
+      Records: [
+        { eventName: 'MODIFY', dynamodb: { NewImage: await stored(USER, id) } },
+      ],
+    } as never);
+
+    expect((await claim()).data.M?.name.S).toBe('Second');
+  });
+
+  it('writes over a stored stamp that is not an ISO time', async () => {
+    for (const bad of [
+      { S: 'n/a' },
+      { N: '1700000000000' },
+      { S: '2099-01-01T00:00:00Z' },
+    ] as AttributeValue[]) {
+      const id = await createUser();
+      await dynamodbClient.updateItem({
+        TableName: TABLE_NAME,
+        Key: key(USER, id),
+        UpdateExpression: 'SET #updatedAt = :bad',
+        ExpressionAttributeNames: { '#updatedAt': 'updatedAt' },
+        ExpressionAttributeValues: { ':bad': bad },
+      });
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      const updated = await repo.updateEntity(USER, id, {
+        data: { name: 'Fixed' },
+      });
+      const adjusted = await repo.adjustEntity(USER, id, { score: 1 });
+      warn.mockRestore();
+
+      expect(updated.data.name).toBe('Fixed');
+      expect(typeof (await stored(USER, id)).updatedAt.S).toBe('string');
+      expect(adjusted.updatedAt).toBeDefined();
+    }
+  });
 });
