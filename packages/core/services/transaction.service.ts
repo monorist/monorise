@@ -45,6 +45,7 @@ import type {
   TransactionUpdateMutual,
 } from '../types/transaction';
 import type { EntityServiceLifeCycle } from './entity-service-lifecycle';
+import type { Mutual } from '../data/Mutual';
 import { type MutualService, entityInTransactionKey } from './mutual.service';
 import {
   isNamedCondition,
@@ -76,10 +77,13 @@ type ProcessedOperation = {
   items: TransactWriteItem[];
   events: PendingEvent[];
   // Work that must run after the commit and before events are published —
-  // today a new mutual's refreshNewLink and, for an asEntity one,
-  // afterCreateEntityHook, matching the
+  // today only an asEntity mutual's afterCreateEntityHook, matching the
   // order a standalone createMutual runs it in.
   afterCommit?: () => Promise<unknown>;
+  // A mutual the operation creates, checked once committed; all of a
+  // transaction's go together, so an entity they share is read once.
+  // biome-ignore lint/suspicious/noExplicitAny: a link between any two types
+  newLink?: Mutual<any, any, any>;
   resultEntry: TransactionResultEntry;
 };
 
@@ -180,16 +184,19 @@ export class TransactionService {
       }),
     );
     const afterCommits: (() => Promise<unknown>)[] = [];
+    // biome-ignore lint/suspicious/noExplicitAny: a link between any two types
+    const newLinks: Mutual<any, any, any>[] = [];
     // The operation each item came from, to name it in an error.
     const itemOperations: number[] = [];
     for (const [
       index,
-      { items, events, afterCommit, resultEntry },
+      { items, events, afterCommit, newLink, resultEntry },
     ] of processed.entries()) {
       itemOperations.push(...items.map(() => index));
       allTransactItems.push(...items);
       pendingEvents.push(...events);
       if (afterCommit) afterCommits.push(afterCommit);
+      if (newLink) newLinks.push(newLink);
       resultEntries.push(resultEntry);
     }
 
@@ -363,6 +370,11 @@ export class TransactionService {
 
     // Phase 4b: Post-commit hooks. Committed already, so — like event
     // publishing below — a failure is surfaced rather than thrown.
+    if (newLinks.length > 0) {
+      afterCommits.push(async () =>
+        this.mutualService?.refreshNewLinks(newLinks),
+      );
+    }
     const afterCommitResults = await Promise.allSettled(
       afterCommits.map((run) => run()),
     );
@@ -566,18 +578,14 @@ export class TransactionService {
           },
         },
       ],
-      afterCommit: async () => {
-        const [refreshed, hook] = await Promise.allSettled([
-          this.requireMutualService(op).refreshNewLink(mutual),
-          entity &&
+      newLink: mutual,
+      afterCommit: entity
+        ? () =>
             this.entityServiceLifeCycle.afterCreateEntityHook(
               entity,
               mutualPayload,
-            ),
-        ]);
-        if (hook.status === 'rejected') throw hook.reason;
-        if (refreshed.status === 'rejected') throw refreshed.reason;
-      },
+            )
+        : undefined,
       resultEntry: {
         operation: 'createMutual',
         byEntityType: op.byEntityType,
@@ -1076,7 +1084,8 @@ export class TransactionService {
     // effectiveMutualSchema is missing (older @monorise/base) — see that
     // method's identical fallback for the full reasoning.
     const config = this.EntityConfig[entity.entityType];
-    const mutualSchema = config?.effectiveMutualSchema ?? config?.mutual?.mutualSchema;
+    const mutualSchema =
+      config?.effectiveMutualSchema ?? config?.mutual?.mutualSchema;
     if (mutualSchema) {
       const parsedMutualPayload = mutualSchema.parse(payload);
       if (parsedMutualPayload) {

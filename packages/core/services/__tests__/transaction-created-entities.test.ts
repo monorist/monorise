@@ -89,7 +89,7 @@ describe('createMutual with an entity created in the same transaction', () => {
       {} as never,
       {
         prepareCreateMutual,
-        refreshNewLink: vi.fn(async () => undefined),
+        refreshNewLinks: vi.fn(async () => undefined),
       } as never,
     );
 

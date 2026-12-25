@@ -456,6 +456,12 @@ export const handler =
             updateEntities,
           };
 
+          // Before the check below: an entity that can never be linked fails
+          // every attempt, and mustn't leave the links made with stale data.
+          const [refreshed] = await Promise.allSettled([
+            refreshNewLinks({ entityRepository, mutualRepository }, newLinks),
+          ]);
+
           // Check for unprocessable errors in processing results
           if (
             [...addEntities, ...deleteEntities, ...updateEntities].some(
@@ -476,10 +482,7 @@ export const handler =
             );
           }
 
-          await refreshNewLinks(
-            { entityRepository, mutualRepository },
-            newLinks,
-          );
+          if (refreshed.status === 'rejected') throw refreshed.reason;
 
           await publishEvent({
             event: EVENT.CORE.ENTITY_MUTUAL_PROCESSED,

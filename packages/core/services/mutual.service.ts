@@ -319,15 +319,15 @@ export class MutualService {
     return { mutual, entity, transactItems, parsedMutualPayload };
   };
 
-  /** Brings a link just written up to date; see refreshNewLinks. */
+  /** Brings links just written up to date; see refreshNewLinks. */
   // biome-ignore lint/suspicious/noExplicitAny: a link between any two types
-  refreshNewLink = (mutual: Mutual<any, any, any>) =>
+  refreshNewLinks = (mutuals: Mutual<any, any, any>[]) =>
     refreshNewLinks(
       {
         entityRepository: this.entityRepository,
         mutualRepository: this.mutualRepository,
       },
-      [mutual],
+      mutuals,
     );
 
   createMutual = async <
@@ -356,7 +356,7 @@ export class MutualService {
     debugLog('[MONORISE_DEBUG] createMutual transaction succeeded');
     if (!params.options?.skipMutualCreation) {
       // The link is saved, so a failure here isn't the caller's.
-      await this.refreshNewLink(mutual).catch((error) =>
+      await this.refreshNewLinks([mutual]).catch((error) =>
         console.error(
           '[monorise] Could not check a new relationship for changes to its entities:',
           error,

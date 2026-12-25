@@ -223,6 +223,7 @@ function buildContainer(
       }),
     ),
     refreshCopy: vi.fn().mockResolvedValue(undefined),
+    removeLink: vi.fn().mockResolvedValue(undefined),
     updateMutual: vi.fn().mockResolvedValue(undefined),
   };
   const dynamodbClient = {

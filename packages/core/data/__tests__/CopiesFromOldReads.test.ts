@@ -1,3 +1,4 @@
+import { TransactionConflictException } from '@aws-sdk/client-dynamodb';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import {
@@ -281,5 +282,171 @@ describe('a copy written from a read the entity has since outrun', () => {
       { consistentRead: true },
     );
     expect(items.map((link) => (link.data as any).title)).toEqual(['newest']);
+  });
+
+  const linkEvent = (boxId: string, mutualIds: string[]) => ({
+    byEntityType: BOX,
+    byEntityId: boxId,
+    entityType: ITEM,
+    field: 'itemIds',
+    mutualIds,
+    publishedAt: new Date().toISOString(),
+  });
+  const attempt = (detail: object) =>
+    mutualHandler(container)({
+      Records: [{ messageId: 'm', body: JSON.stringify({ detail }) }],
+    } as never);
+  const link = (boxId: string, itemId: string) =>
+    container.mutualService.createMutual({
+      byEntityType: BOX,
+      byEntityId: boxId,
+      entityType: ITEM,
+      entityId: itemId,
+      mutualPayload: {},
+    } as never);
+  // Runs `change` right before the processor's first link is written.
+  const beforeFirstLink = (change: () => Promise<unknown>) => {
+    const { createMutual } = mutualRepository;
+    mutualRepository.createMutual = async (...args: never[]) => {
+      mutualRepository.createMutual = createMutual;
+      await change();
+      return createMutual.apply(mutualRepository, args as never);
+    };
+  };
+  const row = async (pk: string, sk: string) =>
+    (
+      await client.getItem({
+        TableName: TABLE_NAME,
+        Key: { PK: { S: pk }, SK: { S: sk } },
+        ConsistentRead: true,
+      })
+    ).Item;
+
+  it('a new link gets newer data though another in its event keeps failing', async () => {
+    const itemId = await create(ITEM, 'old');
+    const boxId = await create(BOX, 'old');
+    beforeFirstLink(() => rename(ITEM, itemId, 'new'));
+
+    const { batchItemFailures } = await attempt(
+      linkEvent(boxId, [itemId, 'missing']),
+    );
+
+    expect(batchItemFailures).toHaveLength(1);
+    const made = await row(`${BOX}#${boxId}`, `${ITEM}#${itemId}`);
+    expect(made?.data.M?.title.S).toBe('new');
+  });
+
+  it("a retry doesn't rewrite a link that's up to date", async () => {
+    const itemId = await create(ITEM, 'old');
+    const boxId = await create(BOX, 'old');
+    const event = linkEvent(boxId, [itemId, 'missing']);
+    const rows = () =>
+      Promise.all([
+        row(`${BOX}#${boxId}`, `${ITEM}#${itemId}`),
+        row(`${ITEM}#${itemId}`, `${BOX}#${boxId}`),
+      ]);
+
+    await attempt(event);
+    const before = await rows();
+    await attempt(event);
+
+    expect(before.every(Boolean)).toBe(true);
+    expect(await rows()).toEqual(before);
+  });
+
+  it.each([
+    ['linked entity', ITEM],
+    ['entity whose field it is', BOX],
+  ])(
+    'a new link is removed when its %s was deleted meanwhile',
+    async (_name, type) => {
+      const itemId = await create(ITEM, 'old');
+      const boxId = await create(BOX, 'old');
+      beforeFirstLink(() =>
+        entityRepository.deleteEntity(type, type === ITEM ? itemId : boxId),
+      );
+      const removed: string[] = [];
+      const { removeLink } = mutualRepository;
+      mutualRepository.removeLink = async (made) => {
+        removed.push(made.mainPk);
+        return removeLink.call(mutualRepository, made);
+      };
+
+      await send(mutualHandler, linkEvent(boxId, [itemId]));
+      mutualRepository.removeLink = removeLink;
+
+      expect(await row(`${BOX}#${boxId}`, `${ITEM}#${itemId}`)).toBeUndefined();
+      expect(await row(`${ITEM}#${itemId}`, `${BOX}#${boxId}`)).toBeUndefined();
+      expect(removed).toHaveLength(1);
+      expect(await row(removed[0], '#METADATA#')).toBeUndefined();
+    },
+  );
+
+  it('links made in one transaction read an entity they share once', async () => {
+    const boxId = await create(BOX, 'box');
+    const itemIds = await Promise.all(
+      ['a', 'b', 'c'].map((title) => create(ITEM, title)),
+    );
+    const { getEntity } = entityRepository;
+    let reads = 0;
+    entityRepository.getEntity = ((...args: never[]) => {
+      const [, , opts] = args as unknown as [
+        unknown,
+        unknown,
+        { consistentRead?: boolean } | undefined,
+      ];
+      if (opts?.consistentRead) reads += 1;
+      return getEntity.apply(entityRepository, args as never);
+    }) as never;
+
+    await container.transactionService.executeTransaction(
+      itemIds.map((entityId) => ({
+        operation: 'createMutual',
+        byEntityType: BOX,
+        byEntityId: boxId,
+        entityType: ITEM,
+        entityId,
+        payload: {},
+      })) as never,
+    );
+    entityRepository.getEntity = getEntity;
+
+    expect(reads).toBe(4);
+  });
+
+  it('a refresh leaves a deleted link as it is', async () => {
+    const itemId = await create(ITEM, 'old');
+    const boxId = await create(BOX, 'old');
+    const { mutual } = await link(boxId, itemId);
+    await mutualRepository.deleteMutual(BOX, boxId, ITEM, itemId);
+    const deleted = await row(`${BOX}#${boxId}`, `${ITEM}#${itemId}`);
+    await entityRepository.updateEntity(ITEM, itemId, {
+      data: { title: 'new' },
+    });
+
+    await mutualRepository.refreshCopy(
+      mutual,
+      'entity',
+      await entityRepository.getEntity(ITEM, itemId),
+    );
+
+    expect(await row(`${BOX}#${boxId}`, `${ITEM}#${itemId}`)).toEqual(deleted);
+  });
+
+  it('a refresh that meets another write is tried again', async () => {
+    const itemId = await create(ITEM, 'old');
+    const boxId = await create(BOX, 'old');
+    changeBeforeStamp(itemId);
+    // LocalStack never reports a conflict, so the first refresh fails here.
+    const { refreshCopy } = mutualRepository;
+    mutualRepository.refreshCopy = async () => {
+      mutualRepository.refreshCopy = refreshCopy;
+      throw new TransactionConflictException({ message: '', $metadata: {} });
+    };
+
+    await link(boxId, itemId);
+
+    const made = await row(`${BOX}#${boxId}`, `${ITEM}#${itemId}`);
+    expect(made?.data.M?.title.S).toBe('new');
   });
 });
