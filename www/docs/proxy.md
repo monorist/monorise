@@ -352,7 +352,7 @@ An allowed result also has the `caller`, `session` and `operations`; a refused o
 |---|---|---|---|
 | 401 | `authenticate`'s response, or `{ code: 'UNAUTHORIZED' }` | Proxy | No caller matches the request |
 | 404 | `{ code: 'NOT_FOUND' }` | Proxy | A path Core doesn't serve, or outside `basePath` |
-| 400 | `{ code: 'BAD_REQUEST' }` | Proxy | A body that isn't JSON, a malformed transaction, an `entityId` that isn't a string, or a path with an empty segment or an encoded `/` |
+| 400 | `{ code: 'BAD_REQUEST' }` | Proxy | A body that isn't JSON, a malformed transaction, an `entityId` that isn't a string, or a path with an empty segment, or one that Core would read differently: with a `/`, `\`, `?`, `#` or control character in it, a `%` and two hex digits, or a space at its end |
 | 403 | `{ code: 'FORBIDDEN', message: "No proxy rule for delete on 'order'" }` | Proxy | No rule matches an operation |
 | 403 | `{ code: 'FORBIDDEN', message: "Proxy rule refused delete on 'order'" }` | Proxy | A rule didn't return `true` |
 | 403 | `{ code: 'CROSS_SITE_REQUEST' }` | Proxy | A `POST` from another origin that isn't sent as `application/json` (see [below](#requests-from-other-sites)) |

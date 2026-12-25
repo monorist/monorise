@@ -1,4 +1,5 @@
 import type { Entity } from '@monorise/base';
+import { changesOnTheWay } from './proxy/path-segment';
 
 interface GenerateTicketOptions {
   /** The feed's entity: the connection receives changes around it. */
@@ -60,8 +61,7 @@ const getApiKey = (): string => {
  * which route the full key calls.
  */
 const pathSegment = (name: string, value: unknown): string => {
-  // A URL drops '.' and '..' segments even when they're encoded.
-  if (typeof value !== 'string' || ['', '.', '..'].includes(value)) {
+  if (typeof value !== 'string' || !value || changesOnTheWay(value)) {
     throw new Error(`Invalid ${name}: ${JSON.stringify(value)}`);
   }
   return encodeURIComponent(value);

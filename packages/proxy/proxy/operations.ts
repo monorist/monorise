@@ -5,6 +5,7 @@
  * `deleteEntity` and a `DELETE /entity/...` are the same operation.
  */
 
+import { changesOnTheWay } from './path-segment';
 import type { ApiKeyMutualDataFields, EntitySchemaMap } from '@monorise/base';
 
 /**
@@ -568,7 +569,7 @@ export const parseOperations = ({
   // `/`, or an empty one, would be described as a different route than the
   // one Core runs, so neither is accepted.
   const decoded = (path === '/' ? [] : path.split('/').slice(1)).map(decode);
-  if (decoded.some((segment) => !segment || segment.includes('/'))) {
+  if (decoded.some((segment) => !segment || changesOnTheWay(segment))) {
     return invalid('Malformed path');
   }
   const [root, ...rest] = decoded as string[];

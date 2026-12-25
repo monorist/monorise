@@ -1124,3 +1124,54 @@ describe('parseOperations: every Core route', () => {
     }
   });
 });
+
+describe('parseOperations: a deployed Core reads the path decoded once', () => {
+  // API Gateway decodes the path, then Core parses it as a URL and decodes each
+  // segment. A rule must see the ID that comes out of that.
+  const asCoreReadsIt = (path: string) =>
+    new URL(`http://core${decodeURIComponent(path)}`).pathname
+      .split('/')
+      .slice(1)
+      .map(decodeURIComponent);
+
+  it.each([
+    ['another ID, encoded twice', 'adm%69n'],
+    ['a longer path', 'x\\..\\..\\..\\app\\pay'],
+    ['a query', 'o1?latest=true'],
+    ['a fragment', 'o1#x'],
+    ['a control character', 'o\t1'],
+    ['a space at its end', 'o1 '],
+    ['the segment before', '..'],
+    ['the same segment', '.'],
+  ])('refuses an ID that becomes %s', (_what, id) => {
+    // As the client encodes it, dots included.
+    const segment = encodeURIComponent(id).replaceAll('.', '%2E');
+    const path = `/entity/order/${segment}`;
+    expect(asCoreReadsIt(path)).not.toEqual(['entity', 'order', id]);
+
+    const refused = { ok: false, status: 400, message: 'Malformed path' };
+    for (const each of [
+      path,
+      `/mutual/order/${segment}/item`,
+      `/app/${segment}`,
+    ]) {
+      expect(
+        parseOperations({
+          method: 'GET',
+          path: each,
+          searchParams: new URLSearchParams(),
+          body: undefined,
+          entityConfig,
+        }),
+      ).toEqual(refused);
+    }
+  });
+
+  it.each(['a b', 'ann@x.com', 'a:b', 'a+b', 'é', 'a&b=c', '50%', 'v1.2'])(
+    'takes an ID that comes out the same: %s',
+    (id) => {
+      const path = `/entity/order/${encodeURIComponent(id)}`;
+      expect(operations('GET', path)).toMatchObject([{ entityId: id }]);
+    },
+  );
+});
