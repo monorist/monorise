@@ -234,6 +234,9 @@ monorise devtool [--stage <stage>] [--api-url <url>] [--api-key <key>]
 The devtool is intended for local development:
 
 - it listens only on `127.0.0.1`
+- it answers only its own page and local programs: requests from other websites,
+  other local apps' pages, or under a hostname other than `127.0.0.1` or
+  `localhost` get 403
 - the browser can proxy only configured entity, tag, and mutual routes
 - raw API keys are never returned by metadata endpoints
 - raw API keys are not written to browser storage

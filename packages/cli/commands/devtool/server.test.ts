@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
+import { createServer, request as httpRequest } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import test from 'node:test';
 import { DEFAULT_DEVTOOL_PORT, createDevtoolServer } from './server';
@@ -394,4 +394,127 @@ test('devtool switches discovered and manual connections without exposing key va
     'writer-secret',
     'manual-production-secret',
   ]);
+});
+
+test("devtool refuses other websites' requests and hostnames", async (t) => {
+  let resolved = 0;
+  const local = { id: 'local', label: 'Local', source: 'local' as const };
+  const production = {
+    id: 'sst:production',
+    label: 'production',
+    source: 'sst' as const,
+  };
+  const connection = { apiUrl: 'http://127.0.0.1:1', keys: [] };
+  const devtool = createDevtoolServer({
+    port: 0,
+    entities: [],
+    connections: {
+      stages: [local, production],
+      initialStage: local,
+      initialConnection: connection,
+      resolve: async () => {
+        resolved += 1;
+        return connection;
+      },
+    },
+  });
+  const { port } = await devtool.listen();
+  t.after(devtool.close);
+
+  // node:http, since fetch can't set Host or Origin.
+  const status = (
+    method: string,
+    path: string,
+    headers: Record<string, string>,
+  ) =>
+    new Promise<number | undefined>((resolve, reject) => {
+      const request = httpRequest(
+        { host: '127.0.0.1', port, method, path, headers },
+        (response) => {
+          response.resume();
+          response.on('end', () => resolve(response.statusCode));
+        },
+      );
+      request.on('error', reject);
+      request.end(
+        method === 'POST' ? '{"stageId":"sst:production"}' : undefined,
+      );
+    });
+  const switchStage = (headers: Record<string, string>) =>
+    status('POST', '/api/connection', headers);
+
+  // A form or no-cors fetch sends text/plain with no preflight.
+  for (const origin of [
+    'https://evil.example',
+    'null',
+    `https://127.0.0.1:${port}`,
+    // Another local app is another origin.
+    'http://127.0.0.1:3000',
+    `http://localhost:${port}`,
+  ]) {
+    assert.equal(
+      await switchStage({ origin, 'content-type': 'text/plain' }),
+      403,
+      origin,
+    );
+  }
+  for (const site of ['cross-site', 'same-site']) {
+    assert.equal(
+      await status('GET', '/api/meta', { 'sec-fetch-site': site }),
+      403,
+      site,
+    );
+  }
+  // A hostname its owner pointed at 127.0.0.1 makes their page same-origin.
+  for (const host of [
+    `evil.example:${port}`,
+    `127.0.0.1.evil.example:${port}`,
+    `localhost.evil.example:${port}`,
+    'not a host',
+  ]) {
+    const headers = {
+      host,
+      origin: `http://${host}`,
+      'sec-fetch-site': 'same-origin',
+    };
+    assert.equal(await switchStage(headers), 403, host);
+    assert.equal(await status('GET', '/', headers), 403, host);
+  }
+  assert.equal(resolved, 0);
+
+  // The page itself, by either local name, and through a forwarded port.
+  for (const host of [
+    `127.0.0.1:${port}`,
+    `localhost:${port}`,
+    'localhost:8080',
+  ]) {
+    const headers = {
+      host,
+      origin: `http://${host}`,
+      'sec-fetch-site': 'same-origin',
+    };
+    assert.equal(await switchStage(headers), 200, host);
+  }
+  // A link to the page from another site only opens it.
+  assert.equal(
+    await status('GET', '/', { 'sec-fetch-site': 'cross-site' }),
+    200,
+  );
+});
+
+test('devtool answers a malformed URL instead of stopping', async (t) => {
+  const devtool = createDevtoolServer({ port: 0, entities: [] });
+  const { port, url } = await devtool.listen();
+  t.after(devtool.close);
+
+  const status = await new Promise((resolve, reject) => {
+    httpRequest({ host: '127.0.0.1', port, path: '//' }, (response) => {
+      response.resume();
+      resolve(response.statusCode);
+    })
+      .on('error', reject)
+      .end();
+  });
+  assert.equal(status, 400);
+  assert.equal((await fetch(`${url}/`)).status, 200);
 });

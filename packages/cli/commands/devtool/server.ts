@@ -126,6 +126,43 @@ async function requestBody(
   return Buffer.concat(chunks);
 }
 
+const LOCAL_HOSTNAMES = ['127.0.0.1', 'localhost', '[::1]'];
+
+/**
+ * Whether the devtool's own page, or a local program, sent the request. Any
+ * website open in the browser can send requests to a local port, and this
+ * server attaches the selected stage's API key to them.
+ */
+function isOwnRequest(
+  { headers }: IncomingMessage,
+  serverHost: string,
+  pathname: string,
+): boolean {
+  // A website can point its own hostname at 127.0.0.1, and its page is then
+  // same-origin with this server. The browser still sends that hostname. The
+  // port may differ, as through a forwarded one.
+  let host: URL;
+  try {
+    host = new URL(`http://${headers.host}`);
+  } catch {
+    return false;
+  }
+  if (![...LOCAL_HOSTNAMES, serverHost].includes(host.hostname)) return false;
+
+  // Browsers send Origin with every cross-origin write. Programs send none.
+  if (headers.origin !== undefined && headers.origin !== host.origin) {
+    return false;
+  }
+  // Nor may another site trigger a read. A link to the page itself is fine.
+  const site = headers['sec-fetch-site'];
+  return (
+    !pathname.startsWith('/api/') ||
+    site === undefined ||
+    site === 'same-origin' ||
+    site === 'none'
+  );
+}
+
 function entityRoute(pathname: string) {
   const match = pathname.match(/^\/api\/entities\/([^/]+)(?:\/([^/]+))?$/);
   if (!match) return undefined;
@@ -219,7 +256,18 @@ export function createDevtoolServer(options: DevtoolServerOptions) {
   });
 
   const server = createServer(async (request, response) => {
-    const requestUrl = new URL(request.url ?? '/', `http://${host}`);
+    let requestUrl: URL;
+    try {
+      requestUrl = new URL(request.url ?? '/', `http://${host}`);
+    } catch {
+      return sendJson(response, 400, { message: 'Invalid URL' });
+    }
+    if (!isOwnRequest(request, host, requestUrl.pathname)) {
+      return sendJson(response, 403, {
+        message:
+          'The devtool only answers its own page. Open it at the URL it printed.',
+      });
+    }
 
     if (request.method === 'GET' && requestUrl.pathname === '/') {
       response.setHeader(
