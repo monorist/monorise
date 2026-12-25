@@ -356,7 +356,7 @@ describe('a copy written from a read the entity has since outrun', () => {
     logged.mockRestore();
     mutualRepository.refreshCopy = refreshCopy;
 
-    expect(messages).toContain('Error: refresh failed');
+    expect(messages.join('\n')).toContain('refresh failed');
   });
 
   it("a retry doesn't rewrite a link that's up to date", async () => {

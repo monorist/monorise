@@ -2,6 +2,7 @@ import { inspect } from 'node:util';
 import { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { z as z4 } from 'zod/v4';
 import { StandardError } from '../../errors/standard-error';
 import generalErrorHandler from '../../middlewares/general-error-handler';
 import { handler as createEntityHandler } from '../../processors/create-entity-processor';
@@ -197,8 +198,17 @@ describe('forLog', () => {
         }),
         refused: z.object({ age: z.number() }).safeParse({ age: 'secret' })
           .error,
-        // A user's record can have these fields too.
+        // Zod 4 hides its issues, and its message quotes them.
+        refused4: z4
+          .object({ age: z4.number({ error: () => 'secret' }) })
+          .safeParse({ age: 'secret' }).error,
+        // A record, or another system's error, can have these fields too.
         user: { name: 'secret', message: 'secret', stack: 'secret' },
+        remote: {
+          name: 'secret',
+          message: 'secret',
+          stack: 'Error: secret\n    at secret (f.js:1:1)',
+        },
       }),
     ) as { context: string };
 
@@ -211,7 +221,43 @@ describe('forLog', () => {
         stack: expect.stringMatching(/^\s+at /),
       },
       refused: { name: 'ZodError', message: 'age: invalid_type' },
+      refused4: { name: 'ZodError', message: 'age: invalid_type' },
     });
+  });
+
+  it("keeps the causes of an error in an error's context", () => {
+    const looped = new Error('looped');
+    looped.cause = looped;
+    const { context } = forLog(
+      new StandardError('SOME_ERROR', 'It failed', null, {
+        caused: new Error('outer', { cause: new Error('inner') }),
+        several: new AggregateError([new Error('one')], 'all failed'),
+        own: new StandardError('OTHER', 'other', new Error('underneath')),
+        looped,
+      }),
+    ) as { context: string };
+
+    expect(JSON.parse(context)).toMatchObject({
+      caused: { message: 'outer', cause: { message: 'inner' } },
+      several: { message: 'all failed', errors: [{ message: 'one' }] },
+      own: { code: 'OTHER', lastError: { message: 'underneath' } },
+      looped: { message: 'looped', cause: { message: 'looped' } },
+    });
+  });
+
+  it('keeps few frames of each error in a context', () => {
+    const { context } = new StandardError('SOME_ERROR', 'It failed', null, {
+      reason: new Error('failed'),
+    });
+    expect(JSON.parse(context as string).reason.stack.split('\n').length).toBe(
+      3,
+    );
+  });
+
+  it('takes a long run of blank lines for a stack in no time', () => {
+    const started = Date.now();
+    forLog({ message: 'x', stack: '\n'.repeat(200_000) });
+    expect(Date.now() - started).toBeLessThan(1_000);
   });
 
   it('leaves the text out of a JSON syntax error', async () => {

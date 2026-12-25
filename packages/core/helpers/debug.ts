@@ -1,4 +1,8 @@
-import { StandardErrorCode, keepErrors } from '../errors/standard-error';
+import {
+  FRAME_START,
+  StandardErrorCode,
+  keepErrors,
+} from '../errors/standard-error';
 
 // Values that leave tracing off, compared case-insensitively.
 const OFF = new Set(['', '0', 'false', 'off', 'no']);
@@ -108,8 +112,8 @@ const isRecordKeys = (
 };
 
 // An error that went through JSON, as those in a StandardError's context have:
-// Core's own keep a code and message, and any other its stack too. Its frames
-// tell it from a record with fields of these names.
+// Core's own keep a code and message, and any other its first stack frames, with
+// no message before them, which tells it from a record with a `stack` field.
 const isStoredError = (value: object) => {
   const { code, message, name, stack, issues, $fault } = value as Record<
     string,
@@ -119,7 +123,7 @@ const isStoredError = (value: object) => {
     (typeof code === 'string' && typeof message === 'string') ||
     (typeof message === 'string' &&
       typeof stack === 'string' &&
-      /^\s+at /m.test(stack)) ||
+      stack.startsWith(FRAME_START)) ||
     (name === 'ZodError' && Array.isArray(issues)) ||
     typeof $fault === 'string'
   );

@@ -217,11 +217,10 @@ export const handler =
                 !(result.reason instanceof ConditionalCheckFailedException),
             )
           ) {
+            // errorContext is logged below.
             throw new StandardError(
               StandardErrorCode.REPLICATION_ERROR,
               'Replication error',
-              null,
-              errorContext,
             );
           }
         }
@@ -319,11 +318,10 @@ export const handler =
                 !(result.reason instanceof ConditionalCheckFailedException),
             )
           ) {
+            // errorContext is logged below.
             throw new StandardError(
               StandardErrorCode.REPLICATION_ERROR,
               'Replication error',
-              null,
-              errorContext,
             );
           }
         }

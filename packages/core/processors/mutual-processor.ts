@@ -531,19 +531,14 @@ export const handler =
                 ),
             )
           ) {
-            // Logged itself: the error thrown here takes its place, and
-            // errors in errorContext lose their message as JSON.
+            // The error thrown here takes its place.
             if (refreshed.status === 'rejected') {
-              console.error(
-                '[monorise] Could not check new relationships for changes to their entities:',
-                refreshed.reason,
-              );
+              errorContext.refreshError = refreshed.reason;
             }
+            // errorContext is logged below.
             throw new StandardError(
               StandardErrorCode.MUTUAL_PROCESSOR_ERROR,
               'Mutual processor error',
-              null,
-              errorContext,
             );
           }
 
