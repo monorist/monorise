@@ -518,7 +518,7 @@ await adjustEntity(Entity.MONTHLY_SUMMARY, summaryId, {
 
 **Type safety**: Only accepts numeric fields from the entity schema. Passing a string field results in a TypeScript error.
 
-**Schema**: Core checks an adjustment against the entity's schema. A field the schema doesn't declare, one that isn't a number, or a fraction of a `.int()` field is refused with `400 INVALID_ADJUSTMENT`. An adjustment that would take a field past its `.min()` or `.max()` (or `.positive()`, `.nonnegative()` and so on) is refused with `409`, checked in the same atomic write. Only the limit an adjustment moves towards counts, so a value already outside its limits can be brought back.
+**Schema**: Core checks an adjustment against the entity's schema. A field the schema doesn't declare, one that isn't a number, or a fraction of a `.int()` field is refused with `400 INVALID_ADJUSTMENT`. An adjustment that would take a field past its `.min()` or `.max()` (or `.positive()`, `.nonnegative()` and so on) is refused with `409`, checked in the same atomic write. Only the limit an adjustment moves towards counts, so a value already outside its limits can be brought back. For a union, the result must fit one of its number types. Other rules, such as `.multipleOf()`, `.refine()` and `finalSchema`, aren't checked.
 
 **No optimistic update**: Unlike `editEntity`, the local cache is only updated after the server confirms success. This is because adjustments may fail (condition violations) or produce different results than expected (concurrent adjustments). When the server refuses an adjustment with a `409`, `adjustEntity` reads the entity again with `latest: true`, so the cache holds the value that made it fail, not a copy from before the write that changed it.
 

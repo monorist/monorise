@@ -29,6 +29,19 @@ const container = new DependencyContainer({
           price: z.number().min(0.1),
           either: z.union([z.string(), z.number()]),
           free: z.number(),
+          limit_data: z.number().min(0),
+          limit_0_0: z.number().min(0),
+          huge: z.number().min(-1e200).max(1e16),
+          endless: z.number().max(Number.MAX_VALUE),
+          fine: z.number().min(0).max(1),
+          orNull: z.number().min(0).or(z.null()),
+          ranges: z.union([
+            z.number().max(10),
+            z.number().int().max(20),
+            z.string(),
+          ]),
+          word: z.literal('x'),
+          one: z.literal(1),
         })
         .partial(),
       adjustmentConditions: undefined,
@@ -96,6 +109,7 @@ describe.each(Object.entries(ways))('adjust, %s', (_way, adjust) => {
     ['a field the schema does not declare', { isAdmin: 1 }],
     ['a field that is not a number', { name: 1 }],
     ['a fraction of a whole number', { taken: 0.5 }],
+    ['a word', { word: 1 }],
     ['one bad field among good ones', { free: 1, isAdmin: 1 }],
   ])('refuses %s', async (_what, adjustments) => {
     const id = await create(SEAT, { name: 'a', taken: 5 });
@@ -114,6 +128,16 @@ describe.each(Object.entries(ways))('adjust, %s', (_way, adjust) => {
     ['below 0 when the field is missing', {}, { taken: -1 }],
     ['past its max when the field is missing', {}, { taken: 11 }],
     ['to an exclusive limit', { rating: 1 }, { rating: -1 }],
+    ['past a limit beyond safe integers', { huge: 5e15 }, { huge: 6e15 }],
+    [
+      'past its min by less than a float can tell',
+      { fine: 0.123456789012345 },
+      { fine: -0.1234567890123451 },
+    ],
+    ['past the limit of a union', { orNull: 0 }, { orNull: -1 }],
+    ['past every range of a union', { ranges: 10 }, { ranges: 11 }],
+    ['past the range that takes fractions', { ranges: 10 }, { ranges: 0.5 }],
+    ['off its only value', { one: 1 }, { one: 1 }],
   ])('refuses to take a field %s', async (_what, data, adjustments) => {
     const id = await create(SEAT, data);
 
@@ -127,6 +151,33 @@ describe.each(Object.entries(ways))('adjust, %s', (_way, adjust) => {
     ['that is missing', {}, { taken: 10 }, { taken: 10 }],
     ['back towards its limit', { taken: 20 }, { taken: -5 }, { taken: 15 }],
     ['to a fractional min', { price: 0.3 }, { price: -0.2 }, { price: 0.1 }],
+    [
+      'exactly to its limit',
+      { fine: 0.1234567890123451 },
+      { fine: -0.1234567890123451 },
+      { fine: 0 },
+    ],
+    ['far from a huge limit', { huge: 1 }, { huge: 1 }, { huge: 2 }],
+    [
+      'with a limit no value reaches',
+      { endless: 1 },
+      { endless: 1 },
+      { endless: 2 },
+    ],
+    ['of a union, when missing', {}, { ranges: 5 }, { ranges: 5 }],
+    ['by a tiny step', { fine: 0 }, { fine: 1e-30 }, { fine: 1e-30 }],
+    [
+      'within one range of a union',
+      { ranges: 10 },
+      { ranges: 5 },
+      { ranges: 15 },
+    ],
+    [
+      'whose name resembles a placeholder',
+      { limit_data: 5, limit_0_0: 5, taken: 5 },
+      { taken: -1, limit_data: -2, limit_0_0: -3 },
+      { limit_data: 3, limit_0_0: 2, taken: 4 },
+    ],
     ['with no limits', { free: 1 }, { free: -5.5 }, { free: -4.5 }],
     ['that may hold a number', { either: 1 }, { either: 1 }, { either: 2 }],
   ])('adjusts a field %s', async (_what, data, adjustments, after) => {
