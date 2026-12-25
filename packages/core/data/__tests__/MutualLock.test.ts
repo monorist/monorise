@@ -134,6 +134,18 @@ describe('MutualRepository lock', () => {
     expect((await readLock('u3'))?.version?.S).toBe(V2);
   });
 
+  // The version is what turns away an older event that arrives late, even one
+  // sent again from a dead-letter queue, which holds messages up to 14 days.
+  it('keeps a released lock for 14 days', async () => {
+    const before = Math.floor(Date.now() / 1000);
+    const owner = await lock('kept-14d', V1, 35);
+    await release('kept-14d', owner);
+
+    expect(
+      Number((await readLock('kept-14d'))?.expiresAt?.N),
+    ).toBeGreaterThanOrEqual(before + 14 * 24 * 60 * 60);
+  });
+
   it('takes an expired lock for a newer version', async () => {
     await putExpiredLock('u4', V1);
     await lock('u4', V2);

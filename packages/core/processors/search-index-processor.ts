@@ -52,6 +52,46 @@ export async function syncSearchIndex(
   );
 }
 
+/**
+ * The keys of the search rows a change to an entity has to update, those of
+ * the words it kept, or that its removal has to delete. The replication
+ * processor finds copies through an index that lags, so a row written just
+ * before the change can be missing from it.
+ */
+export function searchRowsToReplicate(
+  container: DependencyContainer,
+  record: DynamoDBStreamEvent,
+): Record<string, AttributeValue>[] {
+  const oldImage = record.dynamodb?.OldImage as
+    | Record<string, AttributeValue>
+    | undefined;
+  if (
+    !oldImage?.SK?.S?.startsWith('#METADATA#') ||
+    oldImage.PK?.S?.startsWith('MUTUAL#')
+  ) {
+    return [];
+  }
+
+  const { entityType, entityId, data } = Entity.fromItem(oldImage);
+  const config = container.searchRepository.searchConfig(entityType);
+  if (!config) return [];
+
+  let words = indexedWords(data as Record<string, unknown>, config);
+  if (record.eventName === 'MODIFY') {
+    const newImage = record.dynamodb?.NewImage as
+      | Record<string, AttributeValue>
+      | undefined;
+    const current = newImage
+      ? indexedWords(unmarshall(newImage).data, config)
+      : [];
+    words = words.filter((word) => current.includes(word));
+  }
+
+  return words.map((word) =>
+    container.searchRepository.rowKeys(entityType, entityId as string, word),
+  );
+}
+
 export type SearchReindexEvent =
   // Sent on deploy: starts a reindex for each indexed type whose index wasn't
   // built for its current config, or for every indexed type with `force`.

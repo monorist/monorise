@@ -1,4 +1,8 @@
-import { ConditionalCheckFailedException } from '@aws-sdk/client-dynamodb';
+import {
+  ConditionalCheckFailedException,
+  type DynamoDB,
+  type QueryCommandInput,
+} from '@aws-sdk/client-dynamodb';
 import type {
   AttributeValue,
   _Record as DynamoDBStreamEvent,
@@ -10,7 +14,43 @@ import {
 } from '../configs/service.config';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
 import type { DependencyContainer } from '../services/DependencyContainer';
-import { syncSearchIndex } from './search-index-processor';
+import {
+  searchRowsToReplicate,
+  syncSearchIndex,
+} from './search-index-processor';
+
+/** Every item the query matches, from all of its pages. */
+const queryAll = async (dynamodbClient: DynamoDB, query: QueryCommandInput) => {
+  const items: Record<string, AttributeValue>[] = [];
+  let lastKey: Record<string, AttributeValue> | undefined;
+
+  do {
+    const page = await dynamodbClient.query({
+      ...query,
+      ...(lastKey && { ExclusiveStartKey: lastKey }),
+    });
+    for (const item of page.Items ?? []) items.push(item);
+    lastKey = page.LastEvaluatedKey;
+  } while (lastKey);
+
+  return items;
+};
+
+/** `items`, and those of `others` that aren't among them. */
+const withMissing = (
+  items: Record<string, AttributeValue>[],
+  others: Record<string, AttributeValue>[],
+) => {
+  const key = ({ PK, SK }: Record<string, AttributeValue>) =>
+    JSON.stringify([PK?.S, SK?.S]);
+  const found = new Set(items.map(key));
+  return [...items, ...others.filter((other) => !found.has(key(other)))];
+};
+
+const itemKey = ({ dynamodb }: DynamoDBStreamEvent) => {
+  const { PK, SK } = dynamodb?.Keys ?? dynamodb?.NewImage ?? {};
+  return JSON.stringify([PK?.S, SK?.S]);
+};
 
 export const handler =
   (container: DependencyContainer) =>
@@ -19,7 +59,14 @@ export const handler =
     const batchItemFailures: DynamoDBBatchItemFailure[] = [];
     const { dynamodbClient } = container;
 
-    for (const record of event.Records) {
+    // Where each item's last record in the batch is. A change with a later
+    // record needn't be copied: that record holds the item's whole newer
+    // state, or its delete removes the copies.
+    const lastRecord = new Map(
+      event.Records.map((record, index) => [itemKey(record), index]),
+    );
+
+    for (const [index, record] of event.Records.entries()) {
       const errorContext: any = {};
       errorContext.record = record;
 
@@ -43,6 +90,8 @@ export const handler =
             // skip replicated data
             continue;
           }
+
+          if (lastRecord.get(itemKey(record)) !== index) continue;
 
           // default variables
           let targetRPK = 'R1PK';
@@ -113,23 +162,16 @@ export const handler =
           errorContext.updateExpession = updateExpession;
 
           // retrieve all to be replicated items
-          let toBeReplicatedItems: Record<string, AttributeValue>[] = [];
-          let lastKey;
-
-          do {
-            const queryResult = await dynamodbClient.query({
-              TableName,
-              IndexName: targetIndexName,
-              KeyConditionExpression: `#${targetRPK} = :${targetRPK}`,
-              ...queryExpression,
-            });
-
-            toBeReplicatedItems = [
-              ...toBeReplicatedItems,
-              ...(queryResult.Items || []),
-            ];
-            lastKey = queryResult.LastEvaluatedKey;
-          } while (lastKey);
+          const listedItems = await queryAll(dynamodbClient, {
+            TableName,
+            IndexName: targetIndexName,
+            KeyConditionExpression: `#${targetRPK} = :${targetRPK}`,
+            ...queryExpression,
+          });
+          const toBeReplicatedItems = withMissing(
+            listedItems,
+            searchRowsToReplicate(container, record),
+          );
           errorContext.toBeReplicatedItems = toBeReplicatedItems;
 
           const updatePromises = toBeReplicatedItems.map((item) => {
@@ -184,25 +226,22 @@ export const handler =
             targetIndexName = MUTUAL_REPLICATION_INDEX;
           }
 
-          let itemsToDelete: Record<string, AttributeValue>[] = [];
-          let lastKey;
+          const listedItems = await queryAll(dynamodbClient, {
+            TableName,
+            IndexName: targetIndexName,
+            KeyConditionExpression: `#${targetRPK} = :${targetRPK}`,
+            ExpressionAttributeNames: {
+              [`#${targetRPK}`]: targetRPK,
+            },
+            ExpressionAttributeValues: {
+              [`:${targetRPK}`]: removedKeys.PK,
+            },
+          });
 
-          do {
-            const queryResult = await dynamodbClient.query({
-              TableName,
-              IndexName: targetIndexName,
-              KeyConditionExpression: `#${targetRPK} = :${targetRPK}`,
-              ExpressionAttributeNames: {
-                [`#${targetRPK}`]: targetRPK,
-              },
-              ExpressionAttributeValues: {
-                [`:${targetRPK}`]: removedKeys.PK,
-              },
-            });
-
-            itemsToDelete = [...itemsToDelete, ...(queryResult.Items || [])];
-            lastKey = queryResult.LastEvaluatedKey;
-          } while (lastKey);
+          const itemsToDelete = withMissing(
+            listedItems,
+            searchRowsToReplicate(container, record),
+          );
 
           const mutualsToDelete = Array.from(
             new Set(
@@ -265,13 +304,13 @@ export const handler =
           JSON.stringify(errorContext, null, 2),
         );
 
+        // Lambda retries the batch from the earliest failure, so the records
+        // after it run again, in order, which is safe. They still run now: if
+        // this one keeps failing until its retries run out, Lambda can give
+        // up on them along with it.
         batchItemFailures.push({
           itemIdentifier: record.dynamodb?.SequenceNumber || '',
         });
-
-        // immediately return to prevent processing the rest
-        // because stream will restart from this point again
-        return { batchItemFailures };
       }
     }
 

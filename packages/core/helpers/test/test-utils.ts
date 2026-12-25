@@ -359,9 +359,13 @@ export const createReplicationHandler = (
   TABLE_NAME: string,
   dynamodbClient: DynamoDB,
   // Without one, no entity type is search-indexed.
-  searchRepository: Pick<SearchRepository, 'searchConfig' | 'writeRows'> = {
+  searchRepository: Pick<
+    SearchRepository,
+    'searchConfig' | 'writeRows' | 'rowKeys'
+  > = {
     searchConfig: () => undefined,
     writeRows: async () => {},
+    rowKeys: () => ({ PK: { S: '' }, SK: { S: '' } }),
   },
 ) =>
   replicationHandlerFunction({

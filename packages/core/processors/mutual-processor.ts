@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { TransactionCanceledException } from '@aws-sdk/client-dynamodb';
 import type { Entity } from '@monorise/base';
 import type { Context, SQSBatchItemFailure } from 'aws-lambda';
@@ -103,6 +104,14 @@ export const handler =
             ? (config.mutual?.asEntity?.createSchema ??
               config.mutual?.asEntity?.baseSchema)
             : undefined;
+
+          // Whether the other entity type has a field for this relationship
+          // too. The lock turns away this side's older events, but the other
+          // side's run under a lock of their own.
+          const otherSideEdits = Object.values(
+            container.config.EntityConfig[entityType]?.mutual?.mutualFields ??
+              {},
+          ).some((otherField) => otherField.entityType === byEntityType);
 
           // Create a lock to prevent concurrent modifications
           lockOwner = await mutualRepository.createMutualLock({
@@ -352,14 +361,11 @@ export const handler =
                 return;
               }
 
-              // Without a mutualDataProcessor there is nothing to recompute.
-              // `{}` writes no mutualData keys (updateMutual writes only the
-              // keys it's given), so the link keeps its mutualData and only
-              // gets this event's mutualUpdatedAt. That stamp is what stops an
-              // older event that arrives late from deleting the link.
+              // Without a mutualDataProcessor there is nothing to recompute:
+              // `{}` changes no mutualData keys.
               let storedMutualData: Record<string, unknown> = {};
               if (config.mutualDataProcessor) {
-                const stored = storedMutuals.get(id);
+                const stored = kept;
                 const toDate = (iso?: string) =>
                   iso ? new Date(iso) : undefined;
                 const processedMutualData = mutualDataProcessor(
@@ -371,7 +377,9 @@ export const handler =
                     entityType,
                     id,
                     stored?.data ?? {},
-                    stored?.mutualData ?? {},
+                    // A copy, so a processor that edits it in place doesn't
+                    // make it look unchanged below.
+                    structuredClone(stored?.mutualData ?? {}),
                     stored?.mutualId,
                     toDate(stored?.createdAt),
                     toDate(stored?.updatedAt),
@@ -388,6 +396,17 @@ export const handler =
                   ? asEntityStorageSchema.parse(processedMutualData)
                   : parsedMutualData;
               }
+
+              // A link that keeps its data isn't written, unless the other
+              // side edits it too: then it gets this event's mutualUpdatedAt,
+              // which stops an older event of theirs that arrives late from
+              // deleting it. updateMutual writes only the keys it's given.
+              const unchanged = Object.entries(storedMutualData).every(
+                ([key, value]) =>
+                  isDeepStrictEqual(value, kept?.mutualData?.[key]),
+              );
+              if (unchanged && !otherSideEdits) return;
+
               await mutualRepository.updateMutual(
                 byEntityType,
                 byEntityId,

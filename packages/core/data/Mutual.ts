@@ -167,6 +167,12 @@ export class Mutual<
   }
 }
 
+// How long a released lock keeps its version. A link an event keeps unchanged
+// isn't written, so the version is all that stops an older event from
+// deleting it. That can come back from a dead-letter queue, where SQS holds a
+// message for up to 14 days.
+const RELEASED_LOCK_SECONDS = 14 * 24 * 60 * 60;
+
 export class MutualRepository extends Repository {
   constructor(
     private readonly TABLE_NAME: string,
@@ -1015,7 +1021,8 @@ export class MutualRepository extends Repository {
   }
 
   /**
-   * Releases the lock, keeping its version. With `owner`, only while that
+   * Releases the lock, keeping its version for RELEASED_LOCK_SECONDS, so an
+   * older event is still skipped. With `owner`, only while that
    * owner still holds it: a holder whose lock expired and was taken over must
    * not release the next holder's lock.
    */
@@ -1039,15 +1046,19 @@ export class MutualRepository extends Repository {
           },
           SK: { S: '#LOCK#' },
         },
-        UpdateExpression: 'REMOVE #status',
+        UpdateExpression: 'SET #expiresAt = :keepUntil REMOVE #status',
         ExpressionAttributeNames: {
           '#status': 'status',
+          '#expiresAt': 'expiresAt',
           ...(owner && { '#owner': 'owner' }),
         },
-        ...(owner && {
-          ConditionExpression: '#owner = :owner',
-          ExpressionAttributeValues: { ':owner': { S: owner } },
-        }),
+        ExpressionAttributeValues: {
+          ':keepUntil': {
+            N: `${Math.floor(Date.now() / 1000) + RELEASED_LOCK_SECONDS}`,
+          },
+          ...(owner && { ':owner': { S: owner } }),
+        },
+        ...(owner && { ConditionExpression: '#owner = :owner' }),
       });
 
       return;
