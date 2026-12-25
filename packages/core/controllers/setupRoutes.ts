@@ -2,7 +2,10 @@ import { Hono } from 'hono';
 import { createRouteGuards, requireFullPolicy } from '../middlewares/authorize';
 import { entityTypeCheck } from '../middlewares/entity-type-check';
 import { maskResponses } from '../middlewares/mask';
-import { mutualTypeCheck } from '../middlewares/mutual-type-check';
+import {
+  mutualTypeCheck,
+  queryTypeCheck,
+} from '../middlewares/mutual-type-check';
 import type { DependencyContainer } from '../services/DependencyContainer';
 
 export const setupCommonRoutes = (container: DependencyContainer): Hono => {
@@ -25,11 +28,13 @@ export const setupCommonRoutes = (container: DependencyContainer): Hono => {
   app.get(
     '/mutual/:byEntityType/:byEntityId/:entityType',
     guard.mutual('read'),
+    queryTypeCheck(container, 'chainEntityQuery'),
     container.listEntitiesByEntityController.controller,
   );
   app.post(
     '/mutual/:byEntityType/:byEntityId/:entityType/:entityId',
     guard.mutual('create'),
+    queryTypeCheck(container, 'asEntity'),
     container.createMutualController.controller,
   );
   app.get(
@@ -118,10 +123,11 @@ export const setupCommonRoutes = (container: DependencyContainer): Hono => {
    * streams unmasked data, so both take a `full` key, which an app's own
    * server route holds.
    */
-  app.use('/ws/ticket/:entityType/*', entityTypeCheck(container));
   app.post(
     '/ws/ticket/:entityType/:entityId',
+    // First, so a scoped key can't tell which types exist.
     requireFullPolicy(),
+    entityTypeCheck(container),
     container.createTicketController.controller,
   );
   app.delete(

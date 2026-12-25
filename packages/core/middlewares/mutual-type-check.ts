@@ -4,10 +4,7 @@ import httpStatus from 'http-status';
 import { queryParam } from '../helpers/query-param';
 import type { DependencyContainer } from '../services/DependencyContainer';
 
-/**
- * Answers 404 when the request names a type the API doesn't serve: either side
- * of the relationship, a hop of a chain query, or the `?asEntity=` to create.
- */
+/** Answers 404 when either side is a type the API doesn't serve. */
 export const mutualTypeCheck = (container: DependencyContainer) =>
   createMiddleware(async (c, next) => {
     const { entityType, byEntityType } = c.req.param() as {
@@ -15,17 +12,10 @@ export const mutualTypeCheck = (container: DependencyContainer) =>
       byEntityType: Entity;
     };
 
-    const chain = queryParam(c, 'chainEntityQuery');
-    const asEntity = queryParam(c, 'asEntity');
-    const types = [
-      byEntityType,
-      entityType,
-      ...(chain ? chain.split(',') : []),
-      ...(asEntity ? [asEntity] : []),
-    ] as Entity[];
-
     if (
-      !types.every((type) => container.config.AllowedEntityTypes.includes(type))
+      ![byEntityType, entityType].every((type) =>
+        container.config.AllowedEntityTypes.includes(type),
+      )
     ) {
       c.status(httpStatus.NOT_FOUND);
       return c.json({
@@ -33,5 +23,27 @@ export const mutualTypeCheck = (container: DependencyContainer) =>
       });
     }
 
+    await next();
+  });
+
+/**
+ * The same for the types a query parameter names: the hops of a
+ * `chainEntityQuery`, or the `asEntity` to create. Goes only on the routes that
+ * read the parameter.
+ */
+export const queryTypeCheck = (
+  container: DependencyContainer,
+  parameter: 'chainEntityQuery' | 'asEntity',
+) =>
+  createMiddleware(async (c, next) => {
+    const types = (queryParam(c, parameter) || undefined)?.split(',') ?? [];
+    if (
+      !types.every((type) =>
+        container.config.AllowedEntityTypes.includes(type as unknown as Entity),
+      )
+    ) {
+      c.status(httpStatus.NOT_FOUND);
+      return c.json({ code: 'NOT_FOUND' });
+    }
     await next();
   });

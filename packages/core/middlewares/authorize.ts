@@ -169,15 +169,18 @@ export const createRouteGuards = (entityConfig: EntityConfigs) => {
 
   /**
    * Checks one direction, byEntityType→entityType, as the URL orders it.
-   * `requestedAsEntity` is an `asEntity` the request names, which wins over
-   * the config's.
+   * `asEntity` is the type a create also creates, when the request or a
+   * relationship field says so; `null` for none. Left out, it's the config's.
    */
   const checkDirection = (
     key: ApiKeyPrincipal,
     byEntityType: string,
     entityType: string,
     action: RelationshipAction,
-    requestedAsEntity?: string,
+    asEntity: string | null | undefined = asEntityType(
+      byEntityType,
+      entityType,
+    ),
   ): Denial | null => {
     const access = key.access.mutual(byEntityType, entityType);
     if (!access) return { status: 404 };
@@ -191,11 +194,11 @@ export const createRouteGuards = (entityConfig: EntityConfigs) => {
       };
     }
 
-    const asEntity =
-      action === 'create'
-        ? requestedAsEntity || asEntityType(byEntityType, entityType)
-        : undefined;
-    if (asEntity && !key.access.entity(asEntity).create) {
+    if (
+      action === 'create' &&
+      asEntity &&
+      !key.access.entity(asEntity).create
+    ) {
       return {
         status: 403,
         message: `API key policy '${key.policy}' does not allow create on '${asEntity}', which ${byEntityType}→${entityType} creates`,
@@ -285,8 +288,9 @@ export const createRouteGuards = (entityConfig: EntityConfigs) => {
           entityType,
           target,
           action,
-          // The field's own: another field to the same type may create another.
-          config.mutual?.asEntity?.name as string | undefined,
+          // The field's own, if any: one without it creates no entity, even
+          // when another field to the same type does.
+          (config.mutual?.asEntity?.name as string | undefined) ?? null,
         );
         if (denial) return denial;
       }
@@ -490,15 +494,26 @@ export const createRouteGuards = (entityConfig: EntityConfigs) => {
         if (key) {
           const byEntityType = c.req.param('byEntityType') ?? '';
           const entityType = c.req.param('entityType') ?? '';
-          const chain = queryParam(c, 'chainEntityQuery');
-          const path =
-            action === 'read' && chain
-              ? [byEntityType, ...chain.split(','), entityType]
-              : [byEntityType, entityType];
+          // Only the listing reads a chain; a route by ID ignores it.
+          const chain =
+            action === 'read' && !c.req.param('entityId')
+              ? queryParam(c, 'chainEntityQuery')
+              : undefined;
+          const path = [
+            byEntityType,
+            ...(chain ? chain.split(',') : []),
+            entityType,
+          ];
 
           // CreateMutualController passes ?asEntity= through to the service.
           const requestedAsEntity =
-            action === 'create' ? queryParam(c, 'asEntity') : undefined;
+            (action === 'create' && queryParam(c, 'asEntity')) || undefined;
+
+          // Before any 403, which would tell a hidden type from an undefined one.
+          const named = requestedAsEntity ? [...path, requestedAsEntity] : path;
+          if (!named.every((type) => key.access.entity(type).visible)) {
+            return deny(c, { status: 404 });
+          }
           for (let hop = 1; hop < path.length; hop++) {
             const denial = checkDirection(
               key,

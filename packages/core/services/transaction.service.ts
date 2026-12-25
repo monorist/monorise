@@ -688,6 +688,16 @@ export class TransactionService {
           'An entity type must be a string',
         );
       }
+      // Its own keys only: `constructor` isn't an entity type.
+      if (
+        type !== undefined &&
+        !Object.prototype.hasOwnProperty.call(this.EntityConfig, type)
+      ) {
+        throw new StandardError(
+          StandardErrorCode.INVALID_ENTITY_TYPE,
+          `Unknown entity type: '${type}'`,
+        );
+      }
     }
     // Only a create may leave its ID out, for a generated one.
     const entityId: unknown = op.entityId;
@@ -1070,7 +1080,8 @@ export class TransactionService {
     // effectiveMutualSchema is missing (older @monorise/base) — see that
     // method's identical fallback for the full reasoning.
     const config = this.EntityConfig[entity.entityType];
-    const mutualSchema = config?.effectiveMutualSchema ?? config?.mutual?.mutualSchema;
+    const mutualSchema =
+      config?.effectiveMutualSchema ?? config?.mutual?.mutualSchema;
     if (mutualSchema) {
       const parsedMutualPayload = mutualSchema.parse(payload);
       if (parsedMutualPayload) {
