@@ -69,6 +69,7 @@ export class ExecuteTransactionController {
           code === StandardErrorCode.TRANSACTION_UNIQUE_FIELD_UPDATE ||
           code === StandardErrorCode.TRANSACTION_INVALID_OPERATION ||
           code === StandardErrorCode.TRANSACTION_VALIDATION_ERROR ||
+          code === StandardErrorCode.INVALID_ENTITY_ID ||
           code === StandardErrorCode.INVALID_ENTITY_TYPE ||
           code === StandardErrorCode.INVALID_ADJUSTMENT ||
           code === StandardErrorCode.INVALID_CONDITION ||
