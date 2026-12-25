@@ -52,6 +52,7 @@ const LOGGED_KEYS: ReadonlySet<string> = new Set([
   'requestId',
   'httpStatusCode',
   'attempts',
+  'operationIndex',
 ]);
 
 // What holds fields the project or a caller named. A field there can share a
@@ -123,6 +124,8 @@ const messageForLog = ({
       .map((issue) => `${issue.path?.join('.')}: ${issue.code}`)
       .join('; ');
   }
+  // One from JSON.parse quotes the text it couldn't read, such as a body.
+  if (name === 'SyntaxError') return '[string]';
   // `email 'ann@example.com' already exists`
   if (code === StandardErrorCode.UNIQUE_VALUE_EXISTS) {
     return message.replace(/'[\s\S]*'/, "'[string]'");

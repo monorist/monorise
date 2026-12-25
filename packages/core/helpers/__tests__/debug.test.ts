@@ -111,6 +111,17 @@ describe('forLog', () => {
     expect(message("sec'ret\n'secret")).toBe("email '[string]' already exists");
   });
 
+  it('leaves the text out of a JSON syntax error', async () => {
+    const error = await new Response('secret')
+      .json()
+      .catch((err: unknown) => err);
+    expect((error as Error).message).toContain('secret');
+    expect(forLog(error)).toMatchObject({
+      name: 'SyntaxError',
+      message: '[string]',
+    });
+  });
+
   it("keeps an error's cause, and the errors of an aggregate", () => {
     const failed = new Error('Failed', { cause: new Error('Timed out') });
     expect(forLog(failed)).toMatchObject({ cause: { message: 'Timed out' } });
