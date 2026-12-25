@@ -16,6 +16,7 @@ import {
 import { resolveAsEntity } from '../services/mutual.service';
 import type { DependencyContainer } from '../services/DependencyContainer';
 import { EVENT } from '../types/event';
+import { forLog } from '../helpers/debug';
 
 export type EventDetailBody = {
   mutualIds: string[];
@@ -493,8 +494,8 @@ export const handler =
         } catch (err) {
           console.error(
             '=====MUTUAL_PROCESSOR_ERROR=====',
-            err,
-            JSON.stringify({ errorContext }, null, 2),
+            forLog(err),
+            JSON.stringify(forLog({ errorContext }), null, 2),
           );
 
           // Give up the lock, only if this run took it, or it would affect

@@ -13,6 +13,7 @@ import type { EventDetailBody as MutualProcessorEventDetailBody } from '../proce
 import type { DependencyContainer } from '../services/DependencyContainer';
 import type { Prejoins } from '../types/entity.type';
 import { EVENT } from '../types/event';
+import { forLog } from '../helpers/debug';
 
 export type EventDetailBody = {
   byEntityType: Entity;
@@ -260,8 +261,8 @@ export const handler =
       } catch (err) {
         console.log(
           '===PREJOIN-PROCESSOR ERROR===',
-          err,
-          JSON.stringify({ errorContext }, null, 2),
+          forLog(err),
+          JSON.stringify(forLog({ errorContext }), null, 2),
         );
 
         batchItemFailures.push({ itemIdentifier: record.messageId });

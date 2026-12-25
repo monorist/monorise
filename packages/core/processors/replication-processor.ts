@@ -18,6 +18,7 @@ import {
   searchRowsToReplicate,
   syncSearchIndex,
 } from './search-index-processor';
+import { forLog } from '../helpers/debug';
 
 /** Every item the query matches, from all of its pages. */
 const queryAll = async (dynamodbClient: DynamoDB, query: QueryCommandInput) => {
@@ -298,10 +299,10 @@ export const handler =
           }
         }
       } catch (error) {
-        console.error('====REPLICATION_ERROR', error);
+        console.error('====REPLICATION_ERROR', forLog(error));
         console.log(
           '====REPLICATION_ERROR errorContext',
-          JSON.stringify(errorContext, null, 2),
+          JSON.stringify(forLog(errorContext), null, 2),
         );
 
         // Lambda retries the batch from the earliest failure, so the records

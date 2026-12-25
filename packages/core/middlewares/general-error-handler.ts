@@ -1,6 +1,7 @@
 import type { ErrorHandler } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
+import { forLog, pathForLog } from '../helpers/debug';
 import { getDependencies } from '../helpers/dependencies';
 
 /**
@@ -17,20 +18,25 @@ const generalErrorHandler =
     const errorId = dependencies.nanoid();
     // biome-ignore lint/suspicious/noExplicitAny: reads optional fields some errors carry
     const error = err as any;
+    // biome-ignore lint/suspicious/noExplicitAny: an error as it may be logged
+    const logged = forLog(err) as any;
     console.warn('[MONORISE_DEBUG] INTERNAL_SERVER_EXCEPTION:', {
       errorId,
       method: c.req.method,
-      path: c.req.path,
+      path: pathForLog(
+        c.req.path,
+        c.req.matchedRoutes.map((route) => route.path),
+      ),
       apiKeyPolicy: c.get('apiKey')?.policy,
       errorName: error?.name,
-      errorMessage: error?.message,
+      errorMessage: logged?.message,
       errorCode: error?.code,
-      errorStack: error?.stack,
+      errorStack: logged?.stack,
       errorConstructor: error?.constructor?.name,
       hasLastError: !!error?.lastError,
       lastErrorName: error?.lastError?.constructor?.name,
-      lastErrorMessage: error?.lastError?.message,
-      context: error?.context,
+      lastErrorMessage: logged?.lastError?.message,
+      context: logged?.context,
     });
 
     // The write committed, but an event that follows it was lost, so work

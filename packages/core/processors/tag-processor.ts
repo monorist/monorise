@@ -10,6 +10,7 @@ import {
 } from '../helpers/event';
 import type { DependencyContainer } from '../services/DependencyContainer';
 import type { Tag } from '../types/entity.type';
+import { forLog } from '../helpers/debug';
 
 export type EventDetailBody = {
   entityType: EntityType;
@@ -260,8 +261,8 @@ export const handler =
       } catch (err) {
         console.log(
           '===TAG-PROCESSOR ERROR===',
-          err,
-          JSON.stringify({ errorContext }, null, 2),
+          forLog(err),
+          JSON.stringify(forLog({ errorContext }), null, 2),
         );
 
         batchItemFailures.push({ itemIdentifier: record.messageId });
