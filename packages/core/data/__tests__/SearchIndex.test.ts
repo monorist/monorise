@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { createEntityConfig } from '../../../base';
 import type { Entity as EntityType } from '../../../base';
@@ -198,5 +198,92 @@ describe('search index', () => {
       'mail',
       'smith',
     ]);
+  });
+});
+
+// The replicator finds an entity's copies through an index that lags, so it
+// can miss a search row written just before. Its key is known from the
+// entity's words, so the row is reached anyway.
+describe('search rows the replication index does not list yet', () => {
+  const LAGGING_TABLE = getTableName();
+  const client = createDynamoDbClient();
+  const entities = new EntityRepository(
+    entityConfig,
+    LAGGING_TABLE,
+    client,
+    [],
+  );
+  const rows = new SearchRepository(
+    entityConfig,
+    LAGGING_TABLE,
+    client,
+    entities,
+  );
+  const replicate = createReplicationHandler(LAGGING_TABLE, client, rows);
+  const ID = 'm1';
+  const KEYS = { PK: { S: `${MEMBER}#${ID}` }, SK: { S: '#METADATA#' } };
+
+  const image = (age: number, name: string) => ({
+    ...KEYS,
+    entityType: { S: MEMBER as unknown as string },
+    entityId: { S: ID },
+    data: { M: { name: { S: name }, age: { N: `${age}` } } },
+    createdAt: { S: '2026-01-01T00:00:00.000Z' },
+    updatedAt: { S: `2026-01-01T00:00:0${age}.000Z` },
+  });
+  const change = (
+    eventName: string,
+    OldImage?: ReturnType<typeof image>,
+    NewImage?: ReturnType<typeof image>,
+  ) => ({ eventName, dynamodb: { Keys: KEYS, OldImage, NewImage } });
+  const run = async (...Records: ReturnType<typeof change>[]) => {
+    const result = await replicate({ Records } as never);
+    expect(result.batchItemFailures).toEqual([]);
+  };
+  // Each stored word, with the `age` its copy of the entity holds.
+  const stored = async () => {
+    const { Items } = await client.query({
+      TableName: LAGGING_TABLE,
+      KeyConditionExpression: 'PK = :pk',
+      ExpressionAttributeValues: { ':pk': { S: `SEARCH#${MEMBER}` } },
+      ConsistentRead: true,
+    });
+    return Object.fromEntries(
+      (Items ?? []).map((item) => [
+        item.SK.S?.split('#')[0],
+        Number(item.data.M?.age.N),
+      ]),
+    );
+  };
+
+  beforeAll(async () => {
+    await createTestTable(LAGGING_TABLE, client);
+    // LocalStack's indexes don't lag, so these list nothing at all.
+    const query = client.query.bind(client);
+    vi.spyOn(client, 'query').mockImplementation((async (input: {
+      IndexName?: string;
+    }) => (input.IndexName ? { Items: [] } : query(input as never))) as never);
+  }, 60000);
+
+  afterAll(async () => {
+    await deleteTestTable(LAGGING_TABLE, client);
+  }, 60000);
+
+  it('get the next change, in a later batch or the same one', async () => {
+    await run(change('INSERT', undefined, image(1, 'ann')));
+    await run(change('MODIFY', image(1, 'ann'), image(2, 'ann')));
+    expect(await stored()).toEqual({ ann: 2 });
+
+    // `bee` is added by the first change, and only kept by the second.
+    await run(
+      change('MODIFY', image(2, 'ann'), image(3, 'ann bee')),
+      change('MODIFY', image(3, 'ann bee'), image(4, 'ann bee')),
+    );
+    expect(await stored()).toEqual({ ann: 4, bee: 4 });
+  });
+
+  it("don't outlive the entity", async () => {
+    await run(change('REMOVE', image(4, 'ann bee')));
+    expect(await stored()).toEqual({});
   });
 });
