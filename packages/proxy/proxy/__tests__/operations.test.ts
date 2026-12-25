@@ -14,8 +14,18 @@ const entityConfig: ProxyEntityConfig = {
           entityType: 'group',
           mutual: { asEntity: { name: 'membership' } },
         },
+        // The same type again, with its own asEntity.
+        ledGroupIds: {
+          entityType: 'group',
+          mutual: { asEntity: { name: 'leadership' } },
+        },
+        // Core computes the IDs from whatever the client sends.
+        mentors: { entityType: 'mentor', toMutualIds: () => [] },
       },
     },
+  },
+  membership: {
+    mutual: { mutualFields: { badgeIds: { entityType: 'badge' } } },
   },
 };
 
@@ -198,7 +208,7 @@ describe('parseOperations: entities', () => {
     [
       'PATCH',
       '/entity/order/o1',
-      { status: 'paid', $condition: 'unpaid', $where: { total: { $gt: 0 } } },
+      { status: 'paid', $condition: 'unpaid' },
       [
         {
           kind: 'entity',
@@ -302,6 +312,42 @@ describe('parseOperations: relationship fields', () => {
         (operation) => operation.kind === 'relationship' && operation.action,
       ),
     ).toEqual(['create', 'delete']);
+  });
+
+  it('describes a field whose IDs Core computes as a create without an entityId', () => {
+    const mentors = [{ id: 'm1', since: '2026-01' }];
+    const create = {
+      kind: 'relationship',
+      action: 'create',
+      byEntityType: 'learner',
+      entityType: 'mentor',
+    };
+    // Strings too: toMutualIds decides what they mean, not the client.
+    for (const value of [mentors, ['m1'], { m1: {} }, []]) {
+      const [, ...relationships] = operations('POST', '/entity/learner', {
+        mentors: value,
+      });
+      expect(relationships, JSON.stringify(value)).toEqual([create]);
+    }
+    expect(
+      operations('PATCH', '/entity/learner/l1', { mentors }).slice(1),
+    ).toEqual([
+      { ...create, byEntityId: 'l1' },
+      { ...create, byEntityId: 'l1', action: 'delete' },
+    ]);
+  });
+
+  it('describes a list with anything but IDs in it, rather than leave it out', () => {
+    const ids = (courseIds: unknown) =>
+      operations('POST', '/entity/learner', { courseIds })
+        .slice(1)
+        .map((operation) => (operation as { entityId?: string }).entityId);
+
+    expect(ids(['c1', ['c2'], { id: 'c3' }])).toEqual(['c1', undefined]);
+    expect(ids('c1')).toEqual([undefined]);
+    expect(ids([])).toEqual([]);
+    // Core reads null as no relationships.
+    expect(ids(null)).toEqual([]);
   });
 
   it('ignores fields that are not relationships, and entity types without a config', () => {
@@ -757,6 +803,115 @@ describe('parseOperations: asEntity', () => {
     expect(
       operations('GET', '/mutual/learner/l1/group/g1?asEntity=payment'),
     ).toHaveLength(1);
+  });
+});
+
+describe('parseOperations: what an asEntity create also writes', () => {
+  it("describes the new entity's own relationship fields, sent in mutualData", () => {
+    const badge = {
+      kind: 'relationship',
+      action: 'create',
+      byEntityType: 'membership',
+      entityType: 'badge',
+      entityId: 'b1',
+    };
+    expect(
+      operations('POST', '/mutual/learner/l1/group/g1', {
+        badgeIds: ['b1'],
+      })[2],
+    ).toEqual(badge);
+    expect(
+      operations('POST', '/transaction', {
+        operations: [
+          {
+            operation: 'createMutual',
+            byEntityType: 'learner',
+            byEntityId: 'l1',
+            entityType: 'group',
+            entityId: 'g1',
+            payload: { badgeIds: ['b1'] },
+          },
+        ],
+      })[2],
+    ).toEqual({ ...badge, operationIndex: 0 });
+  });
+
+  it("uses the field's own asEntity when two fields relate to the same type", () => {
+    expect(
+      operations('POST', '/entity/learner', { ledGroupIds: ['g1'] })[2],
+    ).toMatchObject({ kind: 'entity', entityType: 'leadership' });
+  });
+});
+
+describe('parseOperations: $where', () => {
+  it('carries the $where of an update, which is not part of its payload', () => {
+    const $where = { total: { $gt: 0 } };
+    expect(
+      operations('PATCH', '/entity/order/o1', { status: 'paid', $where }),
+    ).toEqual([
+      {
+        kind: 'entity',
+        action: 'update',
+        entityType: 'order',
+        entityId: 'o1',
+        payload: { status: 'paid' },
+        where: $where,
+      },
+    ]);
+  });
+});
+
+describe('parseOperations: IDs that are not strings', () => {
+  const entry = { entityType: 'order', payload: {}, adjustments: {} };
+
+  it.each([
+    'createEntity',
+    'updateEntity',
+    'adjustEntity',
+    'deleteEntity',
+    'createMutual',
+    'updateMutual',
+    'deleteMutual',
+  ])("refuses a transaction's %s with one", (operation) => {
+    for (const entityId of [['victim'], { id: 'victim' }, 5]) {
+      expect(
+        parse('POST', '/transaction', {
+          operations: [
+            {
+              ...entry,
+              byEntityType: 'learner',
+              byEntityId: 'l1',
+              operation,
+              entityId,
+            },
+          ],
+        }),
+      ).toMatchObject({ ok: false, status: 400 });
+    }
+  });
+
+  it('refuses a transaction entry without one, except a create', () => {
+    for (const operation of ['updateEntity', 'adjustEntity', 'deleteEntity']) {
+      expect(
+        parse('POST', '/transaction', {
+          operations: [{ ...entry, operation }],
+        }),
+      ).toMatchObject({ ok: false, status: 400 });
+    }
+    // Core generates an ID for an empty one.
+    for (const entityId of [undefined, null, '']) {
+      expect(
+        operations('POST', '/transaction', {
+          operations: [{ ...entry, operation: 'createEntity', entityId }],
+        })[0],
+      ).not.toHaveProperty('entityId');
+    }
+  });
+
+  it('refuses one chosen in a create body', () => {
+    expect(
+      parse('POST', '/entity/order', { entityId: ['victim'] }),
+    ).toMatchObject({ ok: false, status: 400 });
   });
 });
 

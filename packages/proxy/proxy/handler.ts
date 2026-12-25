@@ -141,7 +141,7 @@ type Prepared<Session> = {
   session: Session | undefined;
   apiKey: string;
   apiBaseUrl: string;
-  /** The path under `/core`, as the client encoded it, with its query. */
+  /** The path under `/core`, as the client encoded it, with the query the rules saw. */
   target: string;
   body: ArrayBuffer | undefined;
   operations: ProxyOperation[];
@@ -311,12 +311,20 @@ export const createProxyHandler = <Session = unknown>(
     });
     if (refusal) return refusal;
 
+    // The rules read decoded parameters. Re-encoding them spells every name
+    // plainly, so Core can't read a different one of two spellings. A custom
+    // route's rule reads no parameters, and the route may want its query
+    // string as sent, say to verify a signature.
+    const query = url.searchParams.toString();
+    const isRoute = result.operations.some(({ kind }) => kind === 'route');
+    const search = isRoute ? url.search : query && `?${query}`;
+
     return {
       caller,
       session,
       apiKey: entry.apiKey,
       apiBaseUrl,
-      target: `${path}${url.search}`,
+      target: `${path}${search}`,
       body: body && body.byteLength > 0 ? body : undefined,
       operations: result.operations,
     };

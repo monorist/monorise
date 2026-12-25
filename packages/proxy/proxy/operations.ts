@@ -83,6 +83,11 @@ export type EntityOperation<
    * sees them as the client sent them.
    */
   conditionArgs?: unknown;
+  /**
+   * An `update`'s legacy `$where`. Core refuses one unless the entity sets
+   * `allowLegacyWhere`.
+   */
+  where?: unknown;
   /** The amount an `adjust` adds to each numeric field. */
   adjustments?: 'adjust' extends A ? EntityAdjustments<T> : never;
   /**
@@ -144,12 +149,16 @@ export type RelationshipOperation<
   action: A;
   byEntityType: By;
   /**
-   * Absent for a relationship field on an entity created without an ID, and
+   * Absent for a relationship field on an entity whose ID Core generates, and
    * for every hop of a chain query after the first.
    */
   byEntityId?: string;
   entityType: To;
-  /** Absent when listing, and for the relationships an update's new list removes. */
+  /**
+   * Absent when listing, for the relationships an update's new list removes,
+   * and for a relationship field whose IDs only Core knows: one with
+   * `toMutualIds`, or a value that isn't a list of IDs.
+   */
   entityId?: string;
   payload?: MutualDataPayload<By, To>;
   /**
@@ -192,8 +201,9 @@ export type ParseResult =
 
 /**
  * The parts of the generated config the parser reads: which payload fields of
- * each entity are relationships, to which entity type, and which
- * relationships materialize an entity (`asEntity`).
+ * each entity are relationships, to which entity type, which relationships
+ * materialize an entity (`asEntity`), and which fields' IDs Core computes
+ * (`toMutualIds`).
  */
 export type ProxyEntityConfig = Record<
   string,
@@ -201,7 +211,11 @@ export type ProxyEntityConfig = Record<
     mutual?: {
       mutualFields?: Record<
         string,
-        { entityType: string; mutual?: { asEntity?: { name: string } } }
+        {
+          entityType: string;
+          mutual?: { asEntity?: { name: string } };
+          toMutualIds?: (...args: never[]) => unknown;
+        }
       >;
     };
   }
@@ -212,6 +226,9 @@ const hasOwn = (object: object, key: string) =>
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const isId = (value: unknown): value is string =>
+  typeof value === 'string' && value.length > 0;
 
 type ConditionFields = Pick<EntityOperation, 'condition' | 'conditionArgs'>;
 
@@ -274,7 +291,8 @@ const asEntityType = (
  * when it has an `asEntity`: the relationship's `mutualData` becomes that
  * entity's data. `requestedAsEntity` is one the request names, which wins
  * over the config's. Updates and deletes reach that entity by replication,
- * so only the create is described.
+ * so only the create is described. Core also writes the new entity's own
+ * relationship fields, when the `mutualData` has them.
  */
 const relationshipCreate = (
   entityConfig: ProxyEntityConfig | undefined,
@@ -298,6 +316,14 @@ const relationshipCreate = (
         ? {}
         : { operationIndex: relationship.operationIndex }),
     },
+    ...relationshipFieldOperations(
+      entityConfig,
+      asEntity,
+      undefined,
+      payload,
+      'create',
+      relationship.operationIndex,
+    ),
   ];
 };
 
@@ -306,6 +332,11 @@ const relationshipCreate = (
  * entity to each listed ID. On create it only adds relationships. On update
  * the new list replaces the old one, so it can also remove relationships the
  * request doesn't name: one `delete` without an `entityId` stands for those.
+ *
+ * Core computes the IDs of a field with `toMutualIds` from the value its
+ * schema parses, so the proxy can't know them: one `create` without an
+ * `entityId` stands for them all. So does it for anything in the value that
+ * isn't an ID, which Core's schema may still accept.
  */
 const relationshipFieldOperations = (
   entityConfig: ProxyEntityConfig | undefined,
@@ -332,16 +363,29 @@ const relationshipFieldOperations = (
       entityType: fields[field].entityType,
       ...(operationIndex === undefined ? {} : { operationIndex }),
     };
-    const ids = Array.isArray(value)
-      ? value.filter((id): id is string => typeof id === 'string')
-      : [];
+    const { toMutualIds, mutual } = fields[field];
+    const listed: unknown[] = toMutualIds || !Array.isArray(value) ? [] : value;
+    const ids: (string | undefined)[] = listed.filter(
+      (id): id is string => typeof id === 'string',
+    );
+    // Core writes no relationships for null.
+    const hasUnknownIds =
+      value !== null &&
+      (toMutualIds !== undefined ||
+        !Array.isArray(value) ||
+        ids.length < listed.length);
+    if (hasUnknownIds) ids.push(undefined);
     for (const id of ids) {
       operations.push(
-        ...relationshipCreate(entityConfig, {
-          ...base,
-          action: 'create',
-          entityId: id,
-        }),
+        ...relationshipCreate(
+          entityConfig,
+          {
+            ...base,
+            action: 'create',
+            ...(id === undefined ? {} : { entityId: id }),
+          },
+          mutual?.asEntity?.name,
+        ),
       );
     }
     if (write === 'update') operations.push({ ...base, action: 'delete' });
@@ -356,7 +400,10 @@ const entityWrite = (
   entityId: string | undefined,
   payload: Record<string, unknown> | undefined,
   operationIndex?: number,
-  condition: ConditionFields = {},
+  condition: Pick<
+    EntityOperation,
+    'condition' | 'conditionArgs' | 'where'
+  > = {},
 ): ProxyOperation[] => {
   const index = operationIndex === undefined ? {} : { operationIndex };
   return [
@@ -398,8 +445,7 @@ const transactionOperations = (
       return invalid(`Operation ${operationIndex} has no entityType`);
     }
     const { entityType } = entry;
-    const entityId =
-      typeof entry.entityId === 'string' ? entry.entityId : undefined;
+    const entityId = isId(entry.entityId) ? entry.entityId : undefined;
     const payload = isRecord(entry.payload) ? entry.payload : undefined;
     const condition = conditionFields(entry.condition);
 
@@ -479,6 +525,13 @@ const transactionOperations = (
         return invalid(
           `Operation ${operationIndex} has an unknown operation '${String(entry.operation)}'`,
         );
+    }
+
+    // Core generates an ID for a create without one. Any other entry needs
+    // one, and as a string: Core would otherwise act on an ID no rule saw.
+    const generatesId = entry.operation === 'createEntity' && !entry.entityId;
+    if (!generatesId && entityId === undefined) {
+      return invalid(`Operation ${operationIndex} needs a string entityId`);
     }
   }
   return { ok: true, operations };
@@ -570,8 +623,11 @@ export const parseOperations = ({
       });
     }
     if (rest.length === 1 && verb === 'POST') {
-      const entityId =
-        typeof payload?.entityId === 'string' ? payload.entityId : undefined;
+      // Core generates an ID for a falsy one.
+      if (payload?.entityId && !isId(payload.entityId)) {
+        return invalid('entityId must be a string');
+      }
+      const entityId = isId(payload?.entityId) ? payload.entityId : undefined;
       return {
         ok: true,
         operations: entityWrite(
@@ -611,7 +667,7 @@ export const parseOperations = ({
       const write = (
         actions: ('create' | 'update')[],
         data = payload,
-        condition?: ConditionFields,
+        condition?: ConditionFields & { where?: unknown },
       ): ParseResult => ({
         ok: true,
         operations: entityWrite(
@@ -638,8 +694,11 @@ export const parseOperations = ({
       if (verb === 'PATCH') {
         // As UpdateEntityController reads the body: these aren't data.
         if (payload === undefined) return write(['update']);
-        const { $condition: condition, $where: _, ...data } = payload;
-        return write(['update'], data, conditionFields(condition));
+        const { $condition: condition, $where: where, ...data } = payload;
+        return write(['update'], data, {
+          ...conditionFields(condition),
+          ...(where === undefined ? {} : { where }),
+        });
       }
       if (verb === 'DELETE') {
         return one({
