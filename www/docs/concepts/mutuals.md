@@ -402,6 +402,8 @@ mutualDataProcessor: (_ids, currentMutual) =>
 ```
 
 A field without a `mutualDataProcessor` doesn't write the `mutualData` of the relationships an update keeps.
+
+A relationship that an update keeps, and whose `mutualData` doesn't change, isn't written: it keeps its `mutualUpdatedAt`, and no live update is sent for it. When both entity types have a field for the relationship, it does get the update's `mutualUpdatedAt`, which stops an older update from the other side that arrives late from removing it.
 :::
 
 ## Advanced: materializing a mutual as an entity (`asEntity`)

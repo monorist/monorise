@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { createEntityConfig, createMutualConfig } from '../../base';
 import type { Entity as EntityType } from '../../base';
-import type { DbUtils } from '../data/DbUtils';
+import { DbUtils } from '../data/DbUtils';
 import { MutualRepository } from '../data/Mutual';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
 import {
@@ -119,6 +119,9 @@ function buildContainer(
     mutualDataProcessor?: (...args: any[]) => Record<string, unknown>;
     // The field has no mutualDataProcessor at all.
     noProcessor?: boolean;
+    // The course has a field for the same relationship, so either side can
+    // change the links.
+    bothSides?: boolean;
     getEntity?: ReturnType<typeof vi.fn>;
     listEntitiesByEntity?: ReturnType<typeof vi.fn>;
     // The processor resolves `asEntity` from the mutual config itself and never reads
@@ -154,6 +157,17 @@ function buildContainer(
       name: TestEntity.COURSE,
       displayName: 'Course',
       baseSchema: z.object({ title: z.string() }).partial(),
+      ...(opts.bothSides && {
+        mutual: {
+          mutualSchema: z.object({ studentIds: z.string().array() }).partial(),
+          mutualFields: {
+            studentIds: {
+              entityType: TestEntity.STUDENT as unknown as EntityType,
+              mutual: mutualConfig,
+            },
+          },
+        },
+      }),
     }),
     [TestEntity.ENROLLMENT]: opts.asEntityConfig ?? enrollmentEntityConfig,
     [TestEntity.BADGE]: createEntityConfig({
@@ -743,10 +757,8 @@ describe('mutual-processor handler — links the update keeps', () => {
     );
 
     expect(result.batchItemFailures).toEqual([]);
-    expect(updatedData(mutualRepository.updateMutual)).toEqual({
-      a: { role: 'assistant' },
-      c: { role: 'auditor', invitedBy: 'teacher-1' },
-    });
+    // Both keep the data they have, so neither is written.
+    expect(mutualRepository.updateMutual).not.toHaveBeenCalled();
     const keptCall = mutualDataProcessor.mock.calls.find(
       ([, current]) => (current as { entityId: string }).entityId === 'c',
     );
@@ -791,10 +803,11 @@ describe('mutual-processor handler — links the update keeps', () => {
     ],
     ['an asEntity mutual', mutualWithAsEntity],
   ])(
-    'only stamps the kept links of %s when the field has no processor, even if the schema requires a field',
+    'only stamps the kept links of %s that both sides edit, when the field has no processor, even if the schema requires a field',
     async (_name, mutualConfig) => {
       const { container, mutualRepository } = buildContainer(mutualConfig, {
         noProcessor: true,
+        bothSides: true,
         listEntitiesByEntity: listed(),
       });
 
@@ -839,7 +852,115 @@ describe('mutual-processor handler — links the update keeps', () => {
     );
 
     expect(result.batchItemFailures).toEqual([]);
-    expect(mutualRepository.updateMutual).toHaveBeenCalledTimes(2);
+    expect(mutualRepository.updateMutual).not.toHaveBeenCalled();
     expect(mutualRepository.createMutual).toHaveBeenCalledTimes(1);
+  });
+
+  it('writes only the kept links whose data changes', async () => {
+    const { container, mutualRepository } = buildContainer(roles, {
+      mutualDataProcessor: () => ({ role: 'assistant' }),
+      listEntitiesByEntity: listed(),
+    });
+
+    await handler(container)(buildEvent({ mutualIds: ['a', 'c'] }));
+
+    expect(updatedData(mutualRepository.updateMutual)).toEqual({
+      c: { role: 'assistant' },
+    });
+  });
+
+  it('writes a link whose stored data the processor edits in place', async () => {
+    const { container, mutualRepository } = buildContainer(roles, {
+      mutualDataProcessor: (_ids, current) => {
+        current.mutualData.role = 'student';
+        return current.mutualData;
+      },
+      listEntitiesByEntity: listed(),
+    });
+
+    await handler(container)(buildEvent({ mutualIds: ['a'] }));
+
+    expect(updatedData(mutualRepository.updateMutual)).toEqual({
+      a: { role: 'student' },
+    });
+  });
+});
+
+// Skipping an unchanged link leaves its mutualUpdatedAt behind, so an older
+// event that arrives late mustn't be able to delete it. Against the real
+// table: the lock turns away the same side's older events, and a link that
+// both sides edit is still stamped.
+describe('mutual-processor handler — an older event that arrives late', () => {
+  const TABLE_NAME = getTableName();
+  const client = createDynamoDbClient();
+  const repository = new MutualRepository(
+    TABLE_NAME,
+    client,
+    new DbUtils(client),
+  );
+  const at = (second: number) => `2026-01-01T00:00:0${second}.000Z`;
+
+  beforeAll(async () => {
+    await createTestTable(TABLE_NAME, client);
+  }, 60000);
+
+  afterAll(async () => {
+    await deleteTestTable(TABLE_NAME, client);
+  }, 60000);
+
+  const setUp = (opts: { bothSides?: boolean } = {}) => {
+    const { container } = buildContainer(mutualWithoutAsEntity, opts);
+    Object.assign(container, { mutualRepository: repository });
+    const send = async (detail: Partial<EventDetailBody>) => {
+      const result = await handler(container)(buildEvent(detail));
+      expect(result.batchItemFailures).toEqual([]);
+    };
+    const links = async (studentId: string) => {
+      const { items } = await repository.listEntitiesByEntity(
+        TestEntity.STUDENT as unknown as EntityType,
+        studentId,
+        TestEntity.COURSE as unknown as EntityType,
+        { consistentRead: true },
+      );
+      return Object.fromEntries(
+        items.map((link) => [link.entityId, link.mutualUpdatedAt]),
+      );
+    };
+    return { send, links };
+  };
+
+  it("from the same side, can't delete a link that was left unwritten", async () => {
+    const { send, links } = setUp();
+    const student = { byEntityId: 's1' };
+    await send({ ...student, mutualIds: ['a', 'b'], publishedAt: at(1) });
+    await send({ ...student, mutualIds: ['a', 'b', 'c'], publishedAt: at(3) });
+    // Only the new link was written.
+    const expected = { a: at(1), b: at(1), c: at(3) };
+    expect(await links('s1')).toEqual(expected);
+
+    await send({ ...student, mutualIds: [], publishedAt: at(2) });
+    expect(await links('s1')).toEqual(expected);
+
+    // A newer event still deletes it.
+    await send({ ...student, mutualIds: ['c'], publishedAt: at(4) });
+    expect(await links('s1')).toEqual({ c: at(3) });
+  });
+
+  it("from the other side, can't delete a link the newer event kept", async () => {
+    const { send, links } = setUp({ bothSides: true });
+    const student = { byEntityId: 's2' };
+    await send({ ...student, mutualIds: ['d'], publishedAt: at(1) });
+    await send({ ...student, mutualIds: ['d'], publishedAt: at(3) });
+
+    await send({
+      byEntityType: TestEntity.COURSE as unknown as EntityType,
+      byEntityId: 'd',
+      entityType: TestEntity.STUDENT as unknown as EntityType,
+      field: 'studentIds',
+      mutualIds: [],
+      publishedAt: at(2),
+    });
+
+    expect(await links('s2')).toEqual({ d: at(3) });
   });
 });
