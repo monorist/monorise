@@ -1,3 +1,4 @@
+import { TransactionConflictException } from '@aws-sdk/client-dynamodb';
 import { describe, expect, it, vi } from 'vitest';
 import type { DependencyContainer } from '../services/DependencyContainer';
 import { handler } from './replication-processor';
@@ -142,5 +143,30 @@ describe('replication processor — batches', () => {
 
     expect(result.batchItemFailures).toEqual([{ itemIdentifier: '2' }]);
     expect(keysOf(updateItem)).toContain('copy-of-user#u3');
+  });
+
+  // A copy that a transaction is writing at that moment rejects the update.
+  // Unlike a failed condition, it's still stale, so it has to be retried.
+  it('reports a copy held by a transaction, and updates it on the retry', async () => {
+    const query = vi.fn().mockResolvedValue({
+      Items: [{ PK: { S: 'post#p1' }, SK: { S: 'user#u1' } }],
+    });
+    const updateItem = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new TransactionConflictException({
+          message: 'Transaction is ongoing for the item',
+          $metadata: {},
+        }),
+      )
+      .mockResolvedValue({});
+    const records = [modified('u1', '1')];
+
+    const first = await run({ query, updateItem }, records);
+    expect(first.batchItemFailures).toEqual([{ itemIdentifier: '1' }]);
+
+    const retry = await run({ query, updateItem }, records);
+    expect(retry.batchItemFailures).toEqual([]);
+    expect(keysOf(updateItem)).toEqual(['post#p1', 'post#p1']);
   });
 });
