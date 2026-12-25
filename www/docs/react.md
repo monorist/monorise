@@ -117,7 +117,7 @@ Every data-fetching hook returns at least:
 | `isFirstFetched` | `boolean` | Whether data has been fetched at least once |
 | `error` | `ApplicationRequestError \| undefined` | Error from the last request: the server's `code` and `message`, its `status`, and the whole body as `data` |
 | `requestKey` | `string` | Unique key for this request (useful with `useLoadStore`/`useErrorStore`) |
-| `refetch` | `() => Promise<...>` | Force a fresh fetch from the API |
+| `refetch` | `() => Promise<...>` | Force a fresh fetch from the API. `useEntityByUniqueField`'s also takes `{ latest: true }` |
 
 List hooks additionally return:
 
@@ -212,7 +212,7 @@ const {
 
 `entity` follows the entity after it's looked up: edits, adjustments, transactions and live updates show, as in `useEntity`. Once the entity is deleted, or changes the field to another value, `entity` is `undefined` and the hook asks Core again.
 
-A lookup by unique field reads the unique value's copy of the entity, which Core updates a moment after each write, so a lookup right after a change can return the copy from before it. To read the latest write, pass `latest: true`, or call `refetch({ latest: true })`, for example after changing the entity. Core then reads the entity itself, strongly consistently. Outside a component, `getEntityByUniqueField(entityType, field, value, { latest: true })` does the same and keeps the answer in the cache.
+A lookup by unique field reads the unique value's copy of the entity, which Core updates a moment after each write, so a lookup right after a change can return the copy from before it. To read the latest write, call `refetch({ latest: true })`, for example after changing the entity, or pass `latest: true` with `forceFetch: true`. Core then reads the entity itself, strongly consistently. As on `useEntity`, `latest` alone sets how the hook reads but doesn't force a read: with the entity cached, it shows the cached copy. Outside a component, `getEntityByUniqueField(entityType, field, value, { latest: true })` does the same and keeps the answer in the cache.
 
 ### `useMutuals`
 

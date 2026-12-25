@@ -2545,9 +2545,12 @@ const initCoreActions = (
     error?: ApplicationRequestError;
     requestKey: string;
     isFirstFetched?: boolean;
-    refetch: (opts?: {
-      latest?: boolean;
-    }) => Promise<CreatedEntity<T> | undefined>;
+    // Overloaded, so `onClick={refetch}` still type-checks: an event isn't
+    // an options object.
+    refetch: {
+      (): Promise<CreatedEntity<T> | undefined>;
+      (opts: { latest?: boolean }): Promise<CreatedEntity<T> | undefined>;
+    };
   } => {
     const dataMap = monoriseStore(
       (state) => state.entity[entityType]?.dataMap || new Map(),
@@ -2587,7 +2590,9 @@ const initCoreActions = (
       isFirstFetched,
       // `{ latest: true }` reads the entity's latest write, e.g. right after
       // changing it: a plain lookup reads the unique row's copy, which lags.
-      refetch: async (refetchOpts = {}) => {
+      // Only the flag is read, so an event passed as `onClick={refetch}`
+      // adds nothing to the request.
+      refetch: async (refetchOpts?: { latest?: boolean }) => {
         if (value) {
           const { data, error: fetchError } = await getEntityByUniqueField(
             entityType,
@@ -2595,7 +2600,7 @@ const initCoreActions = (
             value,
             {
               ...opts,
-              ...refetchOpts,
+              latest: refetchOpts?.latest ?? opts?.latest,
               forceFetch: true,
             },
           );

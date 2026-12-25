@@ -152,3 +152,25 @@ it('reads a unique field with `latest`, apart from a plain lookup in flight', as
   expect((await plain).data.data).toEqual({ name: 'Kestrels' });
   expect((await latest).data.data).toEqual({ name: 'Falcons' });
 });
+
+// A custom endpoint's response can differ, so a latest lookup there isn't
+// shared with a default-URL latest lookup in flight.
+it('keeps a custom-endpoint latest lookup apart from a default one', async () => {
+  const h = makeHarness();
+  const custom = h.entityService.getEntityByUniqueField('slug', 'kestrels', {
+    latest: true,
+    customUrl: '/custom/team/kestrels',
+  });
+  const plainLatest = h.entityService.getEntityByUniqueField(
+    'slug',
+    'kestrels',
+    { latest: true },
+  );
+
+  expect(h.adapter).toHaveBeenCalledTimes(2);
+  expect(h.adapter.mock.calls[0][0].url).toBe('/custom/team/kestrels');
+  h.responses[0](h.ok({ entityId: 't1', data: { name: 'Kestrels' } }));
+  h.responses[1](h.ok({ entityId: 't1', data: { name: 'Falcons' } }));
+  expect((await custom).data.data).toEqual({ name: 'Kestrels' });
+  expect((await plainLatest).data.data).toEqual({ name: 'Falcons' });
+});

@@ -204,20 +204,23 @@ const initCoreService = (
   ) => {
     const { entityApiBaseUrl = ENTITY_API_BASE_URL } = options;
     const stateKey = getUniqueFieldRequestKey(entityType, fieldName, value);
+    // As for getEntity: a custom endpoint's response can differ, and a plain
+    // lookup reads the unique row's copy, which can lag a write that a
+    // `latest` one sees, so neither is shared with a plain lookup in flight.
+    // The plain key still reports loading and errors.
+    const variant = [
+      opts.customUrl && `customUrl=${encodeURIComponent(opts.customUrl)}`,
+      opts.latest && 'latest',
+    ]
+      .filter(Boolean)
+      .join('&');
     return axios.get<CreatedEntity<T>>(
       opts.customUrl ||
         `${entityApiBaseUrl}/${entityType}/unique/${getUniqueFieldStateKey(fieldName, value)}`,
       {
-        // A plain lookup reads the unique row's copy, which can lag a write
-        // that a `latest` one sees, so they aren't shared. The plain key
-        // still reports loading and errors.
-        ...(opts.latest
-          ? {
-              requestKey: `${stateKey}?latest`,
-              stateKeys: [stateKey],
-              params: { latest: true },
-            }
-          : { requestKey: stateKey }),
+        requestKey: variant ? `${stateKey}?${variant}` : stateKey,
+        ...(variant && { stateKeys: [stateKey] }),
+        ...(opts.latest && { params: { latest: true } }),
         isInterruptive: opts.isInterruptive,
         feedback: {
           loading: `Retrieving ${entityType}`,

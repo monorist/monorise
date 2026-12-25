@@ -37,7 +37,11 @@ const settle = () =>
     }
   });
 
-const makeHarness = () => {
+const makeHarness = (
+  hookOpts?: Parameters<
+    ReturnType<typeof initCoreActions>['useEntityByUniqueField']
+  >[3],
+) => {
   const { monoriseStore: store } = initMonoriseStore();
   const appActions = initAppActions(store);
   initConfigActions(store).setConfig(entityConfig);
@@ -58,7 +62,7 @@ const makeHarness = () => {
     coreService as unknown as CoreService,
   );
   const view = renderHook(() =>
-    actions.useEntityByUniqueField(TEAM, 'slug', 'kestrels'),
+    actions.useEntityByUniqueField(TEAM, 'slug', 'kestrels', hookOpts),
   );
   return { actions, entityService, view };
 };
@@ -152,6 +156,36 @@ describe('useEntityByUniqueField', () => {
     const calls = h.entityService.getEntityByUniqueField.mock.calls;
     expect(calls[calls.length - 1][2]).toMatchObject({ latest: true });
   });
+
+  it('reads with latest: true on mount, once, with inline options', async () => {
+    const h = makeHarness({ latest: true });
+    await settle();
+    h.view.rerender();
+    await settle();
+
+    expect(h.entityService.getEntityByUniqueField).toHaveBeenCalledTimes(1);
+    expect(
+      h.entityService.getEntityByUniqueField.mock.calls[0][2],
+    ).toMatchObject({ latest: true });
+  });
+
+  // `onClick={refetch}` passes an event: only the flag is read from it.
+  it("ignores an event passed to refetch, keeping the hook's latest", async () => {
+    const h = makeHarness({ latest: true });
+    await settle();
+
+    await act(async () => {
+      await (
+        h.view.result.current.refetch as unknown as (e: unknown) => unknown
+      )({ type: 'click', target: {} });
+    });
+
+    const calls = h.entityService.getEntityByUniqueField.mock.calls;
+    const last = calls[calls.length - 1][2] as Record<string, unknown>;
+    expect(last).toMatchObject({ latest: true, forceFetch: true });
+    expect(last).not.toHaveProperty('type');
+    expect(last).not.toHaveProperty('target');
+  });
 });
 
 describe('getEntityByUniqueField', () => {
@@ -170,5 +204,18 @@ describe('getEntityByUniqueField', () => {
     expect(
       h.entityService.getEntityByUniqueField.mock.calls[1][2],
     ).toMatchObject({ latest: true });
+  });
+  it('keeps the cached copy when forceFetch: false overrides latest', async () => {
+    const h = makeHarness();
+    await settle();
+
+    await act(async () => {
+      await h.actions.getEntityByUniqueField(TEAM, 'slug', 'kestrels', {
+        latest: true,
+        forceFetch: false,
+      });
+    });
+
+    expect(h.entityService.getEntityByUniqueField).toHaveBeenCalledTimes(1);
   });
 });
