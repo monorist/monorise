@@ -8,7 +8,7 @@ import {
   reportFailures,
 } from '../helpers/event';
 import type { DependencyContainer } from '../services/DependencyContainer';
-import { forLog } from '../helpers/debug';
+import { forLog, jsonForLog } from '../helpers/debug';
 
 type EventDetailBody = {
   entityType: Entity;
@@ -47,7 +47,7 @@ export const handler =
         console.error(
           '=====CREATE_ENTITY_PROCESSOR_ERROR=====',
           forLog(err),
-          JSON.stringify(forLog({ errorContext }), null, 2),
+          jsonForLog({ errorContext }),
         );
 
         // Not retried: an invalid entity type or ID fails again, and EVENT_NOT_SENT

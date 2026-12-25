@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { StandardError } from '../../errors/standard-error';
 import generalErrorHandler from '../../middlewares/general-error-handler';
 import { handler as createEntityHandler } from '../../processors/create-entity-processor';
-import { debugLog, forLog } from '../debug';
+import { debugLog, forLog, jsonForLog } from '../debug';
 
 describe('debugLog', () => {
   afterEach(() => {
@@ -185,6 +185,35 @@ describe('forLog', () => {
     });
   });
 
+  it("keeps the name, message and frames of any other error in an error's context", () => {
+    const logged = forLog(
+      new StandardError('SOME_ERROR', 'It failed', null, {
+        aws: Object.assign(new Error('Rate exceeded'), {
+          name: 'ThrottlingException',
+          $fault: 'client',
+        }),
+        plain: Object.assign(new TypeError('Not a function'), {
+          input: 'secret',
+        }),
+        refused: z.object({ age: z.number() }).safeParse({ age: 'secret' })
+          .error,
+        // A user's record can have these fields too.
+        user: { name: 'secret', message: 'secret', stack: 'secret' },
+      }),
+    ) as { context: string };
+
+    expect(logged.context).not.toContain('secret');
+    expect(JSON.parse(logged.context)).toMatchObject({
+      aws: { name: 'ThrottlingException', message: 'Rate exceeded' },
+      plain: {
+        name: 'TypeError',
+        message: 'Not a function',
+        stack: expect.stringMatching(/^\s+at /),
+      },
+      refused: { name: 'ZodError', message: 'age: invalid_type' },
+    });
+  });
+
   it('leaves the text out of a JSON syntax error', async () => {
     const error = await new Response('secret')
       .json()
@@ -265,6 +294,21 @@ describe('forLog', () => {
     const value = { data: { email: 'secret' } };
     expect(forLog(value)).toBe(value);
   });
+});
+
+describe('jsonForLog', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it.each(['', '1'])(
+    "keeps an error's message with MONORISE_DEBUG=%j",
+    (flag) => {
+      vi.stubEnv('MONORISE_DEBUG', flag);
+      const json = jsonForLog({ reason: new Error('Rate exceeded') });
+      expect(JSON.parse(json).reason.message).toBe('Rate exceeded');
+    },
+  );
 });
 
 describe("Core's error logs", () => {

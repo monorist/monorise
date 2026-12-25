@@ -14,7 +14,7 @@ import {
 } from '../configs/service.config';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
 import type { DependencyContainer } from '../services/DependencyContainer';
-import { forLog } from '../helpers/debug';
+import { forLog, jsonForLog } from '../helpers/debug';
 import { searchRowsToReplicate, syncSearchIndex } from './search-index-sync';
 
 /** Every item the query matches, from all of its pages. */
@@ -331,7 +331,7 @@ export const handler =
         console.error('====REPLICATION_ERROR', forLog(error));
         console.log(
           '====REPLICATION_ERROR errorContext',
-          JSON.stringify(forLog(errorContext), null, 2),
+          jsonForLog(errorContext),
         );
 
         // Lambda retries the batch from the earliest failure, so the records

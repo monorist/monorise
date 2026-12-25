@@ -1,3 +1,18 @@
+/**
+ * A `JSON.stringify` replacer that keeps an error's name, message and stack,
+ * which aren't enumerable, so JSON would leave them out: `{}` for a plain
+ * error. One with a `toJSON`, as Core's own, has gone through it already.
+ */
+export const keepErrors = (_key: string, value: unknown) =>
+  value instanceof Error
+    ? {
+        ...value,
+        name: value.name,
+        message: value.message,
+        stack: value.stack,
+      }
+    : value;
+
 export class StandardError extends Error {
   public code: string;
   public lastError?: object | null;
@@ -17,7 +32,7 @@ export class StandardError extends Error {
     this.name = this.constructor.name;
     this.code = errorCode;
     this.lastError = lastError;
-    this.context = JSON.stringify(context, null, 2);
+    this.context = JSON.stringify(context, keepErrors, 2);
   }
 
   public toJSON() {
