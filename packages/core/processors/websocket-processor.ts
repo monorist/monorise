@@ -19,6 +19,11 @@ import {
   type SubscriptionRecord,
   type WebSocketRepository,
 } from '../data/WebSocket';
+import {
+  type PolicyLookup,
+  maskChange,
+  policyLookup,
+} from '../helpers/connection-policy';
 import type { DependencyContainer } from '../services/DependencyContainer';
 
 // $connect event includes query params and headers, but the base WebSocket type doesn't model them
@@ -157,6 +162,7 @@ export const connect =
           entityType: ticketData.entityType,
           entityId: ticketData.entityId,
           ...(ticketData.grants && { grants: ticketData.grants }),
+          ...(ticketData.policy && { policy: ticketData.policy }),
         };
         feedTypes = ticketData.feedTypes;
       } else {
@@ -200,6 +206,7 @@ export const connect =
             entityType,
             entityId,
             feedTypes,
+            ...(record.policy && { policy: record.policy }),
             subscribedAt: new Date().toISOString(),
             expiresAt,
           },
@@ -332,6 +339,7 @@ export const $default =
           if (!mayFollow(connection, message.payload ?? {})) {
             return refuse('This connection may not subscribe to that');
           }
+          const policy = connection?.policy && { policy: connection.policy };
 
           // Entity type subscription
           if (entityType && !byEntityType) {
@@ -341,6 +349,7 @@ export const $default =
               {
                 subscriptionType: 'entity-type',
                 entityType,
+                ...policy,
                 subscribedAt: new Date().toISOString(),
               },
             );
@@ -355,6 +364,7 @@ export const $default =
                 byEntityType,
                 byEntityId,
                 entityType: mutualEntityType,
+                ...policy,
                 subscribedAt: new Date().toISOString(),
               },
             );
@@ -585,6 +595,7 @@ export const broadcast =
       endpoint: wsEndpoint,
     });
     const broadcastTypes = broadcastEntityTypes();
+    const policies = policyLookup(container.config);
     // Feed notes, read once per changed type for the batch.
     const feedEntityTypes = new Map<string, Promise<string[]>>();
 
@@ -674,6 +685,7 @@ export const broadcast =
               message,
               undefined,
               subscribers,
+              policies,
             );
           }
         } else {
@@ -704,6 +716,7 @@ export const broadcast =
               message,
               undefined,
               subscribers,
+              policies,
             );
           }
         }
@@ -740,12 +753,31 @@ export const broadcast =
                 },
               },
           feedEntityTypes,
+          policies,
         );
       } catch (error) {
         console.error('Error broadcasting:', error);
       }
     }
   };
+
+/**
+ * The text of a message for each subscriber: masked by the policy its ticket
+ * named, or undefined when that policy lets it see none of it.
+ */
+const messageForSubscriber = (
+  message: ServerMessage,
+  policies: PolicyLookup = () => undefined,
+) => {
+  const byPolicy = new Map<string | undefined, string | undefined>();
+  return ({ policy }: SubscriptionRecord): string | undefined => {
+    if (!byPolicy.has(policy)) {
+      const seen = policy ? maskChange(message, policies(policy)) : message;
+      byPolicy.set(policy, seen && JSON.stringify(seen));
+    }
+    return byPolicy.get(policy);
+  };
+};
 
 async function broadcastToSubscribers(
   managementApi: ApiGatewayManagementApiClient,
@@ -755,13 +787,14 @@ async function broadcastToSubscribers(
   excludeConnectionId?: string,
   // The broadcast has read them already; reading again costs a second query.
   alreadyRead?: SubscriptionRecord[],
+  policies?: PolicyLookup,
 ): Promise<void> {
   const subscribers =
     alreadyRead ?? (await wsRepo.querySubscriptionsByKey(subKey));
 
   if (!subscribers.length) return;
 
-  const messageData = JSON.stringify(message);
+  const dataFor = messageForSubscriber(message, policies);
 
   const sends = subscribers
     .filter((subscriber) => {
@@ -769,6 +802,8 @@ async function broadcastToSubscribers(
       return !excludeConnectionId || id !== excludeConnectionId;
     })
     .map(async (subscriber) => {
+      const messageData = dataFor(subscriber);
+      if (!messageData) return;
       try {
         await managementApi.send(
           new PostToConnectionCommand({
@@ -818,6 +853,7 @@ export async function broadcastToFeedSubscribers(
   changedEntityType: string,
   message: ServerMessage,
   feedEntityTypes: Map<string, Promise<string[]>> = new Map(),
+  policies?: PolicyLookup,
 ): Promise<void> {
   let noted = feedEntityTypes.get(changedEntityType);
   if (!noted) {
@@ -846,6 +882,7 @@ export async function broadcastToFeedSubscribers(
 
   // Step 2: each candidate's feed subscriptions, concurrently.
   const sentConnections = new Set<string>();
+  const dataFor = messageForSubscriber(message, policies);
 
   const resolved = await Promise.all(
     Array.from(candidates).map(async (candidate) => {
@@ -872,11 +909,14 @@ export async function broadcastToFeedSubscribers(
       if (sentConnections.has(connectionId)) continue;
       sentConnections.add(connectionId);
 
+      const messageData = dataFor(feedSub);
+      if (!messageData) continue;
+
       try {
         await managementApi.send(
           new PostToConnectionCommand({
             ConnectionId: connectionId,
-            Data: JSON.stringify(message),
+            Data: messageData,
           }),
         );
       } catch (error: unknown) {

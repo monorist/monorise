@@ -29,6 +29,7 @@ describe('WebSocket helpers', () => {
       entityType: 'workspace' as never,
       entityId: 'w1',
       feedTypes: ['channel', 'message'] as never,
+      policy: 'staff',
       grants: { channels: ['typing:*'] },
     });
 
@@ -37,6 +38,7 @@ describe('WebSocket helpers', () => {
     expect(JSON.parse(init.body)).toEqual({
       feedTypes: ['channel', 'message'],
       subscriberId: 'staff-1',
+      policy: 'staff',
       grants: { channels: ['typing:*'] },
     });
   });

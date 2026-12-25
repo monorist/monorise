@@ -13,6 +13,12 @@ interface GenerateTicketOptions {
    */
   subscriberId?: string;
   /**
+   * The API key policy that says what the connection may see: events leave out
+   * the fields, entity types and relationships it can't read. Without one, every
+   * field is sent.
+   */
+  policy?: string;
+  /**
    * What the connection may subscribe to beyond its feed. A ticket-scoped
    * connection may subscribe to nothing else.
    */
@@ -84,7 +90,8 @@ export const generateWebSocketTicket = async (
   const apiBaseUrl = getApiBaseUrl();
   const apiKey = getApiKey();
 
-  const { entityType, entityId, feedTypes, subscriberId, grants } = options;
+  const { entityType, entityId, feedTypes, subscriberId, policy, grants } =
+    options;
 
   const response = await fetch(
     // `/core` is monorise's own Hono basePath (packages/core/handles/app.ts),
@@ -100,6 +107,7 @@ export const generateWebSocketTicket = async (
       body: JSON.stringify({
         ...(feedTypes && { feedTypes }),
         ...(subscriberId && { subscriberId }),
+        ...(policy && { policy }),
         ...(grants && { grants }),
       }),
     },

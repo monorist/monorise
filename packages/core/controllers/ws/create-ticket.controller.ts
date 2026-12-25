@@ -2,6 +2,7 @@ import { createMiddleware } from 'hono/factory';
 import httpStatus from 'http-status';
 import { ulid } from 'ulid';
 import { z } from 'zod';
+import { policyLookup } from '../../helpers/connection-policy';
 import type { DependencyContainer } from '../../services/DependencyContainer';
 import { TICKET_TTL_SECONDS } from '../../services/websocket.service';
 
@@ -13,6 +14,8 @@ const ticketBodySchema = z.object({
    * the feed entity's ID. Closing a subscriber's connections goes by it.
    */
   subscriberId: z.string().min(1).optional(),
+  /** The API key policy that masks what the connection receives. */
+  policy: z.string().min(1).optional(),
   /** Subscriptions the connection may make beyond its feed. */
   grants: z
     .object({
@@ -55,7 +58,17 @@ export class CreateTicketController {
         details: parsed.error.flatten(),
       });
     }
-    const { subscriberId, grants } = parsed.data;
+    const { subscriberId, grants, policy } = parsed.data;
+    const access = policy
+      ? policyLookup(this.container.config)(policy)
+      : undefined;
+    if (policy && !access) {
+      c.status(httpStatus.BAD_REQUEST);
+      return c.json({
+        code: 'API_VALIDATION_ERROR',
+        message: `Unknown or invalid API key policy: ${policy}`,
+      });
+    }
     let feedTypes = parsed.data.feedTypes;
 
     // A grant names entity types this project has, or it could never match.
@@ -119,7 +132,9 @@ export class CreateTicketController {
 
       // Remove the root entity itself — feedTypes is about related types
       visited.delete(entityType);
-      feedTypes = Array.from(visited);
+      feedTypes = Array.from(visited).filter(
+        (type) => !access || access.entity(type).read,
+      );
     }
 
     const ticket = ulid();
@@ -132,7 +147,7 @@ export class CreateTicketController {
       entityId,
       feedTypes,
       expiresAt,
-      { subscriberId, grants },
+      { subscriberId, grants, policy },
     );
 
     const wsEndpoint = process.env.WEBSOCKET_URL || '';
