@@ -159,4 +159,4 @@ Raw `$where` conditions are deprecated and disabled by default. Enable `allowLeg
 | Unique fields | `PK = UNIQUE#<field>#<value>`, `SK = <entityType>` |
 | Search index | `PK = SEARCH#<entityType>`, `SK = <word>#<entityId>` |
 
-The replication indexes (`R1PK/R2PK`) support fast updates of denormalized items when entity data changes.
+The replication indexes (`R1PK/R2PK`) support fast updates of denormalized items when entity data changes. An item is in an index only if it has both of that index's keys. A mutual's two directional lookups carry `R2PK`, which names the mutual they belong to, but not `R2SK`, so writing them doesn't also write the mutual index. When a mutual is removed, the replication processor finds them by key.

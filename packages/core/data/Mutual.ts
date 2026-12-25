@@ -398,6 +398,14 @@ export class MutualRepository extends Repository {
     return;
   }
 
+  /**
+   * The rows of a new relationship: its own, and one under each entity.
+   *
+   * The two entity rows carry R2PK, which says which relationship they belong
+   * to, but not R2SK. An item without both keys stays out of
+   * MUTUAL_REPLICATION_INDEX, so writing these rows doesn't write that index
+   * too. The replication processor finds them by key (`mutualLinkKeys`).
+   */
   createMutualTransactItems<
     B extends Entity,
     T extends Entity,
@@ -445,7 +453,6 @@ export class MutualRepository extends Repository {
             R1PK: { S: mutual.fullEntityId },
             R1SK: { S: mutual.byFullEntityId },
             R2PK: { S: mutual.mainPk },
-            R2SK: { S: mutual.byFullEntityId },
           },
         },
       },
@@ -464,7 +471,6 @@ export class MutualRepository extends Repository {
             R1PK: { S: mutual.byFullEntityId },
             R1SK: { S: mutual.fullEntityId },
             R2PK: { S: mutual.mainPk },
-            R2SK: { S: mutual.fullEntityId },
           },
         },
       },

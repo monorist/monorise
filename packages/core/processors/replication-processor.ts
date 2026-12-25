@@ -47,6 +47,25 @@ const withMissing = (
   return [...items, ...others.filter((other) => !found.has(key(other)))];
 };
 
+/**
+ * The keys of a removed relationship's rows under its two entities. They
+ * aren't in MUTUAL_REPLICATION_INDEX, unless written by an older version.
+ */
+const mutualLinkKeys = (
+  mutual?: Record<string, AttributeValue>,
+): Record<string, AttributeValue>[] => {
+  const { byEntityType, byEntityId, entityType, entityId } = mutual ?? {};
+  if (!byEntityType?.S || !byEntityId?.S || !entityType?.S || !entityId?.S) {
+    return [];
+  }
+  const by = { S: `${byEntityType.S}#${byEntityId.S}` };
+  const target = { S: `${entityType.S}#${entityId.S}` };
+  return [
+    { PK: by, SK: target },
+    { PK: target, SK: by },
+  ];
+};
+
 const itemKey = ({ dynamodb }: DynamoDBStreamEvent) => {
   const { PK, SK } = dynamodb?.Keys ?? dynamodb?.NewImage ?? {};
   return JSON.stringify([PK?.S, SK?.S]);
@@ -121,7 +140,10 @@ export const handler =
             ExpressionAttributeNames: Record<string, string>;
             ExpressionAttributeValues: Record<string, AttributeValue>;
           } = {
-            UpdateExpression: `SET #${targetUpdatedAt} = :${targetUpdatedAt}, #${targetData} = :${targetData}`,
+            // A relationship row written by an older version has R2SK, which
+            // keeps it in MUTUAL_REPLICATION_INDEX for nothing. No entity
+            // copy needs it, so it goes with the next refresh.
+            UpdateExpression: `SET #${targetUpdatedAt} = :${targetUpdatedAt}, #${targetData} = :${targetData}${isEntity ? ' REMOVE R2SK' : ''}`,
             ConditionExpression: `#${targetUpdatedAt} < :${targetUpdatedAt}`,
             ExpressionAttributeNames: {
               [`#${targetData}`]: targetData,
@@ -238,10 +260,10 @@ export const handler =
             },
           });
 
-          const itemsToDelete = withMissing(
-            listedItems,
-            searchRowsToReplicate(container, record),
-          );
+          const itemsToDelete = withMissing(listedItems, [
+            ...searchRowsToReplicate(container, record),
+            ...(isMutual ? mutualLinkKeys(record.dynamodb?.OldImage) : []),
+          ]);
 
           const mutualsToDelete = Array.from(
             new Set(
