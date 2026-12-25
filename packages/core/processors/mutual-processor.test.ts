@@ -1,3 +1,4 @@
+import { TransactionCanceledException } from '@aws-sdk/client-dynamodb';
 import type { SQSEvent } from 'aws-lambda';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
@@ -652,6 +653,93 @@ describe("mutual-processor handler — a failed run's retry, against the real lo
     // A duplicate of the run that succeeded is skipped.
     expect((await run(buildEvent())).batchItemFailures).toEqual([]);
     expect(processedEvents()).toHaveLength(1);
+  });
+});
+
+// DynamoDB cancels a transaction with one exception for every reason. Only a
+// failed condition means the event is out of date; anything else wrote
+// nothing, and has to be retried.
+describe('mutual-processor handler — a cancelled transaction', () => {
+  const cancelled = (...codes: string[]) =>
+    new TransactionCanceledException({
+      message: 'Transaction cancelled',
+      $metadata: {},
+      CancellationReasons: codes.map((Code) => ({ Code })),
+    });
+  const failed = [{ itemIdentifier: 'msg-1' }];
+
+  it.each([
+    ['a conflicting write', ['None', 'TransactionConflict', 'None'], failed],
+    ['throttling', ['ThrottlingError', 'None', 'None'], failed],
+    ['no reason given', [], failed],
+    ['an out-of-date event', ['ConditionalCheckFailed', 'None', 'None'], []],
+  ])('when adding a link, after %s', async (_name, codes, expectedFailures) => {
+    for (const mutualConfig of [mutualWithoutAsEntity, mutualWithAsEntity]) {
+      const { container, mutualRepository, dynamodbClient } =
+        buildContainer(mutualConfig);
+      mutualRepository.createMutual.mockRejectedValue(cancelled(...codes));
+      dynamodbClient.transactWriteItems.mockRejectedValue(cancelled(...codes));
+
+      const result = await handler(container)(buildEvent());
+
+      expect(result.batchItemFailures).toEqual(expectedFailures);
+      // Released at its version, the lock would skip the retry.
+      expect(mutualRepository.deleteMutualLock).toHaveBeenCalledTimes(
+        expectedFailures.length ? 0 : 1,
+      );
+    }
+  });
+
+  describe('against the real table', () => {
+    const TABLE_NAME = getTableName();
+    const client = createDynamoDbClient();
+    const repository = new MutualRepository(
+      TABLE_NAME,
+      client,
+      new DbUtils(client),
+    );
+
+    beforeAll(async () => {
+      await createTestTable(TABLE_NAME, client);
+    }, 60000);
+
+    afterAll(async () => {
+      await deleteTestTable(TABLE_NAME, client);
+    }, 60000);
+
+    it('adds and removes links on the retry of an event that met a conflict', async () => {
+      const { container } = buildContainer(mutualWithoutAsEntity);
+      Object.assign(container, { mutualRepository: repository });
+      const run = (mutualIds: string[], publishedAt: string) =>
+        handler(container)(buildEvent({ mutualIds, publishedAt }));
+      const courses = async () => {
+        const { items } = await repository.listEntitiesByEntity(
+          TestEntity.STUDENT as unknown as EntityType,
+          'student-1',
+          TestEntity.COURSE as unknown as EntityType,
+          { consistentRead: true },
+        );
+        return items.map((link) => link.entityId).sort();
+      };
+      await run(['a', 'b'], '2026-01-01T00:00:01.000Z');
+      expect(await courses()).toEqual(['a', 'b']);
+
+      // Adding `c` and removing the others all conflict the first time. No
+      // link is kept: a kept link's write already reported conflicts.
+      // LocalStack never reports a conflict itself.
+      const update = () => run(['c'], '2026-01-01T00:00:02.000Z');
+      const transact = vi
+        .spyOn(client, 'transactWriteItems')
+        .mockImplementation(async () => {
+          throw cancelled('TransactionConflict', 'None', 'None');
+        });
+      expect((await update()).batchItemFailures).toEqual(failed);
+      expect(await courses()).toEqual(['a', 'b']);
+      transact.mockRestore();
+
+      expect((await update()).batchItemFailures).toEqual([]);
+      expect(await courses()).toEqual(['c']);
+    });
   });
 });
 
