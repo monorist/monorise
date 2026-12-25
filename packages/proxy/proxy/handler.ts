@@ -130,11 +130,11 @@ const callbackThrew = (what: string, error: unknown) => {
 
 /**
  * True for a write another site may have made with the visitor's cookies, with
- * no say from this app. A browser asks first (a CORS preflight) before it sends
- * JSON across sites, but not before a form, plain text, or a POST with no body.
+ * no say from this app. Before most cross-site writes a browser asks first (a
+ * CORS preflight), but not before a POST of a form, of plain text or of nothing.
  */
 const isUnaskedCrossSiteWrite = (request: Request, url: URL): boolean => {
-  if (['GET', 'HEAD', 'OPTIONS'].includes(request.method)) return false;
+  if (request.method !== 'POST') return false;
   const { headers } = request;
   const type = headers.get('content-type')?.split(';')[0].trim().toLowerCase();
   if (type === 'application/json') return false;
@@ -144,11 +144,9 @@ const isUnaskedCrossSiteWrite = (request: Request, url: URL): boolean => {
   // Older browsers send only the origin. Servers send neither.
   const origin = headers.get('origin');
   if (!origin) return false;
-  const hosts = [
-    url.host,
-    headers.get('host'),
-    headers.get('x-forwarded-host'),
-  ];
+  // Each proxy on the way appends its own; the first is what the browser asked.
+  const forwardedHost = headers.get('x-forwarded-host')?.split(',')[0].trim();
+  const hosts = [url.host, headers.get('host'), forwardedHost];
   return !hosts.some((host) => host && origin.endsWith(`://${host}`));
 };
 
@@ -296,7 +294,7 @@ export const createProxyHandler = <Session = unknown>(
       return json(403, {
         code: 'CROSS_SITE_REQUEST',
         message:
-          'A write from another origin must send content-type: application/json',
+          'A POST from another origin must send content-type: application/json',
       });
     }
     const text = body ? new TextDecoder().decode(body) : '';

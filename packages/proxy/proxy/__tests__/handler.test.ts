@@ -128,7 +128,7 @@ describe('createProxyHandler: cross-site writes', () => {
     body: {
       code: 'CROSS_SITE_REQUEST',
       message:
-        'A write from another origin must send content-type: application/json',
+        'A POST from another origin must send content-type: application/json',
     },
   };
   const json = { 'content-type': 'application/json' };
@@ -157,7 +157,19 @@ describe('createProxyHandler: cross-site writes', () => {
     expect(coreFetch).not.toHaveBeenCalled();
   });
 
-  it('refuses a cross-site write with no body', async () => {
+  it.each(['PUT', 'PATCH', 'DELETE'])(
+    'forwards a %s with no body, which a browser always asks about first',
+    async (method) => {
+      // axios drops content-type when there is no body.
+      const res = await write(
+        { 'sec-fetch-site': 'cross-site' },
+        { method, body: undefined, to: `${path}/o1` },
+      );
+      expect(res.status).toBe(200);
+    },
+  );
+
+  it('refuses a cross-site POST with no body', async () => {
     expect(
       await write({ 'sec-fetch-site': 'cross-site' }, { body: undefined }),
     ).toEqual(refused);
@@ -176,6 +188,13 @@ describe('createProxyHandler: cross-site writes', () => {
     [
       'the same origin, behind a reverse proxy',
       { origin: 'https://shop.example', 'x-forwarded-host': 'shop.example' },
+    ],
+    [
+      'the same origin, behind several proxies',
+      {
+        origin: 'https://shop.example',
+        'x-forwarded-host': 'shop.example, internal.example',
+      },
     ],
     ['a server', {}],
   ])('forwards a write from %s', async (_what, headers) => {
