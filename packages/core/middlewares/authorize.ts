@@ -142,13 +142,19 @@ const jsonBody = async (c: Context): Promise<unknown> => {
  * create an `asEntity` entity.
  */
 export const createRouteGuards = (entityConfig: EntityConfigs) => {
+  // Whether the key can tell that a type exists. A policy's '*' entry grants
+  // any name, so a type the project doesn't define is ruled out here.
+  const isVisible = (key: ApiKeyPrincipal, entityType: string) =>
+    Object.prototype.hasOwnProperty.call(entityConfig, entityType) &&
+    key.access.entity(entityType).visible;
+
   const checkEntity = (
     key: ApiKeyPrincipal,
     entityType: string,
     action: EntityAction,
   ): Denial | null => {
     const access = key.access.entity(entityType);
-    if (!access.visible) return { status: 404 };
+    if (!isVisible(key, entityType)) return { status: 404 };
     if (allowsEntityAction(access, action)) return null;
     return {
       status: 403,
@@ -169,18 +175,27 @@ export const createRouteGuards = (entityConfig: EntityConfigs) => {
 
   /**
    * Checks one direction, byEntityType→entityType, as the URL orders it.
-   * `requestedAsEntity` is an `asEntity` the request names, which wins over
-   * the config's.
+   * `asEntity` is the type a create also creates, when the request or a
+   * relationship field says so; `null` for none. Left out, it's the config's.
    */
   const checkDirection = (
     key: ApiKeyPrincipal,
     byEntityType: string,
     entityType: string,
     action: RelationshipAction,
-    requestedAsEntity?: string,
+    asEntity: string | null | undefined = asEntityType(
+      byEntityType,
+      entityType,
+    ),
   ): Denial | null => {
     const access = key.access.mutual(byEntityType, entityType);
-    if (!access) return { status: 404 };
+    if (
+      !access ||
+      !isVisible(key, byEntityType) ||
+      !isVisible(key, entityType)
+    ) {
+      return { status: 404 };
+    }
 
     const granted =
       action === 'delete' ? access.delete : access[action] !== null;
@@ -191,14 +206,14 @@ export const createRouteGuards = (entityConfig: EntityConfigs) => {
       };
     }
 
-    const asEntity =
-      action === 'create'
-        ? requestedAsEntity || asEntityType(byEntityType, entityType)
-        : undefined;
-    if (asEntity && !key.access.entity(asEntity).create) {
+    if (
+      action === 'create' &&
+      asEntity &&
+      !key.access.entity(asEntity).create
+    ) {
       return {
         status: 403,
-        message: `API key policy '${key.policy}' does not allow create on '${asEntity}', which ${byEntityType}→${entityType} creates`,
+        message: `API key policy '${key.policy}' does not allow create on ${isVisible(key, asEntity) ? `'${asEntity}'` : 'the entity type'}, which ${byEntityType}→${entityType} creates`,
       };
     }
     return null;
@@ -276,16 +291,39 @@ export const createRouteGuards = (entityConfig: EntityConfigs) => {
     const actions: RelationshipAction[] =
       write === 'create' ? ['create'] : ['create', 'delete'];
     for (const field of Object.keys(payload)) {
-      const target = relationshipFields[field]?.entityType as
-        | string
-        | undefined;
+      const config = relationshipFields[field];
+      const target = config?.entityType as string | undefined;
       if (!target) continue;
       for (const action of actions) {
-        const denial = checkDirection(key, entityType, target, action);
+        const denial = checkDirection(
+          key,
+          entityType,
+          target,
+          action,
+          // The field's own, if any: one without it creates no entity, even
+          // when another field to the same type does.
+          (config.mutual?.asEntity?.name as string | undefined) ?? null,
+        );
         if (denial) return denial;
       }
     }
     return null;
+  };
+
+  // Creating a relationship directly also writes the relationship fields of
+  // the asEntity entity it creates, when the mutualData has them.
+  const checkAsEntityFields = (
+    key: ApiKeyPrincipal,
+    byEntityType: string,
+    entityType: string,
+    payload: unknown,
+    requestedAsEntity?: string,
+  ): Denial | null => {
+    const asEntity =
+      requestedAsEntity || asEntityType(byEntityType, entityType);
+    return asEntity
+      ? checkRelationshipFields(key, asEntity, payload, 'create')
+      : null;
   };
 
   const checkCreate = (
@@ -468,15 +506,26 @@ export const createRouteGuards = (entityConfig: EntityConfigs) => {
         if (key) {
           const byEntityType = c.req.param('byEntityType') ?? '';
           const entityType = c.req.param('entityType') ?? '';
-          const chain = queryParam(c, 'chainEntityQuery');
-          const path =
-            action === 'read' && chain
-              ? [byEntityType, ...chain.split(','), entityType]
-              : [byEntityType, entityType];
+          // Only the listing reads a chain; a route by ID ignores it.
+          const chain =
+            action === 'read' && !c.req.param('entityId')
+              ? queryParam(c, 'chainEntityQuery')
+              : undefined;
+          const path = [
+            byEntityType,
+            ...(chain ? chain.split(',') : []),
+            entityType,
+          ];
 
           // CreateMutualController passes ?asEntity= through to the service.
           const requestedAsEntity =
-            action === 'create' ? queryParam(c, 'asEntity') : undefined;
+            (action === 'create' && queryParam(c, 'asEntity')) || undefined;
+
+          // Before any 403, which would tell a hidden type from an undefined one.
+          const named = requestedAsEntity ? [...path, requestedAsEntity] : path;
+          if (!named.every((type) => isVisible(key, type))) {
+            return deny(c, { status: 404 });
+          }
           for (let hop = 1; hop < path.length; hop++) {
             const denial = checkDirection(
               key,
@@ -489,13 +538,18 @@ export const createRouteGuards = (entityConfig: EntityConfigs) => {
           }
 
           if (action === 'create' || action === 'update') {
-            const denial = checkMutualData(
-              key,
-              byEntityType,
-              entityType,
-              action,
-              await jsonBody(c),
-            );
+            const body = await jsonBody(c);
+            const denial =
+              checkMutualData(key, byEntityType, entityType, action, body) ??
+              (action === 'create'
+                ? checkAsEntityFields(
+                    key,
+                    byEntityType,
+                    entityType,
+                    body,
+                    requestedAsEntity,
+                  )
+                : null);
             if (denial) return deny(c, denial);
           }
         }
@@ -544,6 +598,12 @@ export const createRouteGuards = (entityConfig: EntityConfigs) => {
             operation.byEntityType,
             operation.entityType,
             'create',
+            operation.payload,
+          ) ??
+          checkAsEntityFields(
+            key,
+            operation.byEntityType,
+            operation.entityType,
             operation.payload,
           )
         );
