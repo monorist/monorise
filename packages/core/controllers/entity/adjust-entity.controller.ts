@@ -57,7 +57,8 @@ export class AdjustEntityController {
 
       if (
         err instanceof StandardError &&
-        err.code === StandardErrorCode.INVALID_CONDITION
+        (err.code === StandardErrorCode.INVALID_CONDITION ||
+          err.code === StandardErrorCode.INVALID_ADJUSTMENT)
       ) {
         c.status(httpStatus.BAD_REQUEST);
         return c.json({ ...err.toJSON() });
