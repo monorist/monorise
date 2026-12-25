@@ -9,8 +9,10 @@ Out of the box, keys can do everything: an array of keys gets the built-in `full
 New projects put their keys under the built-in `default` policy:
 
 ```bash
-npx sst secret set API_KEYS '{"default": ["secret1", "secret2"]}'
+npx sst secret set API_KEYS '{"default": ["your-secure-key-here"]}' --stage production
 ```
+
+Without this, a stage uses the [fallback value](/deploying#automatically-created-stages) if you set one, otherwise the public keys `secret1` and `secret2`, which are only for stages with throwaway data. [Set your own keys](/deploying#set-api-keys-required) on every shared stage, then deploy it.
 
 Until you define a policy named `default`, its keys can do everything `full` can, so nothing else needs configuring for local development. When it's time to narrow them, define `default` in your policy file. The keys get exactly what it grants, and the key values stay the same:
 
@@ -21,7 +23,7 @@ export default defineApiKeyPolicies({
 });
 ```
 
-The array form still works too: `'["secret1", "secret2"]'` gives every key `full`, which can't be narrowed. Upgrading Monorise never changes what an array key can do.
+The array form still works too: `'["key-1", "key-2"]'` gives every key `full`, which can't be narrowed. Upgrading Monorise never changes what an array key can do.
 
 ## Declaring policies
 
@@ -156,7 +158,7 @@ The same direction grant applies on every path that writes a relationship:
 - transaction mutual operations;
 - relationship fields such as `courseIds` in an entity payload. On create they need create on the direction. On update they need create and delete, because the new list replaces the old one.
 
-Creating a relationship whose mutual config uses `asEntity` also needs create on that entity type. So does a request that names a type with `?asEntity=`.
+Creating a relationship whose mutual config uses `asEntity` also needs create on that entity type. So does a request that names a type with `?asEntity=`. If the relationship's `mutualData` sets that entity's own relationship fields, the key needs create on those relationships too. Without the grant the request answers 403, or 404 for a type the policy doesn't list.
 
 ## What a scoped key sees
 
@@ -166,7 +168,7 @@ Creating a relationship whose mutual config uses `asEntity` also needs create on
   - search (`?query=`) needs `list` and read on every searchable field;
   - a unique lookup needs read on the field it looks up by;
   - a tag needs `list`, plus `read: '*'` on the type or an explicit `tags` grant.
-- **WebSocket tickets** (`POST /ws/ticket`) and closing a subscriber's connections (`DELETE /ws/subscriber/:subscriberId/connections`) are for `full` keys only. A ticket's feed and grants stream unmasked data, so an app issues tickets from its own server route.
+- **WebSocket tickets** (`POST /ws/ticket`) and closing a subscriber's connections (`DELETE /ws/subscriber/:subscriberId/connections`) are for `full` keys only. A ticket's feed and grants stream unmasked data unless the ticket [names a policy](/websocket#hiding-fields-from-a-connection), so an app issues tickets from its own server route.
 
 | Response | When |
 |---|---|

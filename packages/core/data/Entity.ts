@@ -31,6 +31,7 @@ import {
   storedStamp,
   withCommitOrderedStamp,
 } from './utils/commit-ordered-stamp';
+import { assertEntityId } from './utils/entity-id';
 
 // DynamoDB cancels one of two transactions that write the same item at the
 // same time, such as two creates claiming one unique value. Retrying is safe.
@@ -451,6 +452,8 @@ export class EntityRepository extends Repository {
       uniqueFieldValues?: Record<string, string>;
     },
   ): TransactWriteItem[] {
+    // Every create goes through here.
+    assertEntityId(entity.entityId as string);
     const TransactItems: TransactWriteItem[] = [
       {
         Put: {

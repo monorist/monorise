@@ -36,6 +36,8 @@ export interface ConnectionRecord {
   entityType?: string;
   entityId?: string;
   grants?: TicketGrants;
+  /** The API key policy that says what the connection may see. */
+  policy?: string;
   /** Connected with an unverified `?token=`, which only an opt-in allows. */
   unverified?: boolean;
   connectedAt?: string;
@@ -47,6 +49,8 @@ export interface SubscriptionRecord {
   SK: string;
   connectionId: string;
   subscriptionType: string;
+  /** The API key policy that says what the connection may see. */
+  policy?: string;
   feedTypes?: string[];
   [key: string]: unknown;
 }
@@ -58,6 +62,8 @@ export interface TicketData {
   entityId: string;
   feedTypes: string[];
   grants?: TicketGrants;
+  /** The API key policy that says what the connection may see. */
+  policy?: string;
   /** When the ticket was issued, in epoch milliseconds. */
   issuedAt?: number;
 }
@@ -277,7 +283,11 @@ export class WebSocketRepository extends Repository {
     entityId: string,
     feedTypes: string[],
     expiresAt: number,
-    extra: { subscriberId?: string; grants?: TicketGrants } = {},
+    extra: {
+      subscriberId?: string;
+      grants?: TicketGrants;
+      policy?: string;
+    } = {},
   ): Promise<void> {
     const now = Date.now();
     await this.docClient.send(
@@ -291,6 +301,7 @@ export class WebSocketRepository extends Repository {
           entityId,
           feedTypes,
           ...(extra.grants && { grants: extra.grants }),
+          ...(extra.policy && { policy: extra.policy }),
           createdAt: new Date(now).toISOString(),
           issuedAt: now,
           expiresAt,
@@ -328,6 +339,7 @@ export class WebSocketRepository extends Repository {
         entityType: item.entityType as string,
         entityId: item.entityId as string,
         feedTypes: (item.feedTypes as string[]) || [],
+        ...(item.policy ? { policy: item.policy as string } : {}),
         ...(item.grants && { grants: item.grants as TicketGrants }),
         ...(typeof item.issuedAt === 'number' && { issuedAt: item.issuedAt }),
       };

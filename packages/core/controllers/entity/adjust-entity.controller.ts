@@ -4,6 +4,7 @@ import httpStatus from 'http-status';
 import { StandardError, StandardErrorCode } from '../../errors/standard-error';
 import type { EntityService } from '../../services/entity.service';
 import { isNamedCondition } from '../../services/resolve-condition';
+import { forLog } from '../../helpers/debug';
 
 export class AdjustEntityController {
   constructor(private entityService: EntityService) {}
@@ -57,7 +58,8 @@ export class AdjustEntityController {
 
       if (
         err instanceof StandardError &&
-        err.code === StandardErrorCode.INVALID_CONDITION
+        (err.code === StandardErrorCode.INVALID_CONDITION ||
+          err.code === StandardErrorCode.INVALID_ADJUSTMENT)
       ) {
         c.status(httpStatus.BAD_REQUEST);
         return c.json({ ...err.toJSON() });
@@ -75,7 +77,7 @@ export class AdjustEntityController {
         });
       }
 
-      console.log('====ADJUST_ENTITY_CONTROLLER_ERROR', err);
+      console.log('====ADJUST_ENTITY_CONTROLLER_ERROR', forLog(err));
       throw err;
     }
   });

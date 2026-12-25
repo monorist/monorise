@@ -4,6 +4,7 @@ import httpStatus from 'http-status';
 import { z } from 'zod';
 import type { TagRepository } from '../../data/Tag';
 import { invalidQuery, limitParam } from '../limit-param';
+import { forLog } from '../../helpers/debug';
 
 const querySchema = z.object({
   group: z.string().optional(),
@@ -50,7 +51,7 @@ export class ListTagsController {
         lastKey: results.lastKey,
       });
     } catch (error) {
-      console.log({ error, errorContext });
+      console.log(forLog({ error, errorContext }));
       throw error;
     }
   });

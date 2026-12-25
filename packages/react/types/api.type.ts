@@ -43,8 +43,12 @@ function makeRequest<T = any, R = AxiosResponse<T, any>, D = any>(
   config: AxiosRequestConfig<D>,
   data?: D,
 ): Promise<R> {
-  const promise = axiosInstance.request<T, R, D>({ ...config, url, data });
-  return promise;
+  // axios types its result by whether R is its own default, which R never is here.
+  return axiosInstance.request<T, R, D>({
+    ...config,
+    url,
+    data,
+  }) as Promise<R>;
 }
 
 const axios = {

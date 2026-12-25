@@ -59,12 +59,13 @@ With `eventDelivery: 'direct'`, there is no SQS queue: EventBridge invokes the L
 
 ## API reference
 
-The default Hono API exposes the following routes under `/core`. All entity routes are validated by `entityTypeCheck` middleware, and mutual routes by `mutualTypeCheck` middleware. Every route also checks the request's API key against its policy; see [API Keys](/api-keys).
+The default Hono API exposes the following routes under `/core`. Every route that names an entity type answers 404 to one the project doesn't define (`entityTypeCheck` and `mutualTypeCheck` middleware). Every route also checks the request's API key against its policy; see [API Keys](/api-keys).
 
 ### Errors
 
 Every error answers JSON with a `code`, so a client can branch on it:
 
+- `400 INVALID_ENTITY_ID`: a create, upsert or transaction chose an `entityId` that no route could read: one that contains `/`, `\`, `?`, `#`, `%` or a control character, ends in a space, or is `.` or `..`
 - `401 UNAUTHORIZED`: the `x-api-key` header is missing or the key is unknown
 - `403 FORBIDDEN`: the key's policy doesn't grant the request (see [API keys](/api-keys))
 - `404 NOT_FOUND`: no route matches the path, or the entity or entity type doesn't exist
@@ -122,6 +123,8 @@ Define named `updateConditions` in the entity config, then send the permitted co
 }
 ```
 
+An adjustment must fit the entity's schema: a field it doesn't declare, a field that isn't a number, or a fraction of an `.int()` field returns `400 INVALID_ADJUSTMENT`, and one that would pass a field's `.min()` or `.max()` returns `409`. For a union, the result must be within one of its number types, wherever the value was before. `.int()` is checked on the adjustment, not on the value already stored. Other rules, such as `.multipleOf()`, `.refine()` and `finalSchema`, aren't checked.
+
 `$condition` is optional for entity updates, but required for adjustments when the entity defines `adjustmentConditions`. A failed condition returns `409 CONFLICT`. See [Entities: Conditional writes](/concepts/entities#conditional-writes) for configuration examples.
 
 A condition declared with `args` takes values with its name. A transaction entry's `condition` takes the same two forms:
@@ -159,4 +162,4 @@ Raw `$where` conditions are deprecated and disabled by default. Enable `allowLeg
 | Unique fields | `PK = UNIQUE#<field>#<value>`, `SK = <entityType>` |
 | Search index | `PK = SEARCH#<entityType>`, `SK = <word>#<entityId>` |
 
-The replication indexes (`R1PK/R2PK`) support fast updates of denormalized items when entity data changes.
+The replication indexes (`R1PK/R2PK`) support fast updates of denormalized items when entity data changes. An item is in an index only if it has both of that index's keys. A mutual's two directional lookups carry `R2PK`, which names the mutual they belong to, but not `R2SK`, so writing them doesn't also write the mutual index. When a mutual is removed, the replication processor finds them by key.

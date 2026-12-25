@@ -4,6 +4,8 @@ First off, thanks for taking the time to contribute! 🎉
 
 This project is open to contributions of all kinds: code, documentation, examples, bug reports, feature suggestions, and more.
 
+Found a security problem? Please report it privately: see [SECURITY.md](SECURITY.md).
+
 ---
 
 ## 🚀 How to Contribute

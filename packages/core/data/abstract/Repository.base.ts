@@ -118,9 +118,11 @@ export abstract class Repository {
 
     expressionAttributeNames[`#${prefix}`] = prefix;
 
-    for (const field of Object.keys(adjustments)) {
-      const namePlaceholder = `#${field}`;
-      const valuePlaceholder = `:${field}`;
+    for (const [index, field] of Object.keys(adjustments).entries()) {
+      // Numbered, not named after the field: a field called `zero` or
+      // `updatedAt` would take the place of another value of the update.
+      const namePlaceholder = `#f${index}`;
+      const valuePlaceholder = `:f${index}`;
       const fieldExpr = `if_not_exists(#${prefix}.${namePlaceholder}, :zero)`;
 
       parts.push(
@@ -148,14 +150,14 @@ export abstract class Repository {
         // Condition: currentValue >= min + abs(delta)
         // If field doesn't exist, condition fails (safe — can't withdraw from nothing)
         if (constraint.min !== undefined && delta < 0) {
-          const thresholdPlaceholder = `:${field}_min_threshold`;
+          const thresholdPlaceholder = `:min${index}`;
           conditionParts.push(`${currentFieldRef} >= ${thresholdPlaceholder}`);
           expressionAttributeValues[thresholdPlaceholder] = constraint.min - delta;
         }
         // Static max — only check when incrementing
         // Condition: currentValue <= max - delta
         if (constraint.max !== undefined && delta > 0) {
-          const thresholdPlaceholder = `:${field}_max_threshold`;
+          const thresholdPlaceholder = `:max${index}`;
           conditionParts.push(`${currentFieldRef} <= ${thresholdPlaceholder}`);
           expressionAttributeValues[thresholdPlaceholder] = constraint.max - delta;
         }

@@ -38,7 +38,7 @@ const EntityConfig = {
   [LEARNER]: createEntityConfig({
     name: LEARNER,
     displayName: 'Learner',
-    baseSchema: z.object({ name: z.string() }).partial(),
+    baseSchema: z.object({ name: z.string(), points: z.number() }).partial(),
     mutual: {
       mutualSchema: z.object({ courseIds: z.string().array() }).partial(),
       mutualFields: { courseIds: { entityType: COURSE } },

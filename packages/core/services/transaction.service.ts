@@ -44,7 +44,9 @@ import type {
   TransactionUpdateEntity,
   TransactionUpdateMutual,
 } from '../types/transaction';
+import { adjustmentLimits, bothConditions } from './adjustment-schema';
 import type { EntityServiceLifeCycle } from './entity-service-lifecycle';
+import type { Mutual } from '../data/Mutual';
 import { type MutualService, entityInTransactionKey } from './mutual.service';
 import {
   isNamedCondition,
@@ -52,6 +54,7 @@ import {
   resolveLegacyAdjustmentConstraints,
   resolveUpdateCondition,
 } from './resolve-condition';
+import { forLog } from '../helpers/debug';
 
 const MAX_TRANSACTION_ITEMS = 100;
 
@@ -79,6 +82,10 @@ type ProcessedOperation = {
   // today only an asEntity mutual's afterCreateEntityHook, matching the
   // order a standalone createMutual runs it in.
   afterCommit?: () => Promise<unknown>;
+  // A mutual the operation creates, checked once committed; all of a
+  // transaction's go together, so an entity they share is read once.
+  // biome-ignore lint/suspicious/noExplicitAny: a link between any two types
+  newLink?: Mutual<any, any, any>;
   resultEntry: TransactionResultEntry;
 };
 
@@ -140,6 +147,15 @@ export class TransactionService {
       );
     }
 
+    // Every operation writes at least one item, so more can never commit.
+    // Checked again below, once the items are known.
+    if (operations.length > MAX_TRANSACTION_ITEMS) {
+      throw new StandardError(
+        StandardErrorCode.TRANSACTION_ITEM_LIMIT_EXCEEDED,
+        `Transaction contains ${operations.length} operations, exceeds limit of ${MAX_TRANSACTION_ITEMS} items`,
+      );
+    }
+
     const allTransactItems: TransactWriteItem[] = [];
     const pendingEvents: PendingEvent[] = [];
     const resultEntries: TransactionResultEntry[] = [];
@@ -179,16 +195,19 @@ export class TransactionService {
       }),
     );
     const afterCommits: (() => Promise<unknown>)[] = [];
+    // biome-ignore lint/suspicious/noExplicitAny: a link between any two types
+    const newLinks: Mutual<any, any, any>[] = [];
     // The operation each item came from, to name it in an error.
     const itemOperations: number[] = [];
     for (const [
       index,
-      { items, events, afterCommit, resultEntry },
+      { items, events, afterCommit, newLink, resultEntry },
     ] of processed.entries()) {
       itemOperations.push(...items.map(() => index));
       allTransactItems.push(...items);
       pendingEvents.push(...events);
       if (afterCommit) afterCommits.push(afterCommit);
+      if (newLink) newLinks.push(newLink);
       resultEntries.push(resultEntry);
     }
 
@@ -362,6 +381,11 @@ export class TransactionService {
 
     // Phase 4b: Post-commit hooks. Committed already, so — like event
     // publishing below — a failure is surfaced rather than thrown.
+    if (newLinks.length > 0) {
+      afterCommits.push(async () =>
+        this.mutualService?.refreshNewLinks(newLinks),
+      );
+    }
     const afterCommitResults = await Promise.allSettled(
       afterCommits.map((run) => run()),
     );
@@ -369,7 +393,7 @@ export class TransactionService {
       if (result.status === 'rejected') {
         console.error(
           '[monorise] Post-commit hook failed after transaction commit:',
-          { reason: result.reason },
+          { reason: forLog(result.reason) },
         );
       }
     }
@@ -389,8 +413,9 @@ export class TransactionService {
           '[monorise] Failed to publish event after transaction commit:',
           {
             event: pendingEvents[i].event,
-            payload: pendingEvents[i].payload,
-            reason: result.reason,
+            // publishEvent has logged it whole.
+            payload: forLog(pendingEvents[i].payload),
+            reason: forLog(result.reason),
           },
         );
       }
@@ -565,6 +590,7 @@ export class TransactionService {
           },
         },
       ],
+      newLink: mutual,
       afterCommit: entity
         ? () =>
             this.entityServiceLifeCycle.afterCreateEntityHook(
@@ -686,6 +712,16 @@ export class TransactionService {
         throw new StandardError(
           StandardErrorCode.INVALID_ENTITY_TYPE,
           'An entity type must be a string',
+        );
+      }
+      // Its own keys only: `constructor` isn't an entity type.
+      if (
+        type !== undefined &&
+        !Object.prototype.hasOwnProperty.call(this.EntityConfig, type)
+      ) {
+        throw new StandardError(
+          StandardErrorCode.INVALID_ENTITY_TYPE,
+          `Unknown entity type: '${type}'`,
         );
       }
     }
@@ -932,6 +968,8 @@ export class TransactionService {
       }
     }
 
+    const limits = adjustmentLimits(op.entityType, config, op.adjustments);
+
     const {
       UpdateExpression,
       ExpressionAttributeNames,
@@ -1000,6 +1038,7 @@ export class TransactionService {
         },
       });
     }
+    conditionOpts = bothConditions(conditionOpts, limits);
 
     const entity = new Entity(op.entityType, op.entityId);
     const item: TransactWriteItem = {
@@ -1070,7 +1109,8 @@ export class TransactionService {
     // effectiveMutualSchema is missing (older @monorise/base) — see that
     // method's identical fallback for the full reasoning.
     const config = this.EntityConfig[entity.entityType];
-    const mutualSchema = config?.effectiveMutualSchema ?? config?.mutual?.mutualSchema;
+    const mutualSchema =
+      config?.effectiveMutualSchema ?? config?.mutual?.mutualSchema;
     if (mutualSchema) {
       const parsedMutualPayload = mutualSchema.parse(payload);
       if (parsedMutualPayload) {

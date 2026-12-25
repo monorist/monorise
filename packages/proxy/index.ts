@@ -1,4 +1,5 @@
 import type { Entity } from '@monorise/base';
+import { changesOnTheWay } from './proxy/path-segment';
 
 interface GenerateTicketOptions {
   /** The feed's entity: the connection receives changes around it. */
@@ -12,6 +13,12 @@ interface GenerateTicketOptions {
    * `closeWebSocketConnections` closes a subscriber's connections by it.
    */
   subscriberId?: string;
+  /**
+   * The API key policy that says what the connection may see: events leave out
+   * the fields, entity types and relationships it can't read. Without one, every
+   * field is sent.
+   */
+  policy?: string;
   /**
    * What the connection may subscribe to beyond its feed. A ticket-scoped
    * connection may subscribe to nothing else.
@@ -39,6 +46,8 @@ interface TicketResponse {
   expiresIn: number;
   /** The entity types the feed follows, as given or resolved by Core. */
   feedTypes: string[];
+  /** The API key policy the connection is under, when one was asked for. */
+  policy?: string;
 }
 
 const getApiBaseUrl = (): string => {
@@ -53,6 +62,17 @@ const getApiBaseUrl = (): string => {
 
 const getApiKey = (): string => {
   return process.env.MONORISE_API_KEY || process.env.API_KEY || '';
+};
+
+/**
+ * One segment of a Core path. An ID from a request could otherwise change
+ * which route the full key calls.
+ */
+const pathSegment = (name: string, value: unknown): string => {
+  if (typeof value !== 'string' || !value || changesOnTheWay(value)) {
+    throw new Error(`Invalid ${name}: ${JSON.stringify(value)}`);
+  }
+  return encodeURIComponent(value);
 };
 
 /**
@@ -84,13 +104,14 @@ export const generateWebSocketTicket = async (
   const apiBaseUrl = getApiBaseUrl();
   const apiKey = getApiKey();
 
-  const { entityType, entityId, feedTypes, subscriberId, grants } = options;
+  const { entityType, entityId, feedTypes, subscriberId, policy, grants } =
+    options;
 
   const response = await fetch(
     // `/core` is monorise's own Hono basePath (packages/core/handles/app.ts),
     // not part of API_BASE_URL -- the React default endpoint spells the same
     // path as `/api/core/ws/ticket/...`.
-    `${apiBaseUrl}/core/ws/ticket/${entityType}/${entityId}`,
+    `${apiBaseUrl}/core/ws/ticket/${pathSegment('entityType', entityType)}/${pathSegment('entityId', entityId)}`,
     {
       method: 'POST',
       headers: {
@@ -100,6 +121,7 @@ export const generateWebSocketTicket = async (
       body: JSON.stringify({
         ...(feedTypes && { feedTypes }),
         ...(subscriberId && { subscriberId }),
+        ...(policy && { policy }),
         ...(grants && { grants }),
       }),
     },
@@ -111,7 +133,15 @@ export const generateWebSocketTicket = async (
     );
   }
 
-  return response.json() as Promise<TicketResponse>;
+  const ticket = (await response.json()) as TicketResponse;
+  if (policy && ticket.policy !== policy) {
+    // Core ignores options it doesn't know, so this ticket would send every
+    // field.
+    throw new Error(
+      `Core issued a WebSocket ticket without the policy '${policy}'. Upgrade and deploy Core before you pass \`policy\``,
+    );
+  }
+  return ticket;
 };
 
 /**
@@ -129,7 +159,7 @@ export const closeWebSocketConnections = async (options: {
   const apiKey = getApiKey();
 
   const response = await fetch(
-    `${apiBaseUrl}/core/ws/subscriber/${encodeURIComponent(options.subscriberId)}/connections`,
+    `${apiBaseUrl}/core/ws/subscriber/${pathSegment('subscriberId', options.subscriberId)}/connections`,
     {
       method: 'DELETE',
       headers: { ...(apiKey && { 'x-api-key': apiKey }) },

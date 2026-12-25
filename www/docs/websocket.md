@@ -65,7 +65,7 @@ To manage the role yourself, set it once per region before the first deploy, and
 
 ## Subscription Types
 
-An entity or relationship event carries the record as the HTTP API returns it, in `payload.data`. For an entity that's `entityType`, `entityId`, `data`, `createdAt` and `updatedAt`. A relationship adds `byEntityType`, `byEntityId`, `mutualId`, `mutualData` and `mutualUpdatedAt`. A delete carries no data. Every field of the entity is sent to every connection allowed to receive its type, so keep fields that some of those users mustn't see in a separate entity type.
+An entity or relationship event carries the record as the HTTP API returns it, in `payload.data`. For an entity that's `entityType`, `entityId`, `data`, `createdAt` and `updatedAt`. A relationship adds `byEntityType`, `byEntityId`, `mutualId`, `mutualData` and `mutualUpdatedAt`. A delete carries no data. Every field of the entity is sent to every connection allowed to receive its type, unless its ticket names a [`policy`](#hiding-fields-from-a-connection).
 
 Monorise supports four subscription types, from low-level to high-level:
 
@@ -280,6 +280,33 @@ feedTypes: [Entity.CHANNEL, Entity.MESSAGE, Entity.AUDIT_LOG, Entity.PAYMENT]
 ```
 
 The ticket carries the whitelist. The broadcast handler only pushes events for entity types in the whitelist.
+
+### Hiding fields from a connection
+
+By default an event carries every field, including ones your [API key policies](/api-keys) hide from the same user over HTTP. Name a policy on the ticket, and the connection sees only what that policy can read:
+
+```ts
+await generateWebSocketTicket({
+  subscriberId: session.userId,
+  entityType: Entity.WORKSPACE,
+  entityId: workspaceId,
+  feedTypes: [Entity.CHANNEL, Entity.MESSAGE],
+  policy: 'client', // the policy of the key this app's proxy uses
+});
+```
+
+- Fields the policy can't read are left out of `data` and `mutualData`, as in HTTP responses.
+- An event about an entity type, or a direction of a relationship, that it can't read isn't sent.
+- A feed gets events about a linked entity only if the policy can read the relationship from the feed's entity to it.
+- A granted entity type (`grants.entityTypes`) sends nothing unless the policy can `list` that type.
+- `feedTypes` leaves out types the policy can't see. Without `feedTypes`, the feed follows only types it can reach through relationships it can read.
+- It covers the feed and the ticket's `entityTypes` and `mutuals` grants. Ephemeral messages are sent as they are.
+
+A ticket request that names an unknown policy answers 400. That includes `default` in a project that hasn't defined it, though its API keys work: leave `policy` out until you do. Deploy a Core that supports `policy` before you pass it: `generateWebSocketTicket` throws if Core issued the ticket without it. If a deploy removes or breaks the policy, connections under it receive nothing until they connect again with a valid one.
+
+::: tip
+Name a policy and `feedTypes` for every client-facing app. Without `feedTypes`, a feed follows every entity type your relationships can reach from its entity.
+:::
 
 ### Closing a subscriber's connections
 

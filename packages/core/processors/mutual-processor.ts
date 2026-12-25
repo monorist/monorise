@@ -14,8 +14,10 @@ import {
   reportFailures,
 } from '../helpers/event';
 import { resolveAsEntity } from '../services/mutual.service';
+import { refreshNewLinks } from '../services/refresh-new-links';
 import type { DependencyContainer } from '../services/DependencyContainer';
 import { EVENT } from '../types/event';
+import { forLog } from '../helpers/debug';
 
 export type EventDetailBody = {
   mutualIds: string[];
@@ -42,6 +44,10 @@ const isConditionFailed = (err: unknown) =>
     ({ Code }) => Code === 'ConditionalCheckFailed',
   );
 
+// An entity the event names doesn't exist, so no retry can link it: there's
+// nothing left to do for it, as for an event that arrives out of order.
+class EntityGone extends Error {}
+
 // How long a lock outlives the worker that holds it. Lambda stops a worker
 // at its deadline, so no worker still runs once its lock expires, and a
 // retry of a timed-out worker's event can then take it.
@@ -62,6 +68,31 @@ export const handler =
       entityServiceLifeCycle,
     } = container;
 
+    // An eventually consistent read can miss an entity just created, so one
+    // is gone only once a strongly consistent read misses it too.
+    const readEntity = async (
+      type: Entity,
+      id: string,
+      reads: { consistentRead: boolean }[] = [
+        { consistentRead: false },
+        { consistentRead: true },
+      ],
+    ) => {
+      for (const opts of reads) {
+        try {
+          return await entityRepository.getEntity(type, id, opts);
+        } catch (err) {
+          if (
+            !(err instanceof StandardError) ||
+            err.code !== StandardErrorCode.ENTITY_IS_UNDEFINED
+          ) {
+            throw err;
+          }
+        }
+      }
+      throw new EntityGone(`${type} ${id}`);
+    };
+
     await Promise.allSettled(
       deliveredRecords(ev).map(async (record) => {
         const errorContext: Record<string, unknown> = {};
@@ -79,6 +110,16 @@ export const handler =
           customContext,
         } = detail;
         errorContext.body = body;
+        // Not an error, but the only trace of a link that was asked for.
+        const warnIfGone = (err: unknown) => {
+          if (err instanceof EntityGone) {
+            console.warn(
+              '[monorise] Skipped relationships of an entity that does not exist:',
+              { missing: err.message, byEntityType, byEntityId, field },
+            );
+          }
+          throw err;
+        };
 
         try {
           // Validate if mutual configuration exists
@@ -123,6 +164,10 @@ export const handler =
               {},
           ).some((otherField) => otherField.entityType === byEntityType);
 
+          // A link is stamped with its event's time when it's made.
+          const madeByThisEvent = (link: { createdAt?: string }) =>
+            link.createdAt === new Date(publishedAt).toISOString();
+
           // Create a lock to prevent concurrent modifications
           lockOwner = await mutualRepository.createMutualLock({
             byEntityType,
@@ -141,7 +186,10 @@ export const handler =
           // mutualDataProcessor makes of its stored copy, and a lagging copy
           // would undo a direct update made to it just before.
           const [byEntity, mutuals] = await Promise.all([
-            entityRepository.getEntity(byEntityType, byEntityId),
+            readEntity(byEntityType, byEntityId).catch((err: unknown) => {
+              if (err instanceof EntityGone) return err;
+              throw err;
+            }),
             mutualRepository.listEntitiesByEntity(
               byEntityType,
               byEntityId,
@@ -149,6 +197,16 @@ export const handler =
               { consistentRead: true },
             ),
           ]);
+
+          if (byEntity instanceof EntityGone) {
+            // Its delete removed its links, but not one an earlier attempt of
+            // this event wrote just after, then failed before checking.
+            await refreshNewLinks(
+              { entityRepository, mutualRepository },
+              mutuals.items.filter(madeByThisEvent),
+            );
+            return warnIfGone(byEntity);
+          }
 
           // Determine which entities were added, removed, or need updates
           const existingEntityIds = new Set(
@@ -180,7 +238,7 @@ export const handler =
           // with the full schema: the value the create hook wires an
           // `asEntity` projection's own relationships from.
           const newLinkData = async (id: string) => {
-            const entity = await entityRepository.getEntity(entityType, id);
+            const entity = await readEntity(entityType, id).catch(warnIfGone);
             const processedMutualData = mutualDataProcessor(
               mutualIds,
               new Mutual(
@@ -200,6 +258,10 @@ export const handler =
             return { entity, processedMutualData, parsedMutualData };
           };
 
+          // The links this event made, to check once they're all written.
+          // biome-ignore lint/suspicious/noExplicitAny: a link between any two types
+          const newLinks: Mutual<any, any, any>[] = [];
+
           const addEntities = await processEntities(
             addedEntityIds,
             async (id) => {
@@ -214,7 +276,7 @@ export const handler =
 
               if (!asEntity) {
                 // Unchanged path — existing configs (no `asEntity`) are completely unaffected.
-                await mutualRepository.createMutual(
+                const link = await mutualRepository.createMutual(
                   byEntityType,
                   byEntityId,
                   byEntity.data,
@@ -234,6 +296,7 @@ export const handler =
                     createAndUpdateDatetime: new Date(publishedAt),
                   },
                 );
+                newLinks.push(link);
                 return;
               }
 
@@ -306,6 +369,7 @@ export const handler =
               await dynamodbClient.transactWriteItems({
                 TransactItems: [...mutualTransactItems, ...entityTransactItems],
               });
+              newLinks.push(mutual);
 
               // `parsedMutualData` (the fuller, mutualDataSchema/finalSchema-shaped value), NOT
               // the narrowed `storedMutualData`: the hook parses what it's given with
@@ -356,15 +420,14 @@ export const handler =
               // twice, as events can. The link's mutualUpdatedAt is already
               // this event's, so there's nothing to update.
               const kept = storedMutuals.get(id);
-              if (
-                asEntity &&
-                kept?.mutualId &&
-                kept.createdAt === new Date(publishedAt).toISOString()
-              ) {
+              const isRetried = !!kept && madeByThisEvent(kept);
+              // The earlier attempt may have failed before checking it.
+              if (isRetried) newLinks.push(kept);
+              if (asEntity && kept?.mutualId && isRetried) {
                 const [projection, { parsedMutualData }] = await Promise.all([
-                  entityRepository.getEntity(asEntity, kept.mutualId, {
-                    consistentRead: true,
-                  }),
+                  readEntity(asEntity, kept.mutualId, [
+                    { consistentRead: true },
+                  ]),
                   newLinkData(id),
                 ]);
                 await entityServiceLifeCycle.afterCreateEntityHook(
@@ -449,6 +512,12 @@ export const handler =
             updateEntities,
           };
 
+          // Before the check below: an entity that can never be linked fails
+          // every attempt, and mustn't leave the links made with stale data.
+          const [refreshed] = await Promise.allSettled([
+            refreshNewLinks({ entityRepository, mutualRepository }, newLinks),
+          ]);
+
           // Check for unprocessable errors in processing results
           if (
             [...addEntities, ...deleteEntities, ...updateEntities].some(
@@ -456,11 +525,20 @@ export const handler =
                 res.status === 'rejected' &&
                 !(
                   isConditionFailed(res.reason) ||
+                  res.reason instanceof EntityGone ||
                   (res.reason instanceof StandardError &&
                     res.reason.code === StandardErrorCode.MUTUAL_NOT_FOUND)
                 ),
             )
           ) {
+            // Logged itself: the error thrown here takes its place, and
+            // errors in errorContext lose their message as JSON.
+            if (refreshed.status === 'rejected') {
+              console.error(
+                '[monorise] Could not check new relationships for changes to their entities:',
+                refreshed.reason,
+              );
+            }
             throw new StandardError(
               StandardErrorCode.MUTUAL_PROCESSOR_ERROR,
               'Mutual processor error',
@@ -468,6 +546,8 @@ export const handler =
               errorContext,
             );
           }
+
+          if (refreshed.status === 'rejected') throw refreshed.reason;
 
           await publishEvent({
             event: EVENT.CORE.ENTITY_MUTUAL_PROCESSED,
@@ -493,8 +573,8 @@ export const handler =
         } catch (err) {
           console.error(
             '=====MUTUAL_PROCESSOR_ERROR=====',
-            err,
-            JSON.stringify({ errorContext }, null, 2),
+            forLog(err),
+            JSON.stringify(forLog({ errorContext }), null, 2),
           );
 
           // Give up the lock, only if this run took it, or it would affect
@@ -511,9 +591,11 @@ export const handler =
           }
 
           if (
-            err instanceof StandardError &&
-            (err.code === StandardErrorCode.INVALID_MUTUAL ||
-              err.code === StandardErrorCode.MUTUAL_LOCK_CONFLICT)
+            // The event's own entity is gone, and its links with it.
+            err instanceof EntityGone ||
+            (err instanceof StandardError &&
+              (err.code === StandardErrorCode.INVALID_MUTUAL ||
+                err.code === StandardErrorCode.MUTUAL_LOCK_CONFLICT))
           ) {
             return;
           }

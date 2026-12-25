@@ -4,6 +4,7 @@ import httpStatus from 'http-status';
 import type { ZodError } from 'zod';
 import { StandardError, StandardErrorCode } from '../../errors/standard-error';
 import type { EntityService } from '../../services/entity.service';
+import { forLog } from '../../helpers/debug';
 
 export class CreateEntityController {
   constructor(private entityService: EntityService) {}
@@ -52,7 +53,8 @@ export class CreateEntityController {
 
       if (
         err instanceof StandardError &&
-        err.code === StandardErrorCode.EMAIL_EXISTS
+        (err.code === StandardErrorCode.EMAIL_EXISTS ||
+          err.code === StandardErrorCode.INVALID_ENTITY_ID)
       ) {
         c.status(httpStatus.BAD_REQUEST);
         return c.json({
@@ -72,9 +74,9 @@ export class CreateEntityController {
       }
 
       console.log('===create-entity error:', {
-        err,
+        err: forLog(err),
         // Not the headers: they include the caller's x-api-key.
-        errorContext: JSON.stringify({ body }),
+        errorContext: JSON.stringify(forLog({ 'req.body': body })),
       });
 
       throw err;

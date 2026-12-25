@@ -171,7 +171,7 @@ Rules are written against operations, not URLs, so a different request shape can
 - **An adjust isn't an update.** API keys count it as one, but a rule written for the values an update sets would approve `adjust { credits: -500 }`. So rules see `adjust`, with the amount added to each numeric field: `adjust: (op) => (op.adjustments?.credits ?? 0) >= 0`. A table without an `adjust` rule, or a `'*'`, refuses adjusts.
 - **Conditional writes carry their condition.** An `update` or `adjust` that names a condition (`$condition`, or a transaction entry's `condition`) has its name as `condition`, so a rule can require one: `adjust: (op) => op.condition === 'inStock'`. A condition sent as `{ name, args }` also has `conditionArgs`, as the client sent them: Core checks them against the condition's schema only after the rules run.
 - **An `asEntity` create counts too.** When creating a relationship also creates an entity, through `asEntity` in its mutual config or `?asEntity=`, that entity's `create` rule runs as well. Its `payload` is the relationship's `mutualData`, and `asEntityOf` names the relationship. If the `mutualData` sets that entity's own relationship fields, each is a relationship `create` too. Updates and deletes reach that entity by replication, so only the create is checked.
-- **A chain query reads every hop.** `GET /mutual/user/u1/video?chainEntityQuery=course,module` reads user→course, course→module and module→video. Only the first hop has a `byEntityId`. Core reads every hop in full, so none has a `limit` or `lastKey`.
+- **A chain query reads every hop.** `GET /mutual/user/u1/video?chainEntityQuery=course,module` reads user→course, course→module and module→video. Only the first hop has a `byEntityId`. Core reads every hop in full, so none has a `limit` or `lastKey`. `chainEntityQuery` takes at most 10 types, which with the route's own two makes at most 11 hops.
 - **A listing carries its page.** `limit` is the number Core reads, and a value that isn't a number comes through as `NaN`, which fails any comparison (Core refuses anything but a whole number of zero or more with a 400). Without a `limit`, Core returns every match. A `limit` of `0` caps nothing, so it's absent too. A rule that caps a listing should therefore refuse a missing one: `list: (op) => op.limit !== undefined && op.limit <= 50`. A search (`query` on `GET /entity/:type`) returns every match whatever the page, so it has no `limit` or `lastKey`. Its `query` is trimmed, as Core trims it, so a blank one is absent and the listing has its page. A tag listing's `query` is the sort value it matches, and it's absent when the listing sends `start` or `end`, since Core then ignores it.
 - **A relationship read can be a get.** A relationship `read` covers a single get (`GET /mutual/:by/:byId/:type/:id`) as well as a listing, and a get has its `entityId` and no `limit`, so let it through first: `read: (op) => op.entityId !== undefined || (op.limit !== undefined && op.limit <= 50)`. A chain query (`chainEntityQuery`) has no way through that rule: Core reads every hop in full, so each hop's `read` has neither `entityId` nor `limit`, and its first hop looks like an uncapped listing. A rule that caps a relationship's listings therefore also refuses chain queries through it.
 - **A range is the range Core reads.** An entity listing has `start` and `end` only when both are non-empty and it isn't a search: Core ignores a lone `start` or `end` there and lists as if neither were sent, and a search reads every match. A tag listing can have either one alone, which Core reads as from `start` or up to `end`. So a rule that limits a listing's range should require the ends it relies on.
@@ -352,9 +352,10 @@ An allowed result also has the `caller`, `session` and `operations`; a refused o
 |---|---|---|---|
 | 401 | `authenticate`'s response, or `{ code: 'UNAUTHORIZED' }` | Proxy | No caller matches the request |
 | 404 | `{ code: 'NOT_FOUND' }` | Proxy | A path Core doesn't serve, or outside `basePath` |
-| 400 | `{ code: 'BAD_REQUEST' }` | Proxy | A body that isn't JSON, a malformed transaction, an `entityId` that isn't a string, or a path with an empty segment or an encoded `/` |
+| 400 | `{ code: 'BAD_REQUEST' }` | Proxy | A body that isn't JSON, a malformed transaction or one of more than 100 operations, a `chainEntityQuery` of more than 10 types, an `entityId` that isn't a string, or a path with an empty segment or an encoded `/` |
 | 403 | `{ code: 'FORBIDDEN', message: "No proxy rule for delete on 'order'" }` | Proxy | No rule matches an operation |
 | 403 | `{ code: 'FORBIDDEN', message: "Proxy rule refused delete on 'order'" }` | Proxy | A rule didn't return `true` |
+| 403 | `{ code: 'CROSS_SITE_REQUEST' }` | Proxy | A `POST` from another origin that isn't sent as `application/json` (see [below](#requests-from-other-sites)) |
 | 500 | `{ code: 'PROXY_MISCONFIGURED' }` | Proxy | The caller has no key, or Core has no URL |
 | 500 | `{ code: 'PROXY_ERROR', message: "The rule for get on 'order' threw" }` | Proxy | `authenticate`, `caller` or a rule threw; the error is logged |
 | 502 | `{ code: 'BAD_GATEWAY' }` | Proxy | Core is unreachable |
@@ -363,6 +364,19 @@ An allowed result also has the `caller`, `session` and `operations`; a refused o
 The proxy forwards only `content-type`, `accept`, `accept-language` and `x-request-id`, and sets `x-api-key` itself. Cookies, `authorization`, and any key the browser sends never reach Core.
 
 Every response carries `cache-control: private, no-store` unless Core set its own. A response depends on who asked, so a CDN in front of the app must never serve it to the next user of the same URL.
+
+The proxy also answers 400 to a path that a deployed Core would read as another ID or route than your rules checked: one with an encoded `\`, `?`, `#` or control character in a segment, a `%` followed by two hex digits, or a space at its end. API Gateway decodes a path before Core reads it. An `entityId` or `byEntityId` in a body, or an ID listed in a relationship field, is refused in the same way, so a rule can look one up with `core.get`. The proxy can't check other values in a `payload`, such as those of a field with `toMutualIds`, so check those before you put them in a path.
+
+This applies to unique lookups too: a value such as the email `a#b@x.com` can't be looked up by path.
+
+### Requests from other sites
+
+A page on another site can make a visitor's browser send your app a form, plain text or an empty `POST`, with the visitor's cookies if they allow it. The proxy refuses those on Core's own routes. JSON, and any `PUT`, `PATCH` or `DELETE`, is still taken from another origin, since a browser sends it only after your app's CORS settings allow it. Servers, and pages of your own origin, are unaffected.
+
+Two things stay yours:
+
+- **Cookies.** Set `SameSite=Lax` or `Strict` on the session cookie.
+- **Custom routes.** `/app/*` still takes other bodies from other sites, for uses such as payment callbacks. A custom route that acts on the visitor's session should check the request's origin in its rule.
 
 ## Moving from `proxy-request.ts`
 

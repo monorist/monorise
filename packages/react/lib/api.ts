@@ -40,6 +40,7 @@ const initAxiosInterceptor = (store: MonoriseStore, appActions: AppActions) => {
       return ongoingRequests.get(requestKey) as Promise<R>;
     }
 
+    // axios types its result by whether R is its own default, which R never is here.
     const promise = axiosInstance.request<T, R, D>({
       ...config,
       url,
@@ -48,7 +49,7 @@ const initAxiosInterceptor = (store: MonoriseStore, appActions: AppActions) => {
         ...(config.headers || {}),
         'Mr-Interruptive': String(isInterruptive),
       },
-    });
+    }) as Promise<R>;
     startLoading({
       requestKey,
       isInterruptive,

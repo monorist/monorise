@@ -2,7 +2,10 @@ import { Hono } from 'hono';
 import { createRouteGuards, requireFullPolicy } from '../middlewares/authorize';
 import { entityTypeCheck } from '../middlewares/entity-type-check';
 import { maskResponses } from '../middlewares/mask';
-import { mutualTypeCheck } from '../middlewares/mutual-type-check';
+import {
+  mutualTypeCheck,
+  queryTypeCheck,
+} from '../middlewares/mutual-type-check';
 import type { DependencyContainer } from '../services/DependencyContainer';
 
 export const setupCommonRoutes = (container: DependencyContainer): Hono => {
@@ -15,18 +18,23 @@ export const setupCommonRoutes = (container: DependencyContainer): Hono => {
    * Mutual endpoint
    */
 
+  // The type checks end in `/*` to cover every route of a type, not just its
+  // list: the table also holds internal items, such as WebSocket tickets, whose
+  // keys look like an entity's.
   app.use(
-    '/mutual/:byEntityType/:byEntityId/:entityType',
+    '/mutual/:byEntityType/:byEntityId/:entityType/*',
     mutualTypeCheck(container),
   );
   app.get(
     '/mutual/:byEntityType/:byEntityId/:entityType',
     guard.mutual('read'),
+    queryTypeCheck(container, 'chainEntityQuery'),
     container.listEntitiesByEntityController.controller,
   );
   app.post(
     '/mutual/:byEntityType/:byEntityId/:entityType/:entityId',
     guard.mutual('create'),
+    queryTypeCheck(container, 'asEntity'),
     container.createMutualController.controller,
   );
   app.get(
@@ -49,7 +57,7 @@ export const setupCommonRoutes = (container: DependencyContainer): Hono => {
    * Entities endpoint
    */
 
-  app.use('/entity/:entityType', entityTypeCheck(container));
+  app.use('/entity/:entityType/*', entityTypeCheck(container));
   app.get(
     '/entity/:entityType',
     guard.entity('list'),
@@ -94,6 +102,7 @@ export const setupCommonRoutes = (container: DependencyContainer): Hono => {
   /*
    * Tag endpoint
    */
+  app.use('/tag/:entityType/*', entityTypeCheck(container));
   app.get(
     '/tag/:entityType/:tagName',
     guard.entity('tag'),
@@ -116,7 +125,9 @@ export const setupCommonRoutes = (container: DependencyContainer): Hono => {
    */
   app.post(
     '/ws/ticket/:entityType/:entityId',
+    // First, so a scoped key can't tell which types exist.
     requireFullPolicy(),
+    entityTypeCheck(container),
     container.createTicketController.controller,
   );
   app.delete(

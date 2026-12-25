@@ -14,6 +14,7 @@ import {
 } from '../configs/service.config';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
 import type { DependencyContainer } from '../services/DependencyContainer';
+import { forLog } from '../helpers/debug';
 import { searchRowsToReplicate, syncSearchIndex } from './search-index-sync';
 
 /** Every item the query matches, from all of its pages. */
@@ -42,6 +43,25 @@ const withMissing = (
     JSON.stringify([PK?.S, SK?.S]);
   const found = new Set(items.map(key));
   return [...items, ...others.filter((other) => !found.has(key(other)))];
+};
+
+/**
+ * The keys of a removed relationship's rows under its two entities. They
+ * aren't in MUTUAL_REPLICATION_INDEX, unless written by an older version.
+ */
+const mutualLinkKeys = (
+  mutual?: Record<string, AttributeValue>,
+): Record<string, AttributeValue>[] => {
+  const { byEntityType, byEntityId, entityType, entityId } = mutual ?? {};
+  if (!byEntityType?.S || !byEntityId?.S || !entityType?.S || !entityId?.S) {
+    return [];
+  }
+  const by = { S: `${byEntityType.S}#${byEntityId.S}` };
+  const target = { S: `${entityType.S}#${entityId.S}` };
+  return [
+    { PK: by, SK: target },
+    { PK: target, SK: by },
+  ];
 };
 
 const itemKey = ({ dynamodb }: DynamoDBStreamEvent) => {
@@ -118,7 +138,10 @@ export const handler =
             ExpressionAttributeNames: Record<string, string>;
             ExpressionAttributeValues: Record<string, AttributeValue>;
           } = {
-            UpdateExpression: `SET #${targetUpdatedAt} = :${targetUpdatedAt}, #${targetData} = :${targetData}`,
+            // A relationship row written by an older version has R2SK, which
+            // keeps it in MUTUAL_REPLICATION_INDEX for nothing. No entity
+            // copy needs it, so it goes with the next refresh.
+            UpdateExpression: `SET #${targetUpdatedAt} = :${targetUpdatedAt}, #${targetData} = :${targetData}${isEntity ? ' REMOVE R2SK' : ''}`,
             ConditionExpression: `#${targetUpdatedAt} < :${targetUpdatedAt}`,
             ExpressionAttributeNames: {
               [`#${targetData}`]: targetData,
@@ -235,10 +258,20 @@ export const handler =
             },
           });
 
-          const itemsToDelete = withMissing(
-            listedItems,
-            searchRowsToReplicate(container, record),
-          );
+          const linkKeys = isMutual
+            ? mutualLinkKeys(record.dynamodb?.OldImage)
+            : [];
+          // Not a failure: a retry gets the same record.
+          if (isMutual && !linkKeys.length) {
+            console.warn(
+              `Replication: ${removedKeys.PK.S} was removed, but its stream record has no old image naming its entities, so its rows under them may be left behind. The table's stream must be NEW_AND_OLD_IMAGES.`,
+            );
+          }
+
+          const itemsToDelete = withMissing(listedItems, [
+            ...searchRowsToReplicate(container, record),
+            ...linkKeys,
+          ]);
 
           const mutualsToDelete = Array.from(
             new Set(
@@ -295,10 +328,10 @@ export const handler =
           }
         }
       } catch (error) {
-        console.error('====REPLICATION_ERROR', error);
+        console.error('====REPLICATION_ERROR', forLog(error));
         console.log(
           '====REPLICATION_ERROR errorContext',
-          JSON.stringify(errorContext, null, 2),
+          JSON.stringify(forLog(errorContext), null, 2),
         );
 
         // Lambda retries the batch from the earliest failure, so the records
