@@ -546,28 +546,23 @@ const decode = (segment: string) => {
   }
 };
 
-/**
- * Describes a request to Monorise Core as operations. `path` is the path
- * under `/core`, e.g. `/entity/order/123`. Paths Core doesn't serve, and the
- * WebSocket ticket route, which stays on its own route with a `full` key,
- * fail with 404 so no request reaches Core unchecked.
- */
-export const parseOperations = ({
-  method,
-  path,
-  searchParams,
-  body,
-  entityConfig,
-}: {
+type ProxyRequest = {
   method: string;
   path: string;
   searchParams: URLSearchParams;
   body: unknown;
   entityConfig?: ProxyEntityConfig;
-}): ParseResult => {
-  // Core's router matches the raw path. A segment that decodes to contain
-  // `/`, or an empty one, would be described as a different route than the
-  // one Core runs, so neither is accepted.
+};
+
+const describeRequest = ({
+  method,
+  path,
+  searchParams,
+  body,
+  entityConfig,
+}: ProxyRequest): ParseResult => {
+  // An empty segment, or one that Core would read differently, would be
+  // described as another route or ID than the one Core acts on.
   const decoded = (path === '/' ? [] : path.split('/').slice(1)).map(decode);
   if (decoded.some((segment) => !segment || changesOnTheWay(segment))) {
     return invalid('Malformed path');
@@ -814,4 +809,26 @@ export const parseOperations = ({
   }
 
   return unknown;
+};
+
+/**
+ * Describes a request to Monorise Core as operations. `path` is the path
+ * under `/core`, e.g. `/entity/order/123`. Paths Core doesn't serve, and the
+ * WebSocket ticket route, which stays on its own route with a `full` key,
+ * fail with 404 so no request reaches Core unchecked.
+ */
+export const parseOperations = (request: ProxyRequest): ParseResult => {
+  const result = describeRequest(request);
+  if (!result.ok) return result;
+  // An ID from the body too: a rule that puts one in a `core.get` path would
+  // look up another ID than the one Core acts on.
+  for (const operation of result.operations) {
+    for (const key of ['entityId', 'byEntityId'] as const) {
+      const id = (operation as { entityId?: string; byEntityId?: string })[key];
+      if (id && changesOnTheWay(id)) {
+        return invalid(`${key} has characters that a path can't carry`);
+      }
+    }
+  }
+  return result;
 };

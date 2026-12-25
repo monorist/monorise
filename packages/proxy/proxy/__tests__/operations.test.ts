@@ -53,7 +53,13 @@ describe('parseOperations: a deployed Core reads the path decoded once', () => {
     new URL(`http://core${decodeURIComponent(path)}`).pathname
       .split('/')
       .slice(1)
-      .map(decodeURIComponent);
+      .map((segment) => {
+        try {
+          return decodeURIComponent(segment);
+        } catch {
+          return segment; // as Core's router does
+        }
+      });
 
   it.each([
     ['another ID, encoded twice', 'adm%69n'],
@@ -92,9 +98,62 @@ describe('parseOperations: a deployed Core reads the path decoded once', () => {
     'takes an ID that comes out the same: %s',
     (id) => {
       const path = `/entity/order/${encodeURIComponent(id)}`;
+      expect(asCoreReadsIt(path)).toEqual(['entity', 'order', id]);
       expect(operations('GET', path)).toMatchObject([{ entityId: id }]);
     },
   );
+
+  // A rule may look up an ID from a body with `core.get`.
+  it.each<[string, string, string, unknown]>([
+    ['a create', 'POST', '/entity/order', { entityId: 'mine?x' }],
+    [
+      'a relationship field',
+      'PATCH',
+      '/entity/learner/u1',
+      { courseIds: ['c1', 'mine?x'] },
+    ],
+    [
+      'a transaction entry',
+      'POST',
+      '/transaction',
+      {
+        operations: [
+          {
+            operation: 'updateEntity',
+            entityType: 'order',
+            entityId: 'mine?x',
+            payload: {},
+          },
+        ],
+      },
+    ],
+    [
+      "a transaction entry's owner",
+      'POST',
+      '/transaction',
+      {
+        operations: [
+          {
+            operation: 'deleteMutual',
+            byEntityType: 'user',
+            byEntityId: 'mine?x',
+            entityType: 'order',
+            entityId: 'o1',
+          },
+        ],
+      },
+    ],
+  ])('refuses such an ID in %s', (_what, method, path, body) => {
+    expect(
+      parseOperations({
+        method,
+        path,
+        searchParams: new URLSearchParams(),
+        body,
+        entityConfig,
+      }),
+    ).toMatchObject({ ok: false, status: 400 });
+  });
 });
 
 describe('parseOperations: entities', () => {

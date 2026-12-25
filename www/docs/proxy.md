@@ -365,7 +365,9 @@ The proxy forwards only `content-type`, `accept`, `accept-language` and `x-reque
 
 Every response carries `cache-control: private, no-store` unless Core set its own. A response depends on who asked, so a CDN in front of the app must never serve it to the next user of the same URL.
 
-The proxy also answers 400 to a path that a deployed Core would read as another ID or route than your rules checked: one with an encoded `\`, `?`, `#` or control character in a segment, a `%` followed by two hex digits, or a space at its end. API Gateway decodes a path before Core reads it.
+The proxy also answers 400 to a path that a deployed Core would read as another ID or route than your rules checked: one with an encoded `\`, `?`, `#` or control character in a segment, a `%` followed by two hex digits, or a space at its end. API Gateway decodes a path before Core reads it. An `entityId` or `byEntityId` in a body, or an ID listed in a relationship field, is refused in the same way, so a rule can look one up with `core.get`. The proxy can't check other values in a `payload`, such as those of a field with `toMutualIds`, so check those before you put them in a path.
+
+This applies to unique lookups too: a value such as the email `a#b@x.com` can't be looked up by path.
 
 ### Requests from other sites
 

@@ -6,6 +6,7 @@ const CHANGES =
 
 /**
  * Whether a deployed Core would read a path segment, given here decoded, as
- * another ID or another route.
+ * another ID or another route. A `%` that starts no escape, as in `50%`, comes
+ * out the same, though Core refuses any `%` in a new entity's ID.
  */
 export const changesOnTheWay = (segment: string) => CHANGES.test(segment);
