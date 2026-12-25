@@ -8,6 +8,7 @@ import {
   type ProxyRules,
   type RouteRules,
   type RuleContext,
+  allow,
   checkOperations,
   proxyError,
 } from './rules';
@@ -190,6 +191,17 @@ export const createProxyHandler = <Session = unknown>(
   const entityConfig = options.config?.EntityConfig;
   const logMissingRules =
     options.logMissingRules ?? env('NODE_ENV') !== 'production';
+
+  if (
+    env('NODE_ENV') === 'production' &&
+    !multiple &&
+    !options.authenticate &&
+    options.rules?.['*'] === allow
+  ) {
+    console.warn(
+      "[monorise/proxy] This proxy allows every request without signing anyone in: it has no authenticate, and its rules are { '*': allow }. Anyone who can reach it can do whatever its API key can. See https://monorise.dev/proxy",
+    );
+  }
 
   const coreClient = (apiBaseUrl: string, apiKey: string): CoreClient => {
     const coreFetch = (path: string, init: RequestInit = {}) => {

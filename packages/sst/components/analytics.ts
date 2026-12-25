@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { databaseArns, tableArns, workgroupArn } from './analytics-permissions';
 
 type ManifestColumn = {
   name: string;
@@ -230,6 +231,13 @@ export class Analytics {
     this.glueDatabase = args.resources?.glueDatabase ?? { name: managedDatabase!.name };
     this.workgroup = args.resources?.workgroup ?? { name: managedWorkgroup!.name };
 
+    // Each function runs queries in this workgroup, over this database only.
+    const workgroup = $resolve([this.workgroup.name]).apply(([name]) => workgroupArn({ workgroup: name }));
+    const inDatabase = (arns: typeof tableArns) =>
+      [0, 1, 2].map((i) => $resolve([this.glueDatabase.name]).apply(([name]) => arns({ database: name })[i]));
+    const databases = inDatabase(databaseArns);
+    const tables = inDatabase(tableArns);
+
     if (args.queryApi?.enabled !== false && args.queryApi) {
       validateQueries(args.queryApi.queries);
       const queryKeys = new sst.Secret('ANALYTICS_API_KEYS', '["analytics-secret-1", "analytics-secret-2"]');
@@ -256,16 +264,18 @@ export class Analytics {
           ANALYTICS_ATHENA_OUTPUT: $interpolate`s3://${this.bucket.name}/athena-results/`,
         },
         permissions: [
-          { actions: ['athena:StartQueryExecution', 'athena:GetQueryExecution', 'athena:GetQueryResults', 'athena:StopQueryExecution'], resources: ['*'] },
-          { actions: ['glue:GetDatabase', 'glue:GetDatabases', 'glue:GetTable', 'glue:GetTables'], resources: ['*'] },
+          { actions: ['athena:StartQueryExecution', 'athena:GetQueryExecution', 'athena:GetQueryResults', 'athena:StopQueryExecution'], resources: [workgroup] },
+          { actions: ['glue:GetDatabase', 'glue:GetDatabases'], resources: databases },
+          { actions: ['glue:GetTable', 'glue:GetTables'], resources: tables },
           { actions: ['s3:GetBucketLocation', 's3:GetObject', 's3:ListBucket', 's3:PutObject'], resources: [this.bucket.arn, $interpolate`${this.bucket.arn}/*`] },
         ],
       });
     }
 
     const athenaPermissions = [
-      { actions: ['athena:StartQueryExecution', 'athena:GetQueryExecution'], resources: ['*'] },
-      { actions: ['glue:GetDatabase', 'glue:GetDatabases', 'glue:GetTable', 'glue:GetTables', 'glue:CreateTable', 'glue:UpdateTable'], resources: ['*'] },
+      { actions: ['athena:StartQueryExecution', 'athena:GetQueryExecution'], resources: [workgroup] },
+      { actions: ['glue:GetDatabase', 'glue:GetDatabases'], resources: databases },
+      { actions: ['glue:GetTable', 'glue:GetTables', 'glue:CreateTable', 'glue:UpdateTable'], resources: tables },
       { actions: ['s3:GetBucketLocation', 's3:GetObject', 's3:ListBucket', 's3:PutObject', 's3:DeleteObject'], resources: [this.bucket.arn, $interpolate`${this.bucket.arn}/*`] },
     ];
     if (args.models) {
@@ -366,8 +376,9 @@ export class Analytics {
           ANALYTICS_ATHENA_OUTPUT: $interpolate`s3://${this.bucket.name}/athena-results/`,
         },
         permissions: [
-          { actions: ['athena:StartQueryExecution', 'athena:GetQueryExecution', 'athena:GetQueryResults'], resources: ['*'] },
-          { actions: ['glue:GetDatabase', 'glue:GetDatabases', 'glue:GetTable', 'glue:GetTables', 'glue:CreateTable', 'glue:UpdateTable'], resources: ['*'] },
+          { actions: ['athena:StartQueryExecution', 'athena:GetQueryExecution', 'athena:GetQueryResults'], resources: [workgroup] },
+          { actions: ['glue:GetDatabase', 'glue:GetDatabases'], resources: databases },
+          { actions: ['glue:GetTable', 'glue:GetTables', 'glue:CreateTable', 'glue:UpdateTable'], resources: tables },
           { actions: ['s3:GetBucketLocation', 's3:GetObject', 's3:PutObject', 's3:ListBucket'], resources: [this.bucket.arn, $interpolate`${this.bucket.arn}/*`] },
         ],
       },

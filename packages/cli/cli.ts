@@ -429,6 +429,11 @@ async function runInitCommand(rootPath?: string) {
   console.log(`\n🚀 Next steps:`);
   console.log(`  cd ${projectName}`);
   console.log(`  npx sst dev`);
+  console.log(`\n🔒 Before real users sign in:`);
+  console.log(`  The generated API routes don't check who is asking. Add your sign-in to both:`);
+  console.log(`  • Requests → app/api/core/[...path]/route.ts (https://monorise.dev/proxy)`);
+  console.log(`  • Live updates → app/api/core/ws/ticket/[entityType]/[entityId]/route.ts`);
+  console.log(`  Then set your own API keys: https://monorise.dev/api-keys`);
   console.log('\n📚 Documentation: https://monorise.dev');
   console.log('');
 }
