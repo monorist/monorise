@@ -25,9 +25,7 @@ const competitionConfig = createEntityConfig({
     mutualSchema: z.object({ organisationIds: z.string().array() }).partial(),
     createMutualSchema: z.object({ organisationIds: z.string().array() }),
     mutualFields: {
-      organisationIds: {
-        entityType: TestEntity.ORGANISATION as unknown as EntityType,
-      },
+      organisationIds: { entityType: TestEntity.ORGANISATION as unknown as EntityType },
     },
   },
 });
