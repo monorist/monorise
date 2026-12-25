@@ -44,6 +44,10 @@ const isConditionFailed = (err: unknown) =>
     ({ Code }) => Code === 'ConditionalCheckFailed',
   );
 
+// An entity the event names doesn't exist, so no retry can link it: there's
+// nothing left to do for it, as for an event that arrives out of order.
+class EntityGone extends Error {}
+
 // How long a lock outlives the worker that holds it. Lambda stops a worker
 // at its deadline, so no worker still runs once its lock expires, and a
 // retry of a timed-out worker's event can then take it.
@@ -64,6 +68,31 @@ export const handler =
       entityServiceLifeCycle,
     } = container;
 
+    // An eventually consistent read can miss an entity just created, so one
+    // is gone only once a strongly consistent read misses it too.
+    const readEntity = async (
+      type: Entity,
+      id: string,
+      reads: { consistentRead: boolean }[] = [
+        { consistentRead: false },
+        { consistentRead: true },
+      ],
+    ) => {
+      for (const opts of reads) {
+        try {
+          return await entityRepository.getEntity(type, id, opts);
+        } catch (err) {
+          if (
+            !(err instanceof StandardError) ||
+            err.code !== StandardErrorCode.ENTITY_IS_UNDEFINED
+          ) {
+            throw err;
+          }
+        }
+      }
+      throw new EntityGone(`${type} ${id}`);
+    };
+
     await Promise.allSettled(
       deliveredRecords(ev).map(async (record) => {
         const errorContext: Record<string, unknown> = {};
@@ -81,6 +110,16 @@ export const handler =
           customContext,
         } = detail;
         errorContext.body = body;
+        // Not an error, but the only trace of a link that was asked for.
+        const warnIfGone = (err: unknown) => {
+          if (err instanceof EntityGone) {
+            console.warn(
+              '[monorise] Skipped relationships of an entity that does not exist:',
+              { missing: err.message, byEntityType, byEntityId, field },
+            );
+          }
+          throw err;
+        };
 
         try {
           // Validate if mutual configuration exists
@@ -125,6 +164,10 @@ export const handler =
               {},
           ).some((otherField) => otherField.entityType === byEntityType);
 
+          // A link is stamped with its event's time when it's made.
+          const madeByThisEvent = (link: { createdAt?: string }) =>
+            link.createdAt === new Date(publishedAt).toISOString();
+
           // Create a lock to prevent concurrent modifications
           lockOwner = await mutualRepository.createMutualLock({
             byEntityType,
@@ -143,7 +186,10 @@ export const handler =
           // mutualDataProcessor makes of its stored copy, and a lagging copy
           // would undo a direct update made to it just before.
           const [byEntity, mutuals] = await Promise.all([
-            entityRepository.getEntity(byEntityType, byEntityId),
+            readEntity(byEntityType, byEntityId).catch((err: unknown) => {
+              if (err instanceof EntityGone) return err;
+              throw err;
+            }),
             mutualRepository.listEntitiesByEntity(
               byEntityType,
               byEntityId,
@@ -151,6 +197,16 @@ export const handler =
               { consistentRead: true },
             ),
           ]);
+
+          if (byEntity instanceof EntityGone) {
+            // Its delete removed its links, but not one an earlier attempt of
+            // this event wrote just after, then failed before checking.
+            await refreshNewLinks(
+              { entityRepository, mutualRepository },
+              mutuals.items.filter(madeByThisEvent),
+            );
+            return warnIfGone(byEntity);
+          }
 
           // Determine which entities were added, removed, or need updates
           const existingEntityIds = new Set(
@@ -182,7 +238,7 @@ export const handler =
           // with the full schema: the value the create hook wires an
           // `asEntity` projection's own relationships from.
           const newLinkData = async (id: string) => {
-            const entity = await entityRepository.getEntity(entityType, id);
+            const entity = await readEntity(entityType, id).catch(warnIfGone);
             const processedMutualData = mutualDataProcessor(
               mutualIds,
               new Mutual(
@@ -364,15 +420,14 @@ export const handler =
               // twice, as events can. The link's mutualUpdatedAt is already
               // this event's, so there's nothing to update.
               const kept = storedMutuals.get(id);
-              const madeByThisEvent =
-                kept?.createdAt === new Date(publishedAt).toISOString();
+              const isRetried = !!kept && madeByThisEvent(kept);
               // The earlier attempt may have failed before checking it.
-              if (kept && madeByThisEvent) newLinks.push(kept);
-              if (asEntity && kept?.mutualId && madeByThisEvent) {
+              if (isRetried) newLinks.push(kept);
+              if (asEntity && kept?.mutualId && isRetried) {
                 const [projection, { parsedMutualData }] = await Promise.all([
-                  entityRepository.getEntity(asEntity, kept.mutualId, {
-                    consistentRead: true,
-                  }),
+                  readEntity(asEntity, kept.mutualId, [
+                    { consistentRead: true },
+                  ]),
                   newLinkData(id),
                 ]);
                 await entityServiceLifeCycle.afterCreateEntityHook(
@@ -470,6 +525,7 @@ export const handler =
                 res.status === 'rejected' &&
                 !(
                   isConditionFailed(res.reason) ||
+                  res.reason instanceof EntityGone ||
                   (res.reason instanceof StandardError &&
                     res.reason.code === StandardErrorCode.MUTUAL_NOT_FOUND)
                 ),
@@ -535,9 +591,11 @@ export const handler =
           }
 
           if (
-            err instanceof StandardError &&
-            (err.code === StandardErrorCode.INVALID_MUTUAL ||
-              err.code === StandardErrorCode.MUTUAL_LOCK_CONFLICT)
+            // The event's own entity is gone, and its links with it.
+            err instanceof EntityGone ||
+            (err instanceof StandardError &&
+              (err.code === StandardErrorCode.INVALID_MUTUAL ||
+                err.code === StandardErrorCode.MUTUAL_LOCK_CONFLICT))
           ) {
             return;
           }

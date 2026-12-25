@@ -60,6 +60,11 @@ const container = new DependencyContainer({
         mutualFields: {
           itemIds: {
             entityType: ITEM,
+            // An item that can never be linked.
+            mutualDataProcessor: (_ids: string[], link: any) => {
+              if (link.data.title === 'unlinkable') throw new Error('refused');
+              return {};
+            },
             mutual: createMutualConfig({
               entities: [BOX, ITEM],
               mutualDataSchema: z.object({}),
@@ -328,7 +333,7 @@ describe('a copy written from a read the entity has since outrun', () => {
     beforeFirstLink(() => rename(ITEM, itemId, 'new'));
 
     const { batchItemFailures } = await attempt(
-      linkEvent(boxId, [itemId, 'missing']),
+      linkEvent(boxId, [itemId, await create(ITEM, 'unlinkable')]),
     );
 
     expect(batchItemFailures).toHaveLength(1);
@@ -346,7 +351,7 @@ describe('a copy written from a read the entity has since outrun', () => {
     };
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
 
-    await attempt(linkEvent(boxId, [itemId, 'missing']));
+    await attempt(linkEvent(boxId, [itemId, await create(ITEM, 'unlinkable')]));
     const messages = logged.mock.calls.flat().map(String);
     logged.mockRestore();
     mutualRepository.refreshCopy = refreshCopy;
@@ -357,7 +362,7 @@ describe('a copy written from a read the entity has since outrun', () => {
   it("a retry doesn't rewrite a link that's up to date", async () => {
     const itemId = await create(ITEM, 'old');
     const boxId = await create(BOX, 'old');
-    const event = linkEvent(boxId, [itemId, 'missing']);
+    const event = linkEvent(boxId, [itemId, await create(ITEM, 'unlinkable')]);
     const rows = () =>
       Promise.all([
         row(`${BOX}#${boxId}`, `${ITEM}#${itemId}`),
