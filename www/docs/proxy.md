@@ -167,9 +167,10 @@ Rules are written against operations, not URLs, so a different request shape can
 | `/app/...` | a [custom route](#custom-routes) |
 
 - **Relationship fields count as relationships.** Creating a user with `productIds: ['p1']` is a user `create` plus a user→product relationship `create`. Updating them is also a relationship `delete`, since the new list replaces the old one.
+- **Some relationship fields have no `entityId`.** When a field has `toMutualIds`, Core computes the IDs from what the client sends, so the proxy can't know them. One relationship `create` without an `entityId` stands for them all, as it does for a value that isn't a list of IDs. A rule that compares `entityId` refuses it; to allow such a field, decide on `byEntityId`, or check its value in the entity operation's `payload`.
 - **An adjust isn't an update.** API keys count it as one, but a rule written for the values an update sets would approve `adjust { credits: -500 }`. So rules see `adjust`, with the amount added to each numeric field: `adjust: (op) => (op.adjustments?.credits ?? 0) >= 0`. A table without an `adjust` rule, or a `'*'`, refuses adjusts.
 - **Conditional writes carry their condition.** An `update` or `adjust` that names a condition (`$condition`, or a transaction entry's `condition`) has its name as `condition`, so a rule can require one: `adjust: (op) => op.condition === 'inStock'`. A condition sent as `{ name, args }` also has `conditionArgs`, as the client sent them: Core checks them against the condition's schema only after the rules run.
-- **An `asEntity` create counts too.** When creating a relationship also creates an entity, through `asEntity` in its mutual config or `?asEntity=`, that entity's `create` rule runs as well. Its `payload` is the relationship's `mutualData`, and `asEntityOf` names the relationship. Updates and deletes reach that entity by replication, so only the create is checked.
+- **An `asEntity` create counts too.** When creating a relationship also creates an entity, through `asEntity` in its mutual config or `?asEntity=`, that entity's `create` rule runs as well. Its `payload` is the relationship's `mutualData`, and `asEntityOf` names the relationship. If the `mutualData` sets that entity's own relationship fields, each is a relationship `create` too. Updates and deletes reach that entity by replication, so only the create is checked.
 - **A chain query reads every hop.** `GET /mutual/user/u1/video?chainEntityQuery=course,module` reads user→course, course→module and module→video. Only the first hop has a `byEntityId`. Core reads every hop in full, so none has a `limit` or `lastKey`.
 - **A listing carries its page.** `limit` is the number Core reads, and a value that isn't a number comes through as `NaN`, which fails any comparison (Core refuses anything but a whole number of zero or more with a 400). Without a `limit`, Core returns every match. A `limit` of `0` caps nothing, so it's absent too. A rule that caps a listing should therefore refuse a missing one: `list: (op) => op.limit !== undefined && op.limit <= 50`. A search (`query` on `GET /entity/:type`) returns every match whatever the page, so it has no `limit` or `lastKey`. Its `query` is trimmed, as Core trims it, so a blank one is absent and the listing has its page. A tag listing's `query` is the sort value it matches, and it's absent when the listing sends `start` or `end`, since Core then ignores it.
 - **A relationship read can be a get.** A relationship `read` covers a single get (`GET /mutual/:by/:byId/:type/:id`) as well as a listing, and a get has its `entityId` and no `limit`, so let it through first: `read: (op) => op.entityId !== undefined || (op.limit !== undefined && op.limit <= 50)`. A chain query (`chainEntityQuery`) has no way through that rule: Core reads every hop in full, so each hop's `read` has neither `entityId` nor `limit`, and its first hop looks like an uncapped listing. A rule that caps a relationship's listings therefore also refuses chain queries through it.
@@ -208,11 +209,11 @@ A rule is `(operation, context) => boolean | Response`, or a promise of one.
 - **A rule that throws refuses the request with 500,** and the error is logged. So do `authenticate` and `caller`.
 - **`allow` and `deny`** are rules that always return `true` or `false`.
 
-Rules see the payload before Core validates it, so every payload field is optional. `$condition` and `$where` aren't part of it, since Core doesn't write them as data.
+Rules see the payload before Core validates it, so every payload field is optional. `$condition` and `$where` aren't part of it, since Core doesn't write them as data. An update's `$where`, which Core refuses unless the entity sets `allowLegacyWhere`, is the operation's `where`.
 
 ### Rules only veto
 
-A rule can refuse an operation but never change it: the proxy forwards exactly the bytes it checked. Rules about values become refusals:
+A rule can refuse an operation but never change it: the proxy forwards exactly the body it checked, and the query parameters as it read them. A custom route's query string is forwarded as the client sent it, since its rule isn't given the parameters. Rules about values become refusals:
 
 - **"A customer can't mark an order refunded":** refuse when `op.payload?.status === 'refunded'`.
 - **"`email` comes from the sign-in, not the client":** leave `email` out of the key's `update` list, and set it where the record is created, such as a registration custom route.
@@ -351,7 +352,7 @@ An allowed result also has the `caller`, `session` and `operations`; a refused o
 |---|---|---|---|
 | 401 | `authenticate`'s response, or `{ code: 'UNAUTHORIZED' }` | Proxy | No caller matches the request |
 | 404 | `{ code: 'NOT_FOUND' }` | Proxy | A path Core doesn't serve, or outside `basePath` |
-| 400 | `{ code: 'BAD_REQUEST' }` | Proxy | A body that isn't JSON, a malformed transaction, or a path with an empty segment or an encoded `/` |
+| 400 | `{ code: 'BAD_REQUEST' }` | Proxy | A body that isn't JSON, a malformed transaction, an `entityId` that isn't a string, or a path with an empty segment or an encoded `/` |
 | 403 | `{ code: 'FORBIDDEN', message: "No proxy rule for delete on 'order'" }` | Proxy | No rule matches an operation |
 | 403 | `{ code: 'FORBIDDEN', message: "Proxy rule refused delete on 'order'" }` | Proxy | A rule didn't return `true` |
 | 500 | `{ code: 'PROXY_MISCONFIGURED' }` | Proxy | The caller has no key, or Core has no URL |

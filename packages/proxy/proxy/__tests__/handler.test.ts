@@ -121,6 +121,33 @@ describe('createProxyHandler: forwarding', () => {
     });
   });
 
+  it('spells parameter names plainly, so Core reads the ones the rules saw', async () => {
+    await proxy.handle(
+      request(
+        'GET',
+        '/api/core/entity/order?qu%65ry=a%26b+c&query=other&limit=5',
+        { cookie: 'hirer-cookie' },
+      ),
+    );
+
+    expect(forwarded().url).toBe(
+      'https://core.example.com/core/entity/order?query=a%26b+c&query=other&limit=5',
+    );
+  });
+
+  it("forwards a custom route's query string as the client sent it", async () => {
+    await proxy.handle(
+      request('POST', '/api/core/app/invite-casting?sig=a%7Eb&t%61g', {
+        cookie: 'hirer-cookie',
+        body: { hirerId: 'h1' },
+      }),
+    );
+
+    expect(forwarded().url).toBe(
+      'https://core.example.com/core/app/invite-casting?sig=a%7Eb&t%61g',
+    );
+  });
+
   it('never forwards cookies, authorization, or a key the client sends', async () => {
     await proxy.handle(
       request('PATCH', '/api/core/entity/order/o1', {
