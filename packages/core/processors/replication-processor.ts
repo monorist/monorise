@@ -33,6 +33,11 @@ const queryAll = async (dynamodbClient: DynamoDB, query: QueryCommandInput) => {
   return items;
 };
 
+const itemKey = ({ dynamodb }: DynamoDBStreamEvent) => {
+  const { PK, SK } = dynamodb?.Keys ?? dynamodb?.NewImage ?? {};
+  return JSON.stringify([PK?.S, SK?.S]);
+};
+
 export const handler =
   (container: DependencyContainer) =>
   async (event: { Records: DynamoDBStreamEvent[] }) => {
@@ -40,7 +45,14 @@ export const handler =
     const batchItemFailures: DynamoDBBatchItemFailure[] = [];
     const { dynamodbClient } = container;
 
-    for (const record of event.Records) {
+    // Where each item's last record in the batch is. A change with a later
+    // record needn't be copied: that record holds the item's whole newer
+    // state, or its delete removes the copies.
+    const lastRecord = new Map(
+      event.Records.map((record, index) => [itemKey(record), index]),
+    );
+
+    for (const [index, record] of event.Records.entries()) {
       const errorContext: any = {};
       errorContext.record = record;
 
@@ -64,6 +76,8 @@ export const handler =
             // skip replicated data
             continue;
           }
+
+          if (lastRecord.get(itemKey(record)) !== index) continue;
 
           // default variables
           let targetRPK = 'R1PK';
