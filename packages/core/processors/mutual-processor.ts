@@ -461,6 +461,9 @@ export const handler =
           const [refreshed] = await Promise.allSettled([
             refreshNewLinks({ entityRepository, mutualRepository }, newLinks),
           ]);
+          if (refreshed.status === 'rejected') {
+            errorContext.refreshError = refreshed.reason;
+          }
 
           // Check for unprocessable errors in processing results
           if (

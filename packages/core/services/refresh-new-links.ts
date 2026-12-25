@@ -34,7 +34,8 @@ type Link = Mutual<any, any, any>;
  * would refresh it until the entity's next change. So each entity is read
  * again, after the write, and its copy rewritten if the data moved on. From
  * then on the replicator finds the link. A link whose entity was deleted
- * meanwhile is removed. Every link is tried before a failure is thrown.
+ * meanwhile is removed; its creation is still announced, as it is when the
+ * delete comes just after. Every link is tried before a failure is thrown.
  */
 export const refreshNewLinks = async (
   {
