@@ -1,5 +1,49 @@
 # @monorise/react
 
+## 9.0.0-dev.8
+
+### Minor Changes
+
+- f257d38: A lookup by unique field can now read the latest write from React. Core accepts `?latest=true` on unique-field lookups (#445), but React couldn't send it: the service built the URL with no parameters, `useEntityByUniqueField` took no `latest`, and the store-level lookup wasn't exported. A plain lookup reads the unique value's copy, which Core updates a moment after each write, so a lookup right after a change kept returning the old copy.
+
+  - `refetch({ latest: true })` on `useEntityByUniqueField` reads the entity's latest write, strongly consistently. `refetch()` with no argument, and `onClick={refetch}`, work as before. The hook's own `latest: true` sets how it reads; as on `useEntity`, add `forceFetch: true` to force a read on mount.
+  - `getEntityByUniqueField(type, field, value, opts)` is exported. With `latest: true` it reads even when a copy is cached, and keeps the answer in the cache, as `getEntity` does.
+  - A latest lookup, or one to a `customUrl`, isn't shared with a lookup in flight to another endpoint or without `latest`.
+
+### Patch Changes
+
+- 4b53417: An ephemeral send over a feed's connection is no longer dropped before the feed has a socket. Typing right after opening a conversation sent before the feed's first ticket had arrived, and that signal went nowhere. The same happened to a send made after a drop: it went to the socket that had just closed. The feed now sends only over a connected socket. Otherwise, including while a socket is still opening, it holds the message, up to the latest 100, and sends it once a socket is connected, so a socket that never opens loses nothing. Held messages can therefore arrive late, after a reconnect. Held sends are dropped when the feed unmounts.
+
+  Also, the feed ignored nothing the socket manager reported before connecting: the manager reports `disconnected` as soon as a handler is added, which the feed took for a drop. Its first connect was counted as a failure and scheduled a retry, and a ticket renewal's socket was dropped as stale, so it never took over, and the old socket was left open. The feed now ignores states reported before it connects.
+
+- 287a16d: React now remembers the server copies it gets from entity lists (`useEntities` and `listMore`), search results, live updates (`useEntityFeed` and `useEntitySocket`) and create responses, as it already did for writes, `getEntity`, tag lists and unique lookups. Before, a newer copy from one of those could be replaced by an older one read after it. For example, a live update showed version 3, then a forced `getEntity` read a lagging version 2 and replaced it.
+
+  Each of those reads now also stores only the newest copy, judged by the copy's own version against the cached one, including `useEntitySocket`'s own list reads (its first page, `fetchMore` and the refresh on reconnect) and a create response that arrives after a live update. A list keeps a cached copy only when it's newer than the one it read, where it used to always keep the cached copy. A local change keeps the version of the copy it was made on: a newer server copy replaces it, and an older one, such as a lagging search result, doesn't, as for the other reads. Lists and searches through a `customUrl` behave as before: a list keeps a cached copy over the endpoint's row, whose shape may be partial.
+
+- 3a3c6f0: Small fixes.
+
+  **Core**
+
+  - **Conditions:** a field whose condition clause is `undefined` is now skipped without leaving its attribute name behind. DynamoDB refused that unused name. An operator compared with `undefined` (`{ $eq: undefined }`) is a 400 invalid condition instead of a 500 from the marshaller, and so is a clause with no known operator (a typo such as `$gtt`, `$in`, or an array), which DynamoDB refused as an unused name.
+  - **Listings:** entity, tag and relationship listings read `limit` the same way: a whole number of zero or more, where 0, like none or an empty value, returns every item. Anything else, or a number above DynamoDB's largest (2³¹−1), is a 400. `limit=0` and `limit=abc` were 500s on the entity and tag listings, and `abc` on the relationship listing.
+  - **Transactions:**
+    - an update or adjust refuses a condition that isn't a condition name or `{ name, args }` (such as `''` or `null`), as the standalone routes do, instead of taking it for none;
+    - a failed read-back after the commit is now logged with the entity's type and ID.
+  - **Updates:** a key set to `undefined` in an update, such as a `mutualDataProcessor` result for a kept link, is left as it is, and the entity returned shows it unchanged. It used to fail the write.
+  - **Tags:** a tag whose entries have no group can be listed with no group, query or range. It answered `INVALID_QUERY`.
+
+  **Base**
+
+  - Condition comparison operators (`$gt`, `$lt`, `$gte`, `$lte`) take strings, such as ISO times, as well as numbers.
+
+  **React**
+
+  - **`updateLocalEntity`** merges into the entity's data instead of replacing it, so a partial update keeps the other fields.
+  - **Missing cache slice:** local and write actions no longer throw when the entity type has no cache slice yet: before `config()`, for a type the config doesn't name, or after an app empties `state.entity`.
+  - **Mutation hooks:** a hook given its own `requestKey` reports that key's loading and error state, so two hooks for one record don't share an error. That key is also the request's deduplication key, as it was: concurrent calls with the same key share one request, so give each submission its own key when each must be sent.
+  - **`useTaggedEntities`** reads again when only `customUrl` changes. A list read through another URL gets its own cache entry, and `updateLocalTaggedEntity` and `deleteLocalTaggedEntity` reach it as well as the default URL's.
+  - **`useEntityByUniqueField`** shows the entity for a type with no cache slice yet.
+
 ## 9.0.0-dev.7
 
 ### Minor Changes
