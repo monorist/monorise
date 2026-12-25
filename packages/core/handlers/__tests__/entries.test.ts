@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { Hono } from 'hono';
+import { describe, expect, it, vi } from 'vitest';
+import { DependencyContainer } from '../../services/DependencyContainer';
 import { createAnalyticsHandler } from '../analytics';
 import { createAnalyticsBackfillHandler } from '../analytics-backfill';
 import { createAnalyticsMaterializationHandler } from '../analytics-materialization';
@@ -47,5 +49,15 @@ describe('function entries', () => {
       analyticsViewHandler,
     ];
     for (const handler of handlers) expect(typeof handler).toBe('function');
+  });
+
+  // The app's own routes get the container built from the config.
+  it("hands the app's routes a container built from the config", () => {
+    const routes = vi.fn(() => new Hono());
+
+    createAppHandler(config, { routes });
+
+    expect(routes).toHaveBeenCalledTimes(1);
+    expect(routes.mock.calls[0][0]).toBeInstanceOf(DependencyContainer);
   });
 });

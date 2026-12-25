@@ -30,7 +30,8 @@
     },
     "./core/handlers/*": {
       "import": "./dist/core/handlers/*.js",
-      "types": "./dist/core/handlers/*.d.ts"
+      "types": "./dist/core/handlers/*.d.ts",
+      "require": "./dist/core/handlers/*.js"
     },
     "./react": {
       "import": "./dist/react/index.js",
@@ -52,6 +53,13 @@
       "require": "./dist/proxy/index.js"
     }
   },
+  "sideEffects": [
+    "./dist/index.js",
+    "./dist/cli/**",
+    "./dist/react/**",
+    "./dist/sst/**",
+    "./dist/proxy/**"
+  ],
   "typesVersions": {
     "*": {
       "base": [
@@ -59,6 +67,9 @@
       ],
       "core": [
         "./dist/core/index.d.ts"
+      ],
+      "core/handlers/*": [
+        "./dist/core/handlers/*.d.ts"
       ],
       "react": [
         "./dist/react/index.d.ts"

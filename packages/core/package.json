@@ -13,14 +13,18 @@
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
     },
     "./handlers/*": {
       "types": "./dist/handlers/*.d.ts",
-      "import": "./dist/handlers/*.js"
+      "import": "./dist/handlers/*.js",
+      "default": "./dist/handlers/*.js"
     },
+    "./dist/*": "./dist/*",
     "./package.json": "./package.json"
   },
+  "sideEffects": false,
   "scripts": {
     "build": "tsup",
     "dev": "tsup --watch",
