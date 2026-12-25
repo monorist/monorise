@@ -122,6 +122,8 @@ Define named `updateConditions` in the entity config, then send the permitted co
 }
 ```
 
+An adjustment must fit the entity's schema: a field it doesn't declare, a field that isn't a number, or a fraction of an `.int()` field returns `400 INVALID_ADJUSTMENT`, and one that would pass a field's `.min()` or `.max()` returns `409`.
+
 `$condition` is optional for entity updates, but required for adjustments when the entity defines `adjustmentConditions`. A failed condition returns `409 CONFLICT`. See [Entities: Conditional writes](/concepts/entities#conditional-writes) for configuration examples.
 
 A condition declared with `args` takes values with its name. A transaction entry's `condition` takes the same two forms:

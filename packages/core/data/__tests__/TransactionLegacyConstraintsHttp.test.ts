@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import type { Entity as EntityType, createEntityConfig } from '../../../base';
 import { setupCommonRoutes } from '../../controllers/setupRoutes';
 import {
@@ -25,6 +26,9 @@ const container = new DependencyContainer({
     ...mockEntityConfig,
     [USER]: {
       ...mockEntityConfig[MockEntityType.USER],
+      baseSchema: mockEntityConfig[MockEntityType.USER].baseSchema.extend({
+        maxAge: z.number(),
+      }),
       // Static and dynamic: age stays within [0, data.maxAge].
       adjustmentConstraints: {
         age: { min: 0, maxField: 'maxAge' },

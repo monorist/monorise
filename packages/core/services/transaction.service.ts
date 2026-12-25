@@ -44,6 +44,7 @@ import type {
   TransactionUpdateEntity,
   TransactionUpdateMutual,
 } from '../types/transaction';
+import { adjustmentLimits, bothConditions } from './adjustment-schema';
 import type { EntityServiceLifeCycle } from './entity-service-lifecycle';
 import { type MutualService, entityInTransactionKey } from './mutual.service';
 import {
@@ -932,6 +933,8 @@ export class TransactionService {
       }
     }
 
+    const limits = adjustmentLimits(op.entityType, config, op.adjustments);
+
     const {
       UpdateExpression,
       ExpressionAttributeNames,
@@ -1000,6 +1003,7 @@ export class TransactionService {
         },
       });
     }
+    conditionOpts = bothConditions(conditionOpts, limits);
 
     const entity = new Entity(op.entityType, op.entityId);
     const item: TransactWriteItem = {

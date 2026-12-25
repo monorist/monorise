@@ -26,6 +26,7 @@ import {
   resolveLegacyAdjustmentConstraints,
   resolveUpdateCondition,
 } from './resolve-condition';
+import { adjustmentLimits, bothConditions } from './adjustment-schema';
 
 const warnedOnce = new Set<string>();
 const deprecationWarnOnce = (key: string, message: string) => {
@@ -126,6 +127,7 @@ export class EntityService {
       | Record<string, AdjustmentCondition>
       | undefined;
     const rawConstraints = entityConfig?.adjustmentConstraints;
+    const limits = adjustmentLimits(entityType, entityConfig, adjustments);
 
     let opts:
       | {
@@ -175,7 +177,7 @@ export class EntityService {
       entityType,
       entityId,
       adjustments,
-      opts,
+      bothConditions(opts, limits),
     );
 
     await this.publishEvent({
