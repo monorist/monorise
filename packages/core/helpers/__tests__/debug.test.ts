@@ -77,13 +77,55 @@ describe('forLog', () => {
     });
   });
 
+  it('keeps nothing in data, whatever its fields are called', () => {
+    const data = { eventName: 'secret', Code: 'secret', id: ['secret'] };
+    const event = {
+      id: 'e1',
+      source: 'core',
+      detail: { entityType: 'user', entityPayload: data, data },
+      Item: { entityId: { S: 'u1' }, data: { M: { id: { S: 'secret' } } } },
+      replicated: { M: { id: { S: 'secret' } } },
+    };
+    const logged = forLog(event);
+
+    expect(JSON.stringify(logged)).not.toContain('secret');
+    expect(logged).toMatchObject({
+      id: 'e1',
+      source: 'core',
+      detail: { entityType: 'user' },
+      Item: { entityId: { S: 'u1' } },
+    });
+  });
+
+  it('leaves the value out of a unique clash', () => {
+    const message = (value: string) =>
+      (
+        forLog(
+          new StandardError(
+            'UNIQUE_VALUE_EXISTS',
+            `email '${value}' already exists`,
+          ),
+        ) as Error
+      ).message;
+    expect(message('secret')).toBe("email '[string]' already exists");
+    expect(message("sec'ret\n'secret")).toBe("email '[string]' already exists");
+  });
+
+  it("keeps an error's cause, and the errors of an aggregate", () => {
+    const failed = new Error('Failed', { cause: new Error('Timed out') });
+    expect(forLog(failed)).toMatchObject({ cause: { message: 'Timed out' } });
+    expect(
+      forLog(new AggregateError([new Error('First')], 'All failed')),
+    ).toMatchObject({ message: 'All failed', errors: [{ message: 'First' }] });
+  });
+
   it('does not take an object under an ID key for an ID', () => {
     expect(forLog({ entityId: { email: 'secret' } })).toEqual({
       entityId: { email: '[string]' },
     });
   });
 
-  it("keeps an error's message, code, frames and cause, not the data on it", () => {
+  it("keeps an error's message, code, frames and lastError, not the data on it", () => {
     const cancelled = Object.assign(new Error('Transaction cancelled'), {
       CancellationReasons: [
         { Code: 'ConditionalCheckFailed', Item: { email: { S: 'secret' } } },
@@ -151,6 +193,30 @@ describe("Core's error logs", () => {
     });
   const printed = (log: { mock: { calls: unknown[][] } }) =>
     log.mock.calls.map((call) => inspect(call, { depth: 20 })).join('\n');
+
+  it('names the route of a failed request, not the values in its path', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const app = new Hono()
+      .onError(generalErrorHandler({ nanoid: () => 'e1' } as never))
+      .use('/core/*', (_c, next) => next())
+      .get(
+        '/core/entity/:entityType/unique/:uniqueField/:uniqueFieldValue',
+        () => {
+          throw failure();
+        },
+      )
+      .get('/core/app/greet/:person', () => {
+        throw failure();
+      });
+
+    await app.request('/core/entity/user/unique/email/secret');
+    await app.request('/core/app/greet/secret');
+
+    expect(warn.mock.calls.map(([, line]) => line.path)).toEqual([
+      '/core/entity/user/unique/email/:uniqueFieldValue',
+      '/core/app/greet/:person',
+    ]);
+  });
 
   it('leave out values when a request fails', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});

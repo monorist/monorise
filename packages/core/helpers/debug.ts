@@ -1,3 +1,5 @@
+import { StandardErrorCode } from '../errors/standard-error';
+
 // Values that leave tracing off, compared case-insensitively.
 const OFF = new Set(['', '0', 'false', 'off', 'no']);
 
@@ -15,9 +17,9 @@ export const debugLog = (...args: unknown[]) => {
   if (isDebugOn()) console.log(...args);
 };
 
-// What identifies a record or an event, kept in logs. Every other value may be
-// a user's data.
-const LOGGED_KEYS = new Set([
+// What identifies a record, an event or an outcome, kept in logs. Every other
+// value may be a user's data.
+const LOGGED_KEYS: ReadonlySet<string> = new Set([
   'entityType',
   'entityId',
   'byEntityType',
@@ -29,11 +31,16 @@ const LOGGED_KEYS = new Set([
   'deletedEntityIds',
   'toUpdateEntityIds',
   'field',
+  'uniqueField',
   'tagName',
   'publishedAt',
   'createdAt',
   'updatedAt',
   'mutualUpdatedAt',
+  // An event's envelope, as EventBridge delivers it or as it's sent.
+  'id',
+  'source',
+  'time',
   'Source',
   'DetailType',
   'detail-type',
@@ -41,8 +48,28 @@ const LOGGED_KEYS = new Set([
   'eventName',
   'SequenceNumber',
   'Code',
+  'status',
   'requestId',
   'httpStatusCode',
+  'attempts',
+]);
+
+// What holds fields the project or a caller named. A field there can share a
+// name with a key above, so nothing in these is kept. `M` is a map in DynamoDB.
+const DATA_KEYS = new Set([
+  'data',
+  'mutualData',
+  'byEntityData',
+  'entityData',
+  'payload',
+  'entityPayload',
+  'mutualPayload',
+  'parsedMutualPayload',
+  'adjustments',
+  'customContext',
+  'req.body',
+  'query',
+  'M',
 ]);
 
 const isPrimitive = (value: unknown) =>
@@ -55,18 +82,21 @@ const isPlainId = (value: unknown): boolean =>
     ? value.every(isPrimitive)
     : Object.keys(value as object).join() === 'S');
 
-const shapeOf = (value: unknown, seen: object[]): unknown => {
+const shapeOf = (value: unknown, seen: object[], isData = false): unknown => {
   if (value === null || value === undefined) return value;
   if (typeof value !== 'object') return `[${typeof value}]`;
   if (seen.includes(value)) return '[circular]';
   const path = [...seen, value];
   if (value instanceof Error) return errorForLog(value, path);
-  if (Array.isArray(value)) return value.map((item) => shapeOf(item, path));
+  if (Array.isArray(value))
+    return value.map((item) => shapeOf(item, path, isData));
   if (value instanceof Date || ArrayBuffer.isView(value)) return '[object]';
   return Object.fromEntries(
     Object.entries(value).map(([key, item]) => [
       key,
-      LOGGED_KEYS.has(key) && isPlainId(item) ? item : shapeOf(item, path),
+      !isData && LOGGED_KEYS.has(key) && isPlainId(item)
+        ? item
+        : shapeOf(item, path, isData || DATA_KEYS.has(key)),
     ]),
   );
 };
@@ -81,18 +111,42 @@ const contextShape = (context: unknown, seen: object[]) => {
   }
 };
 
+const messageForLog = ({
+  name,
+  message,
+  code,
+  issues,
+}: Error & Record<string, unknown>) => {
+  // Its message quotes the values it refused.
+  if (name === 'ZodError' && Array.isArray(issues)) {
+    return issues
+      .map((issue) => `${issue.path?.join('.')}: ${issue.code}`)
+      .join('; ');
+  }
+  // `email 'ann@example.com' already exists`
+  if (code === StandardErrorCode.UNIQUE_VALUE_EXISTS) {
+    return message.replace(/'[\s\S]*'/, "'[string]'");
+  }
+  return message;
+};
+
 const errorForLog = (error: Error, seen: object[]): object => {
-  const { name, message, stack, code, issues, context, $response, ...rest } =
-    error as Error & Record<string, unknown>;
+  const {
+    name,
+    message,
+    stack,
+    code,
+    issues,
+    context,
+    $response,
+    // Named, since an error's own aren't enumerable.
+    cause,
+    errors,
+    ...rest
+  } = error as Error & Record<string, unknown>;
   return {
     name,
-    // A ZodError's message quotes the values it refused.
-    message:
-      name === 'ZodError' && Array.isArray(issues)
-        ? issues
-            .map((issue) => `${issue.path?.join('.')}: ${issue.code}`)
-            .join('; ')
-        : message,
+    message: messageForLog(error as Error & Record<string, unknown>),
     ...(code !== undefined && { code }),
     // The frames only: a stack starts with the message.
     stack: stack
@@ -100,6 +154,9 @@ const errorForLog = (error: Error, seen: object[]): object => {
       .filter((line) => /^\s+at /.test(line))
       .join('\n'),
     ...(context !== undefined && { context: contextShape(context, seen) }),
+    ...(cause !== undefined && { cause: shapeOf(cause, seen) }),
+    // An AggregateError's. A ZodError's repeats its issues.
+    ...(errors !== undefined && !issues && { errors: shapeOf(errors, seen) }),
     ...(shapeOf(rest, seen) as object),
   };
 };
@@ -111,3 +168,26 @@ const errorForLog = (error: Error, seen: object[]): object => {
  */
 export const forLog = (value: unknown): unknown =>
   isDebugOn() ? value : shapeOf(value, []);
+
+/**
+ * A request's path as it may be logged: its route, with the parameters that
+ * identify a record filled in. The rest can be a user's data, such as the value
+ * in `/entity/:entityType/unique/:uniqueField/:uniqueFieldValue`.
+ *
+ * `routes` are those the request matched, middleware included.
+ */
+export const pathForLog = (path: string, routes: string[]) => {
+  if (isDebugOn()) return path;
+  // Middleware matches a wildcard; the last without one is the handler's.
+  const route =
+    routes.filter((matched) => !matched.endsWith('*')).at(-1) ?? routes.at(-1);
+  const segments = path.split('/');
+  return (route ?? '*')
+    .split('/')
+    .map((segment, at) =>
+      segment.startsWith(':') && LOGGED_KEYS.has(segment.slice(1))
+        ? segments[at]
+        : segment,
+    )
+    .join('/');
+};

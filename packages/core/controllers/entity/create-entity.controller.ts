@@ -75,7 +75,7 @@ export class CreateEntityController {
       console.log('===create-entity error:', {
         err: forLog(err),
         // Not the headers: they include the caller's x-api-key.
-        errorContext: JSON.stringify(forLog({ body })),
+        errorContext: JSON.stringify(forLog({ 'req.body': body })),
       });
 
       throw err;

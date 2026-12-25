@@ -1,7 +1,7 @@
 import type { ErrorHandler } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
-import { forLog } from '../helpers/debug';
+import { forLog, pathForLog } from '../helpers/debug';
 import { getDependencies } from '../helpers/dependencies';
 
 /**
@@ -23,7 +23,10 @@ const generalErrorHandler =
     console.warn('[MONORISE_DEBUG] INTERNAL_SERVER_EXCEPTION:', {
       errorId,
       method: c.req.method,
-      path: c.req.path,
+      path: pathForLog(
+        c.req.path,
+        c.req.matchedRoutes.map((route) => route.path),
+      ),
       apiKeyPolicy: c.get('apiKey')?.policy,
       errorName: error?.name,
       errorMessage: logged?.message,
