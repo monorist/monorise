@@ -79,7 +79,9 @@ Monorise provides `*Local*` functions that update the UI immediately before the 
 // Server action — waits for response
 await createEntity(Entity.USER, { name: 'Alice' });
 
-// Optimistic — updates UI immediately, no server call
+// Optimistic — updates UI immediately, no server call.
+// Merged into the entity's data: other fields stay. To clear a field,
+// give it as undefined.
 updateLocalEntity(Entity.USER, userId, { name: 'Alice (edited)' });
 ```
 
@@ -118,7 +120,7 @@ Every data-fetching hook returns at least:
 | `isFirstFetched` | `boolean` | Whether data has been fetched at least once |
 | `error` | `ApplicationRequestError \| undefined` | Error from the last request: the server's `code` and `message`, its `status`, and the whole body as `data` |
 | `requestKey` | `string` | Unique key for this request (useful with `useLoadStore`/`useErrorStore`) |
-| `refetch` | `() => Promise<...>` | Force a fresh fetch from the API |
+| `refetch` | `() => Promise<...>` | Force a fresh fetch from the API. `useEntityByUniqueField`'s also takes `{ latest: true }` |
 
 List hooks additionally return:
 
@@ -212,6 +214,8 @@ const {
 ```
 
 `entity` follows the entity after it's looked up: edits, adjustments, transactions and live updates show, as in `useEntity`. Once the entity is deleted, or changes the field to another value, `entity` is `undefined` and the hook asks Core again.
+
+A lookup by unique field reads the unique value's copy of the entity, which Core updates a moment after each write, so a lookup right after a change can return the copy from before it. To read the latest write, call `refetch({ latest: true })`, for example after changing the entity, or pass `latest: true` with `forceFetch: true`. Core then reads the entity itself, strongly consistently. As on `useEntity`, `latest` alone sets how the hook reads but doesn't force a read: with the entity cached, it shows the cached copy. Outside a component, `getEntityByUniqueField(entityType, field, value, { latest: true })` does the same and keeps the answer in the cache.
 
 ### `useMutuals`
 
@@ -331,7 +335,7 @@ Every mutation hook returns:
 | `clearError` | `() => void` | Explicitly clears the stored error. It does not cancel a request or change cached data. |
 | `requestKey` | `string` | Stable key used to observe this logical mutation. |
 
-The state is shared by logical target, not local to one component. Calling the existing action function, another instance of the same hook, or an `executeTransaction` operation for that target updates the same `isLoading` and `error` state.
+The state is shared by logical target, not local to one component. Calling the existing action function, another instance of the same hook, or an `executeTransaction` operation for that target updates the same `isLoading` and `error` state. A hook given its own `requestKey` reports that key's state instead, so two hooks for one record (a rename and an archive, say) keep separate errors. That key is also the request's key for deduplication: a call made while another with the same key is in flight shares its request and its answer, so give each submission its own key (with a submission ID, say) when concurrent calls must each be sent. The stable key still reports every call's state, whatever its key.
 
 Entity mutation hooks:
 
@@ -372,7 +376,7 @@ const { mutate: createUser } = useCreateEntity(Entity.USER, {
 });
 ```
 
-An explicit key changes HTTP deduplication only; the hook continues to expose state under its stable `requestKey`.
+An explicit key is also used for HTTP deduplication, and the hook reports that key's state, as above.
 
 `createMutual` hook state is target-specific. If you manually observe it with `getMutualRequestKey`, include the target ID: `getMutualRequestKey('create', byType, entityType, byId, entityId)`. The previous four-argument key remains active for backwards compatibility, but it observes every create from that source rather than one target.
 
@@ -430,6 +434,7 @@ const onSubmit = async ({ productId, quantity }: OrderForm) => {
 | `upsertEntity(entityType, id, data, opts?)` | Insert or full replace. Returns `{ data }` or `{ error }`. |
 | `deleteEntity(entityType, id, opts?)` | Delete entity. Returns `{ data }` or `{ error }`. |
 | `getEntity(entityType, id, opts?)` | Fetch single entity (non-hook). Takes [`latest`](#useentity). |
+| `getEntityByUniqueField(entityType, field, value, opts?)` | Fetch an entity by unique field (non-hook), into the cache. Takes [`latest`](#useentitybyuniquefield). |
 | `listMoreEntities(entityType, opts?)` | Load next page of entities. |
 
 ### `editEntity`

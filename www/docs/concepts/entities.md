@@ -151,9 +151,9 @@ await adjustEntity(Entity.EVENT, eventId, { seatsTaken: 1 }, {
 
 - Args are data. A client still can't send operators: only your `where` turns args into an expression. Give each arg a specific type (`z.number()`, `z.string().regex(...)`), not `z.any()`, or a client could pass an operator object where you expect a value.
 - Missing args are checked as `{}`, so a condition whose args are all optional also accepts its bare name.
-- Handle a missing optional arg in `where`, as `takeSeat` does with `version`. A field whose clause is `undefined` or `null` isn't checked at all, so `{ status: args.status }` with `status` left out checks nothing.
+- Handle a missing optional arg in `where`, as `takeSeat` does with `version`. A field whose clause is `undefined` or `null` isn't checked at all, so `{ status: args.status }` with `status` left out checks nothing. An operator compared with `undefined`, such as `{ status: { $eq: args.status } }` with `status` left out, is refused as an invalid condition (400). Comparison operators (`$gt`, `$lt`, `$gte`, `$lte`) take numbers or strings, such as ISO times.
 - Args that don't match the schema, and args sent to a condition that declares none, are rejected with `400 INVALID_CONDITION`.
-- So is a condition the entity doesn't define, including one sent to an entity with no conditions of that kind (`updateConditions` for an update, `adjustmentConditions` for an adjustment), in a transaction too. A named condition is never dropped. In a transaction, a `condition` that's empty, `null` or otherwise falsy counts as none.
+- So is a condition the entity doesn't define, including one sent to an entity with no conditions of that kind (`updateConditions` for an update, `adjustmentConditions` for an adjustment), in a transaction too. A named condition is never dropped. In a transaction, a `condition` that's neither a name nor `{ name, args }`, such as an empty string or `null`, is refused with `400 INVALID_CONDITION`; leave it out for none.
 - A plain name still works for every condition that needs no args.
 
 ::: warning Legacy conditions

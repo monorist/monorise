@@ -1,7 +1,7 @@
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
 
 // Attempts in all for a write cancelled by a conflicting write.
-const CONFLICT_ATTEMPTS = 3;
+export const CONFLICT_ATTEMPTS = 3;
 
 const isConflict = (err: unknown) =>
   err instanceof StandardError &&

@@ -54,7 +54,7 @@ With `eventDelivery: 'direct'`, there is no SQS queue: EventBridge invokes the L
 - **Mutual processor**: creates/updates/removes relationship items in both directions with conditional checks and locking.
 - **Tag processor**: calculates tag diffs and syncs tag items.
 - **Tree processor**: walks configured relationship paths and publishes derived mutual updates.
-- **Replication processor**: keeps denormalized copies aligned via stream updates (uses replication indexes).
+- **Replication processor**: keeps denormalized copies aligned via stream updates (uses replication indexes). It refreshes a copy only with a later `updatedAt`, and the relationship processor orders a record's events by it too. So an entity's `updatedAt` follows commit order: a write may only raise it, and one that started earlier but commits later, after a slower path or on a Lambda whose clock runs behind, is stamped just past the stored value instead of storing an older one. Under heavy contention on one entity, such as many concurrent adjustments to a counter, a write that keeps losing to others is written without that guarantee after a few tries, as before, rather than failing.
 - **Analytics delivery**: captures canonical stream changes into durable S3 history and refreshes Athena current-state tables daily when enabled.
 
 ## API reference
