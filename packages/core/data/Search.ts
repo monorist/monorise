@@ -60,7 +60,8 @@ export class SearchRepository {
     );
   }
 
-  private rowKeys(entityType: EntityType, entityId: string, word: string) {
+  /** The key of the entity's row for `word`. */
+  rowKeys(entityType: EntityType, entityId: string, word: string) {
     return {
       PK: { S: `SEARCH#${entityType}` },
       SK: { S: `${word}#${entityId}` },

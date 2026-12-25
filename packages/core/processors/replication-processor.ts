@@ -14,7 +14,10 @@ import {
 } from '../configs/service.config';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
 import type { DependencyContainer } from '../services/DependencyContainer';
-import { syncSearchIndex } from './search-index-processor';
+import {
+  searchRowsToReplicate,
+  syncSearchIndex,
+} from './search-index-processor';
 
 /** Every item the query matches, from all of its pages. */
 const queryAll = async (dynamodbClient: DynamoDB, query: QueryCommandInput) => {
@@ -31,6 +34,17 @@ const queryAll = async (dynamodbClient: DynamoDB, query: QueryCommandInput) => {
   } while (lastKey);
 
   return items;
+};
+
+/** `items`, and those of `others` that aren't among them. */
+const withMissing = (
+  items: Record<string, AttributeValue>[],
+  others: Record<string, AttributeValue>[],
+) => {
+  const key = ({ PK, SK }: Record<string, AttributeValue>) =>
+    JSON.stringify([PK?.S, SK?.S]);
+  const found = new Set(items.map(key));
+  return [...items, ...others.filter((other) => !found.has(key(other)))];
 };
 
 const itemKey = ({ dynamodb }: DynamoDBStreamEvent) => {
@@ -148,12 +162,16 @@ export const handler =
           errorContext.updateExpession = updateExpession;
 
           // retrieve all to be replicated items
-          const toBeReplicatedItems = await queryAll(dynamodbClient, {
+          const listedItems = await queryAll(dynamodbClient, {
             TableName,
             IndexName: targetIndexName,
             KeyConditionExpression: `#${targetRPK} = :${targetRPK}`,
             ...queryExpression,
           });
+          const toBeReplicatedItems = withMissing(
+            listedItems,
+            searchRowsToReplicate(container, record),
+          );
           errorContext.toBeReplicatedItems = toBeReplicatedItems;
 
           const updatePromises = toBeReplicatedItems.map((item) => {
@@ -208,7 +226,7 @@ export const handler =
             targetIndexName = MUTUAL_REPLICATION_INDEX;
           }
 
-          const itemsToDelete = await queryAll(dynamodbClient, {
+          const listedItems = await queryAll(dynamodbClient, {
             TableName,
             IndexName: targetIndexName,
             KeyConditionExpression: `#${targetRPK} = :${targetRPK}`,
@@ -219,6 +237,11 @@ export const handler =
               [`:${targetRPK}`]: removedKeys.PK,
             },
           });
+
+          const itemsToDelete = withMissing(
+            listedItems,
+            searchRowsToReplicate(container, record),
+          );
 
           const mutualsToDelete = Array.from(
             new Set(
