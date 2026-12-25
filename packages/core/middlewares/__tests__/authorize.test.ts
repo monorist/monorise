@@ -88,6 +88,8 @@ const entityConfig = {
   }),
   module: named('module'),
   cohort: named('cohort'),
+  invoice: named('invoice'),
+  shipment: named('shipment'),
   enrollment,
   ticket: createEntityConfig({
     name: 'ticket',

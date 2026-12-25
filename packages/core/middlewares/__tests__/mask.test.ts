@@ -224,7 +224,7 @@ describe('setupCommonRoutes masking', () => {
       }
     }
     const container = new StubContainer({
-      EntityConfig: {} as never,
+      EntityConfig: { order: {} } as never,
       AllowedEntityTypes: ['order'] as never,
       EmailAuthEnabledEntities: [],
     });

@@ -142,13 +142,19 @@ const jsonBody = async (c: Context): Promise<unknown> => {
  * create an `asEntity` entity.
  */
 export const createRouteGuards = (entityConfig: EntityConfigs) => {
+  // Whether the key can tell that a type exists. A policy's '*' entry grants
+  // any name, so a type the project doesn't define is ruled out here.
+  const isVisible = (key: ApiKeyPrincipal, entityType: string) =>
+    Object.prototype.hasOwnProperty.call(entityConfig, entityType) &&
+    key.access.entity(entityType).visible;
+
   const checkEntity = (
     key: ApiKeyPrincipal,
     entityType: string,
     action: EntityAction,
   ): Denial | null => {
     const access = key.access.entity(entityType);
-    if (!access.visible) return { status: 404 };
+    if (!isVisible(key, entityType)) return { status: 404 };
     if (allowsEntityAction(access, action)) return null;
     return {
       status: 403,
@@ -183,7 +189,13 @@ export const createRouteGuards = (entityConfig: EntityConfigs) => {
     ),
   ): Denial | null => {
     const access = key.access.mutual(byEntityType, entityType);
-    if (!access) return { status: 404 };
+    if (
+      !access ||
+      !isVisible(key, byEntityType) ||
+      !isVisible(key, entityType)
+    ) {
+      return { status: 404 };
+    }
 
     const granted =
       action === 'delete' ? access.delete : access[action] !== null;
@@ -201,7 +213,7 @@ export const createRouteGuards = (entityConfig: EntityConfigs) => {
     ) {
       return {
         status: 403,
-        message: `API key policy '${key.policy}' does not allow create on '${asEntity}', which ${byEntityType}→${entityType} creates`,
+        message: `API key policy '${key.policy}' does not allow create on ${isVisible(key, asEntity) ? `'${asEntity}'` : 'the entity type'}, which ${byEntityType}→${entityType} creates`,
       };
     }
     return null;
@@ -511,7 +523,7 @@ export const createRouteGuards = (entityConfig: EntityConfigs) => {
 
           // Before any 403, which would tell a hidden type from an undefined one.
           const named = requestedAsEntity ? [...path, requestedAsEntity] : path;
-          if (!named.every((type) => key.access.entity(type).visible)) {
+          if (!named.every((type) => isVisible(key, type))) {
             return deny(c, { status: 404 });
           }
           for (let hop = 1; hop < path.length; hop++) {

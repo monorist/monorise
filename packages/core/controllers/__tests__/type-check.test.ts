@@ -8,7 +8,20 @@ const controller = vi.fn((c) => c.json({ ok: true }));
 const container = new Proxy(
   {
     config: {
-      EntityConfig: {},
+      EntityConfig: {
+        user: {
+          mutual: {
+            mutualFields: {
+              orderIds: {
+                entityType: 'order',
+                mutual: { asEntity: { name: 'secret' } },
+              },
+            },
+          },
+        },
+        order: {},
+        secret: {},
+      },
       AllowedEntityTypes: ['user', 'order', 'secret'],
     },
   } as Record<string, unknown>,
@@ -63,21 +76,30 @@ describe('setupCommonRoutes: entity types', () => {
 
 describe('setupCommonRoutes: types a scoped key cannot see', () => {
   const policies = {
-    scoped: { entities: { user: 'write', order: 'write', group: 'write' } },
-  } as const;
+    listed: { entities: { user: 'write', order: 'write' } },
+    'all-but-one': { entities: { '*': 'write', secret: 'none' } },
+    'reads-all-but-one': {
+      entities: { '*': 'read', user: { read: '*' }, secret: 'none' },
+    },
+  };
+  const names = Object.keys(policies);
   const scoped = new Hono()
     .use(
       createApiKeyAuth(
-        parseApiKeys(JSON.stringify({ scoped: ['k'] }), ['full', 'scoped']),
+        parseApiKeys(
+          JSON.stringify(Object.fromEntries(names.map((n) => [n, [n]]))),
+          ['full', ...names],
+        ),
         policies as never,
       ),
     )
     .route('/', setupCommonRoutes(container as never));
-  const answer = async (route: string) => {
+  const answer = async (key: string, route: string, body?: unknown) => {
     const [method, path] = route.split(' ');
     const res = await scoped.request(path, {
       method,
-      headers: { 'x-api-key': 'k' },
+      headers: { 'x-api-key': key, 'content-type': 'application/json' },
+      ...(body !== undefined && { body: JSON.stringify(body) }),
     });
     return { status: res.status, body: await res.text() };
   };
@@ -91,17 +113,49 @@ describe('setupCommonRoutes: types a scoped key cannot see', () => {
     `GET /mutual/user/1/order?asEntity=${type}`,
     `POST /mutual/user/1/order/2?chainEntityQuery=${type}`,
   ];
+  const everyOperation = (type: string) => [
+    ...['createEntity', 'updateEntity', 'adjustEntity', 'deleteEntity'].map(
+      (operation) => ({ operation, entityType: type, entityId: '1' }),
+    ),
+    ...['createMutual', 'updateMutual', 'deleteMutual'].flatMap((operation) =>
+      [
+        [type, 'order'],
+        ['user', type],
+      ].map(([byEntityType, entityType]) => ({
+        operation,
+        byEntityType,
+        byEntityId: '1',
+        entityType,
+        entityId: '2',
+      })),
+    ),
+  ];
 
   // `secret` is defined, `nosuch` isn't.
-  it.each(everyRoute('secret').map((route, at) => [route, at] as const))(
-    'answers as for an undefined type: %s',
-    async (route, at) => {
-      const hidden = await answer(route);
-      const undefinedType = await answer(everyRoute('nosuch')[at]);
-      expect(hidden.status).toBe(undefinedType.status);
-      expect(hidden.body.replaceAll('secret', 'nosuch')).toBe(
-        undefinedType.body,
-      );
-    },
-  );
+  describe.each(names)('with the policy %s', (key) => {
+    it.each(everyRoute('secret').map((route, at) => [route, at] as const))(
+      'answers as for an undefined type: %s',
+      async (route, at) => {
+        const undefinedType = await answer(key, everyRoute('nosuch')[at]);
+        expect(await answer(key, route)).toEqual(undefinedType);
+        expect(undefinedType.body).not.toContain('nosuch');
+      },
+    );
+
+    it('answers as for an undefined type in a transaction', async () => {
+      const run = (operation: object) =>
+        answer(key, 'POST /transaction', { operations: [operation] });
+      for (const [at, operation] of everyOperation('secret').entries()) {
+        const hidden = await run(operation);
+        expect(hidden).toEqual(await run(everyOperation('nosuch')[at]));
+        expect(hidden.status).toBe(404);
+      }
+    });
+
+    it('does not name a hidden type that a relationship also creates', async () => {
+      const res = await answer(key, 'POST /mutual/user/1/order/2', {});
+      expect(res.status).toBe(403);
+      expect(res.body).not.toContain('secret');
+    });
+  });
 });
