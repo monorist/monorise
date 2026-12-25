@@ -730,6 +730,9 @@ export class MutualRepository extends Repository {
     entityType: T,
     entityId: string,
     opts?: {
+      // When the delete was asked for, if not now. An event older than this
+      // can't create the link again; a newer one can.
+      mutualUpdatedAt?: string;
       ConditionExpression?: string;
       ExpressionAttributeNames?: Record<string, string>;
       ExpressionAttributeValues?: Record<string, AttributeValue>;
@@ -743,10 +746,11 @@ export class MutualRepository extends Repository {
       { ProjectionExpression: PROJECTION_EXPRESSION.NO_DATA },
     );
 
+    const now = new Date().toISOString();
     const tenMinsLater = Math.floor(new Date().getTime() / 1000 + 10 * 60);
     const expressions = {
       UpdateExpression:
-        'SET #expiresAt = :expiresAt, #mutualUpdatedAt = :mutualUpdatedAt, #updatedAt = :mutualUpdatedAt',
+        'SET #expiresAt = :expiresAt, #mutualUpdatedAt = :mutualUpdatedAt, #updatedAt = :updatedAt',
       ConditionExpression:
         opts?.ConditionExpression ||
         'attribute_exists(PK) AND attribute_not_exists(#expiresAt)',
@@ -758,7 +762,8 @@ export class MutualRepository extends Repository {
       },
       ExpressionAttributeValues: {
         ':expiresAt': { N: String(tenMinsLater) },
-        ':mutualUpdatedAt': { S: new Date().toISOString() },
+        ':mutualUpdatedAt': { S: opts?.mutualUpdatedAt ?? now },
+        ':updatedAt': { S: now },
         ...opts?.ExpressionAttributeValues,
       },
     };
@@ -806,6 +811,9 @@ export class MutualRepository extends Repository {
     entityType: T,
     entityId: string,
     opts?: {
+      // When the delete was asked for, if not now. An event older than this
+      // can't create the link again; a newer one can.
+      mutualUpdatedAt?: string;
       ConditionExpression?: string;
       ExpressionAttributeNames?: Record<string, string>;
       ExpressionAttributeValues?: Record<string, AttributeValue>;

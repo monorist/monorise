@@ -964,3 +964,101 @@ describe('mutual-processor handler — an older event that arrives late', () => 
     expect(await links('s2')).toEqual({ d: at(3) });
   });
 });
+
+// A removed link keeps its row for a while, with a mutualUpdatedAt that
+// decides whether an event may create the link again. Against the real table.
+describe('mutual-processor handler — a link removed, then added again', () => {
+  const TABLE_NAME = getTableName();
+  const client = createDynamoDbClient();
+  const repository = new MutualRepository(
+    TABLE_NAME,
+    client,
+    new DbUtils(client),
+  );
+  const STUDENT = TestEntity.STUDENT as unknown as EntityType;
+  const COURSE = TestEntity.COURSE as unknown as EntityType;
+  // All published before any of them is processed.
+  const at = (second: number) => `2026-01-01T00:00:0${second}.000Z`;
+
+  beforeAll(async () => {
+    await createTestTable(TABLE_NAME, client);
+  }, 60000);
+
+  afterAll(async () => {
+    await deleteTestTable(TABLE_NAME, client);
+  }, 60000);
+
+  const setUp = (studentId: string) => {
+    const { container } = buildContainer(mutualWithoutAsEntity);
+    const { mutualFields } = container.config.EntityConfig[STUDENT]
+      .mutual as any;
+    // The course has a field for the same relationship.
+    (container.config.EntityConfig[COURSE] as any).mutual = {
+      mutualFields: {
+        studentIds: { ...mutualFields.courseIds, entityType: STUDENT },
+      },
+    };
+    Object.assign(container, { mutualRepository: repository });
+    const send = async (detail: Partial<EventDetailBody>) => {
+      const result = await handler(container)(buildEvent(detail));
+      expect(result.batchItemFailures).toEqual([]);
+    };
+    return {
+      setCourses: (mutualIds: string[], publishedAt: string) =>
+        send({ byEntityId: studentId, mutualIds, publishedAt }),
+      setStudentsOf: (
+        courseId: string,
+        mutualIds: string[],
+        publishedAt: string,
+      ) =>
+        send({
+          byEntityType: COURSE,
+          byEntityId: courseId,
+          entityType: STUDENT,
+          field: 'studentIds',
+          mutualIds,
+          publishedAt,
+        }),
+      courses: async () => {
+        const { items } = await repository.listEntitiesByEntity(
+          STUDENT,
+          studentId,
+          COURSE,
+          { consistentRead: true },
+        );
+        return items.map((link) => link.entityId);
+      },
+    };
+  };
+
+  it('is added back by a newer event published before the removal ran', async () => {
+    const { setCourses, courses } = setUp('r1');
+    await setCourses(['a'], at(1));
+    await setCourses([], at(2));
+    expect(await courses()).toEqual([]);
+
+    await setCourses(['a'], at(3));
+
+    expect(await courses()).toEqual(['a']);
+  });
+
+  it("isn't added back by an older event from the other side", async () => {
+    const { setCourses, setStudentsOf, courses } = setUp('r2');
+    await setCourses(['b'], at(1));
+    await setCourses([], at(3));
+
+    await setStudentsOf('b', ['r2'], at(2));
+
+    expect(await courses()).toEqual([]);
+  });
+
+  it("isn't added back by an event older than a direct removal", async () => {
+    const { setCourses, setStudentsOf, courses } = setUp('r3');
+    await setCourses(['c'], at(1));
+    await repository.deleteMutual(STUDENT, 'r3', COURSE, 'c');
+
+    await setStudentsOf('c', ['r3'], at(2));
+
+    expect(await courses()).toEqual([]);
+  });
+});

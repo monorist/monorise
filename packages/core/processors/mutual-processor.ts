@@ -319,6 +319,9 @@ export const handler =
                 entityType,
                 id,
                 {
+                  // The event's time, not now: a newer event may already be
+                  // waiting to add the link again, and must be able to.
+                  mutualUpdatedAt: publishedAt,
                   ConditionExpression:
                     'attribute_exists(PK) AND #mutualUpdatedAt < :publishedAt',
                   ExpressionAttributeNames: {
