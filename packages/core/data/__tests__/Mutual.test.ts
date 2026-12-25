@@ -446,11 +446,10 @@ describe('Mutual Repository — updateMutual', () => {
       note: null,
     });
 
-    await expect(
-      repository.updateMutual(user, 'user-2', product, 'prod-2', {
-        mutualData: { note: undefined },
-      }),
-    ).rejects.toThrow(/removeUndefinedValues/);
+    // A key set to undefined is left as it is.
+    await repository.updateMutual(user, 'user-2', product, 'prod-2', {
+      mutualData: { note: undefined, prefs: { email: false, sms: undefined } },
+    });
     expect(await stored()).toEqual({
       role: 'assistant',
       prefs: { email: false },

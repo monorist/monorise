@@ -23,6 +23,14 @@ import { toLastKeyResponse } from '../helpers/toLastKeyResponse';
 import type { ProjectionExpressionValues } from './ProjectionExpression';
 import { Item } from './abstract/Item.base';
 import { Repository } from './abstract/Repository.base';
+import {
+  StampLost,
+  stampLost,
+  stampValues,
+  stampedCondition,
+  storedStamp,
+  withCommitOrderedStamp,
+} from './utils/commit-ordered-stamp';
 
 // DynamoDB cancels one of two transactions that write the same item at the
 // same time, such as two creates claiming one unique value. Retrying is safe.
@@ -650,44 +658,58 @@ export class EntityRepository extends Repository {
       // below when it doesn't — rather than merging data ourselves (which
       // would need a read and risks clobbering concurrent partial updates to
       // other fields).
-      const expiresAtForUpdate = await this.computeExpiresAt(
-        entityType,
-        entityId,
-        payload,
-        currentDatetime,
-        { mergeWithExisting: true },
-      );
-      const toUpdateExpressions = this.toUpdate({
-        entityType,
-        entityId,
-        data: payload,
-        updatedAt: currentDatetime,
-        ...(expiresAtForUpdate && {
-          expiresAt: Math.floor(expiresAtForUpdate.getTime() / 1000),
-        }),
-      });
-      const params: UpdateItemCommandInput = {
-        TableName: this.TABLE_NAME,
-        ReturnValues: 'ALL_NEW',
-        ConditionExpression: 'attribute_exists(PK)',
-        Key: new Entity(entityType, entityId).keys(),
-        UpdateExpression: toUpdateExpressions.UpdateExpression,
-        ExpressionAttributeNames: {
-          ...toUpdateExpressions.ExpressionAttributeNames,
-        },
-        ExpressionAttributeValues: {
-          ...toUpdateExpressions.ExpressionAttributeValues,
-        },
-      };
+      // Commit-ordered `updatedAt`: see commit-ordered-stamp.ts. Undefined
+      // when there's no entity to update, and it's created below.
+      const updated = await withCommitOrderedStamp(async (stamp, ordered) => {
+        const expiresAtForUpdate = await this.computeExpiresAt(
+          entityType,
+          entityId,
+          payload,
+          stamp,
+          { mergeWithExisting: true },
+        );
+        const toUpdateExpressions = this.toUpdate({
+          entityType,
+          entityId,
+          data: payload,
+          updatedAt: stamp,
+          ...(expiresAtForUpdate && {
+            expiresAt: Math.floor(expiresAtForUpdate.getTime() / 1000),
+          }),
+        });
+        const key = new Entity(entityType, entityId).keys();
+        const params: UpdateItemCommandInput = {
+          TableName: this.TABLE_NAME,
+          ReturnValues: 'ALL_NEW',
+          ConditionExpression: stampedCondition('attribute_exists(PK)', ordered),
+          ReturnValuesOnConditionCheckFailure: 'ALL_OLD',
+          Key: key,
+          UpdateExpression: toUpdateExpressions.UpdateExpression,
+          ExpressionAttributeNames: {
+            ...toUpdateExpressions.ExpressionAttributeNames,
+          },
+          ExpressionAttributeValues: {
+            ...toUpdateExpressions.ExpressionAttributeValues,
+            ...stampValues(ordered),
+          },
+        };
 
-      try {
-        const resp = await this.dynamodbClient.updateItem(params);
-        return Entity.fromItem<T>(resp.Attributes);
-      } catch (err) {
-        if (!(err instanceof ConditionalCheckFailedException)) {
-          throw err;
+        try {
+          const resp = await this.dynamodbClient.updateItem(params);
+          return Entity.fromItem<T>(resp.Attributes);
+        } catch (err) {
+          if (!(err instanceof ConditionalCheckFailedException)) {
+            throw err;
+          }
+          // No item: created below. An item that exists either won on the
+          // stamp, or was created since this write started: either way,
+          // written again past its stamp.
+          const found = await this.storedStampAfterFailure(key, err.Item);
+          if (!found.exists) return undefined;
+          throw new StampLost(found.stamp ?? stamp, err);
         }
-      }
+      }, currentDatetime);
+      if (updated) return updated;
     }
 
     // entity doesn't exist yet — delegate to createEntity so it gets the same
@@ -800,9 +822,54 @@ export class EntityRepository extends Repository {
       ExpressionAttributeValues?: Record<string, AttributeValue>;
     },
   ): Promise<Entity<T>> {
+    // Commit-ordered `updatedAt`: see commit-ordered-stamp.ts.
     return retryOnConflict(() =>
-      this.updateEntityOnce(entityType, entityId, toUpdate, opts),
+      withCommitOrderedStamp(
+        (stamp, ordered) =>
+          this.updateEntityOnce(
+            entityType,
+            entityId,
+            toUpdate,
+            opts,
+            stamp,
+            ordered,
+          ),
+        toUpdate.updatedAt,
+      ),
     );
+  }
+
+  /**
+   * Whether the entity's main item exists, and its stamp, after a condition
+   * failed. Every write that can fail on its stamp asks for the item as it
+   * was (`ReturnValuesOnConditionCheckFailure: 'ALL_OLD'`), which DynamoDB
+   * returns whenever the item exists, so no read is needed.
+   */
+  private storedStampAfterFailure(
+    _key: Record<string, AttributeValue>,
+    returned?: Record<string, AttributeValue>,
+  ): { exists: boolean; stamp?: string } {
+    return returned
+      ? { exists: true, stamp: storedStamp(returned) }
+      : { exists: false };
+  }
+
+  /**
+   * Throws StampLost when an ordered write failed only on its stamp. An
+   * unordered write has no stamp condition to fail.
+   */
+  private throwIfStampLost(
+    key: Record<string, AttributeValue>,
+    stamp: string,
+    ordered: boolean,
+    failure: unknown,
+    returned?: Record<string, AttributeValue>,
+  ): void {
+    if (!ordered) return;
+    const found = this.storedStampAfterFailure(key, returned);
+    if (found.exists && stampLost(found.stamp, stamp)) {
+      throw new StampLost(found.stamp as string, failure);
+    }
   }
 
   private async updateEntityOnce<T extends EntityType>(
@@ -812,14 +879,19 @@ export class EntityRepository extends Repository {
       data: Partial<EntitySchemaMap[T]>;
       updatedAt?: string;
     },
-    opts?: {
-      ConditionExpression?: string;
-      ExpressionAttributeNames?: Record<string, string>;
-      ExpressionAttributeValues?: Record<string, AttributeValue>;
-    },
+    opts:
+      | {
+          ConditionExpression?: string;
+          ExpressionAttributeNames?: Record<string, string>;
+          ExpressionAttributeValues?: Record<string, AttributeValue>;
+        }
+      | undefined,
+    stamp: string,
+    ordered: boolean,
   ): Promise<Entity<T>> {
+    const key = new Entity(entityType, entityId).keys();
     try {
-      const currentDatetime = new Date().toISOString();
+      const currentDatetime = stamp;
 
       const uniqueFields = (this.EntityConfig[entityType].uniqueFields ||
         []) as string[];
@@ -865,8 +937,8 @@ export class EntityRepository extends Repository {
         { mergeWithExisting: true, previousEntity },
       );
       const toUpdateExpressions = this.toUpdate({
-        updatedAt: currentDatetime,
         ...toUpdate,
+        updatedAt: currentDatetime,
         ...(expiresAtDate && {
           expiresAt: Math.floor(expiresAtDate.getTime() / 1000),
         }),
@@ -875,9 +947,12 @@ export class EntityRepository extends Repository {
       const params: UpdateItemCommandInput = {
         TableName: this.TABLE_NAME,
         ReturnValues: 'ALL_NEW',
-        Key: new Entity(entityType, entityId).keys(),
-        ConditionExpression:
+        Key: key,
+        ConditionExpression: stampedCondition(
           opts?.ConditionExpression || 'attribute_exists(PK)',
+          ordered,
+        ),
+        ReturnValuesOnConditionCheckFailure: 'ALL_OLD',
         UpdateExpression: toUpdateExpressions.UpdateExpression,
         ExpressionAttributeNames: {
           ...toUpdateExpressions.ExpressionAttributeNames,
@@ -886,10 +961,20 @@ export class EntityRepository extends Repository {
         ExpressionAttributeValues: {
           ...toUpdateExpressions.ExpressionAttributeValues,
           ...opts?.ExpressionAttributeValues,
+          ...stampValues(ordered),
         },
       };
 
-      const entity = new Entity(entityType, entityId, toUpdate.data);
+      // Stamped as the main item is, so a unique value's row never carries a
+      // later stamp than the write it copies: the replicator refreshes it
+      // from any later write.
+      const entity = new Entity(
+        entityType,
+        entityId,
+        toUpdate.data,
+        undefined,
+        new Date(currentDatetime),
+      );
 
       let updatedUniqueFields: string[] = [];
       let previousUniqueFieldValues: Record<string, string> = {};
@@ -964,6 +1049,14 @@ export class EntityRepository extends Repository {
                 BatchStatementErrorCodeEnum.ConditionalCheckFailed;
 
               if (failed(updateErr)) {
+                this.throwIfStampLost(
+                  key,
+                  currentDatetime,
+                  ordered,
+                  err,
+                  (updateErr as { Item?: Record<string, AttributeValue> })
+                    .Item,
+                );
                 if (opts?.ConditionExpression) {
                   throw new StandardError(
                     StandardErrorCode.CONDITIONAL_CHECK_FAILED,
@@ -1020,10 +1113,17 @@ export class EntityRepository extends Repository {
 
           // transactWriteItems doesn't return item attributes, so construct
           // the result locally instead of re-fetching.
+          // A field given as undefined isn't written, so it isn't
+          // changed here either.
+          const written = Object.fromEntries(
+            Object.entries(toUpdate.data).filter(
+              ([, value]) => value !== undefined,
+            ),
+          );
           return new Entity<T>(
             entityType,
             entityId,
-            { ...previousEntity.data, ...toUpdate.data },
+            { ...previousEntity.data, ...written },
             previousEntity.createdAt
               ? new Date(previousEntity.createdAt)
               : undefined,
@@ -1038,6 +1138,7 @@ export class EntityRepository extends Repository {
       return updatedEntity;
     } catch (err) {
       if (err instanceof ConditionalCheckFailedException) {
+        this.throwIfStampLost(key, stamp, ordered, err, err.Item);
         if (opts?.ConditionExpression) {
           throw new StandardError(
             StandardErrorCode.CONDITIONAL_CHECK_FAILED,
@@ -1081,31 +1182,72 @@ export class EntityRepository extends Repository {
       ExpressionAttributeValues?: Record<string, AttributeValue>;
     },
   ): Promise<Entity<T>> {
+    // Commit-ordered `updatedAt`: see commit-ordered-stamp.ts.
+    return withCommitOrderedStamp((stamp, ordered) =>
+      this.adjustEntityOnce(
+        entityType,
+        entityId,
+        adjustments,
+        opts,
+        stamp,
+        ordered,
+      ),
+    );
+  }
+
+  private async adjustEntityOnce<T extends EntityType>(
+    entityType: T,
+    entityId: string,
+    adjustments: Record<string, number>,
+    opts:
+      | {
+          ConditionExpression?: string;
+          ExpressionAttributeNames?: Record<string, string>;
+          ExpressionAttributeValues?: Record<string, AttributeValue>;
+        }
+      | undefined,
+    stamp: string,
+    ordered: boolean,
+  ): Promise<Entity<T>> {
     const entity = new Entity(entityType, entityId);
     const { UpdateExpression, ExpressionAttributeNames, ExpressionAttributeValues } =
       this.toAdjustUpdate(adjustments);
 
     const updatedAtExpression = ', #updatedAt = :updatedAt';
     ExpressionAttributeNames['#updatedAt'] = 'updatedAt';
-    ExpressionAttributeValues[':updatedAt'] = { S: new Date().toISOString() };
+    ExpressionAttributeValues[':updatedAt'] = { S: stamp };
 
-    const resp = await this.dynamodbClient.updateItem({
-      TableName: this.TABLE_NAME,
-      Key: entity.keys(),
-      UpdateExpression: UpdateExpression + updatedAtExpression,
-      ConditionExpression: opts?.ConditionExpression || 'attribute_exists(PK)',
-      ExpressionAttributeNames: {
-        ...ExpressionAttributeNames,
-        ...opts?.ExpressionAttributeNames,
-      },
-      ExpressionAttributeValues: {
-        ...ExpressionAttributeValues,
-        ...opts?.ExpressionAttributeValues,
-      },
-      ReturnValues: 'ALL_NEW',
-    });
+    try {
+      const resp = await this.dynamodbClient.updateItem({
+        TableName: this.TABLE_NAME,
+        Key: entity.keys(),
+        UpdateExpression: UpdateExpression + updatedAtExpression,
+        ConditionExpression: stampedCondition(
+          opts?.ConditionExpression || 'attribute_exists(PK)',
+          ordered,
+        ),
+        ReturnValuesOnConditionCheckFailure: 'ALL_OLD',
+        ExpressionAttributeNames: {
+          ...ExpressionAttributeNames,
+          ...opts?.ExpressionAttributeNames,
+        },
+        ExpressionAttributeValues: {
+          ...ExpressionAttributeValues,
+          ...opts?.ExpressionAttributeValues,
+          ...stampValues(ordered),
+        },
+        ReturnValues: 'ALL_NEW',
+      });
 
-    return Entity.fromItem<T>(resp.Attributes);
+      return Entity.fromItem<T>(resp.Attributes);
+    } catch (err) {
+      // Lost only on the stamp: written again past it. Any other failed
+      // condition goes to the caller as before.
+      if (err instanceof ConditionalCheckFailedException) {
+        this.throwIfStampLost(entity.keys(), stamp, ordered, err, err.Item);
+      }
+      throw err;
+    }
   }
 
   /**

@@ -3,13 +3,14 @@ import { createMiddleware } from 'hono/factory';
 import httpStatus from 'http-status';
 import { z } from 'zod';
 import type { TagRepository } from '../../data/Tag';
+import { invalidQuery, limitParam } from '../limit-param';
 
 const querySchema = z.object({
   group: z.string().optional(),
   query: z.string().optional(),
   start: z.string().optional(),
   end: z.string().optional(),
-  limit: z.string().optional(),
+  limit: limitParam,
   lastKey: z.string().optional(),
 });
 
@@ -27,14 +28,14 @@ export class ListTagsController {
         tagName: string;
       };
 
-      const { lastKey, query, limit, start, end, group } = querySchema.parse(
-        c.req.query(),
-      );
+      const parsed = querySchema.safeParse(c.req.query());
+      if (!parsed.success) return invalidQuery(c, parsed.error);
+      const { lastKey, query, limit, start, end, group } = parsed.data;
 
       const results = await this.tagRepository.listTags({
         entityType,
         tagName,
-        limit: limit ? Number(limit) : undefined,
+        limit,
         options: {
           lastKey,
         },

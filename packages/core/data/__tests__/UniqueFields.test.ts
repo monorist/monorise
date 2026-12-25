@@ -79,6 +79,25 @@ describe('unique fields', () => {
   });
 
   describe('updateEntity', () => {
+    // A field given as undefined isn't written, so the entity returned
+    // still has it, as stored.
+    it('returns a field given as undefined unchanged', async () => {
+      const member = await repo.createEntity(MEMBER, {
+        name: 'Ada',
+        handle: value('handle'),
+      });
+
+      const updated = await repo.updateEntity(
+        MEMBER,
+        member.entityId as string,
+        {
+          data: { handle: value('handle'), name: undefined },
+        },
+      );
+
+      expect(updated.data.name).toBe('Ada');
+    });
+
     it('releases the old value when the entity owned it', async () => {
       const [oldHandle, newHandle] = [value('handle'), value('handle')];
       const member = await repo.createEntity(MEMBER, { handle: oldHandle });

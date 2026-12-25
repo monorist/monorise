@@ -14,10 +14,21 @@ import type {
 import { ulid } from 'ulid';
 import { Entity, type EntityRepository } from '../data/Entity';
 import type { EventUtils } from '../data/EventUtils';
+import {
+  STAMP_CONDITION,
+  stampAfter,
+  stampLost,
+  stampValues,
+  stampedCondition,
+  storedStamp,
+} from '../data/utils/commit-ordered-stamp';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
 import type { publishEvent as publishEventType } from '../helpers/event';
 import { hasTags } from '../helpers/has-tags';
-import { retryOnConflict } from '../helpers/retry-on-conflict';
+import {
+  CONFLICT_ATTEMPTS,
+  retryOnConflict,
+} from '../helpers/retry-on-conflict';
 import { toPartialUpdateSchema } from '../helpers/update-schema';
 import type { EventDetail } from '../types/event';
 import { EVENT } from '../types/event';
@@ -36,12 +47,25 @@ import type {
 import type { EntityServiceLifeCycle } from './entity-service-lifecycle';
 import { type MutualService, entityInTransactionKey } from './mutual.service';
 import {
+  isNamedCondition,
   resolveAdjustmentCondition,
   resolveLegacyAdjustmentConstraints,
   resolveUpdateCondition,
 } from './resolve-condition';
 
 const MAX_TRANSACTION_ITEMS = 100;
+
+// As the standalone update and adjust routes do: a condition that isn't a
+// condition name or { name, args }, such as '' or null, is refused rather
+// than taken for none.
+const refuseMalformedCondition = (condition: unknown) => {
+  if (condition !== undefined && !isNamedCondition(condition)) {
+    throw new StandardError(
+      StandardErrorCode.INVALID_CONDITION,
+      'condition must be a condition name, or { name, args }',
+    );
+  }
+};
 
 type PendingEvent = {
   event: EventDetail;
@@ -85,11 +109,29 @@ export class TransactionService {
    */
   executeTransaction = (
     operations: TransactionOperation[],
-  ): Promise<TransactionResult> =>
-    retryOnConflict(() => this.executeTransactionOnce(operations));
+  ): Promise<TransactionResult> => {
+    // Commit-ordered `updatedAt` (see commit-ordered-stamp.ts): the stamp an
+    // entity's update or adjust must pass, kept across the runs of one call.
+    const stampFloors = new Map<string, string>();
+    // The last run after a run lost on a stamp is written unordered, as a
+    // standalone write is after repeated losses, rather than failing.
+    let run = 0;
+    return retryOnConflict(() => {
+      run += 1;
+      const ordered = run < CONFLICT_ATTEMPTS || stampFloors.size === 0;
+      if (!ordered) {
+        console.warn(
+          'Writing a transaction unordered: lost on updatedAt; another write keeps committing first',
+        );
+      }
+      return this.executeTransactionOnce(operations, stampFloors, ordered);
+    });
+  };
 
   private executeTransactionOnce = async (
     operations: TransactionOperation[],
+    stampFloors: Map<string, string> = new Map(),
+    ordered = true,
   ): Promise<TransactionResult> => {
     if (!operations || operations.length === 0) {
       throw new StandardError(
@@ -130,6 +172,8 @@ export class TransactionService {
           processed[index] = await this.processOperation(
             op,
             entitiesInTransaction,
+            stampFloors,
+            ordered,
           );
         }
       }),
@@ -163,6 +207,17 @@ export class TransactionService {
       });
     } catch (err) {
       if (err instanceof TransactionCanceledException) {
+        // An update or adjust whose stamp lost to one a write that started
+        // later committed: run again, stamped past it.
+        const lost = await this.stampsLost(err, allTransactItems);
+        if (lost.length > 0) {
+          for (const { pk, stored } of lost) stampFloors.set(pk, stored);
+          throw new StandardError(
+            StandardErrorCode.TRANSACTION_CONFLICT,
+            'Another request wrote the same data at the same time; retry',
+            err,
+          );
+        }
         // A unique value another entity already holds: its UNIQUE# row's Put
         // failed `attribute_not_exists(PK)`. Answer as a lone create does,
         // naming the field, rather than as a failed transaction.
@@ -241,8 +296,13 @@ export class TransactionService {
             { consistentRead: true },
           );
           entry.data = entity.data as Record<string, unknown>;
-        } catch {
-          // Entity read failed — return without data
+        } catch (err) {
+          // The write committed, so the result stands without data; logged
+          // so the missing data can be traced.
+          console.warn(
+            `[monorise] transaction: couldn't read back ${entry.entityType} ${entry.entityId} after the commit; its result has no data`,
+            err,
+          );
         }
       }
       if (entry.operation === 'updateMutual' && this.mutualService) {
@@ -260,8 +320,11 @@ export class TransactionService {
           entry.createdAt = mutual.createdAt;
           entry.updatedAt = mutual.updatedAt;
           entry.mutualUpdatedAt = mutual.mutualUpdatedAt;
-        } catch {
-          // Mutual read failed — return without the stored values
+        } catch (err) {
+          console.warn(
+            `[monorise] transaction: couldn't read back the ${entry.byEntityType} ${entry.byEntityId} to ${entry.entityType} ${entry.entityId} relationship after the commit; its result has no stored values`,
+            err,
+          );
         }
       }
     });
@@ -336,9 +399,41 @@ export class TransactionService {
     return { results: resultEntries };
   };
 
+  /**
+   * The entities whose update or adjust lost on its stamp, with the stamp
+   * each must pass, from the item each failed condition returned (DynamoDB
+   * returns it whenever the item exists).
+   */
+  private async stampsLost(
+    err: TransactionCanceledException,
+    items: TransactWriteItem[],
+  ): Promise<{ pk: string; stored: string }[]> {
+    const reasons = err.CancellationReasons ?? [];
+    const lost = await Promise.all(
+      reasons.map((reason, index) => {
+        const update = items[index]?.Update;
+        const stamp = update?.ExpressionAttributeValues?.[':updatedAt']?.S;
+        if (
+          reason.Code !== 'ConditionalCheckFailed' ||
+          !update?.ConditionExpression?.includes(STAMP_CONDITION) ||
+          !stamp
+        ) {
+          return undefined;
+        }
+        const stored = storedStamp(reason.Item);
+        return stampLost(stored, stamp)
+          ? { pk: update.Key?.PK?.S as string, stored: stored as string }
+          : undefined;
+      }),
+    );
+    return lost.filter((entry) => entry !== undefined);
+  }
+
   private async processOperation(
     op: TransactionOperation,
     entitiesInTransaction?: ReadonlyMap<string, Record<string, unknown>>,
+    stampFloors?: ReadonlyMap<string, string>,
+    ordered = true,
   ): Promise<ProcessedOperation> {
     switch (op.operation) {
       case 'createEntity': {
@@ -357,7 +452,11 @@ export class TransactionService {
         };
       }
       case 'updateEntity': {
-        const { item, updatedAt } = await this.buildUpdateItem(op);
+        const { item, updatedAt } = await this.buildUpdateItem(
+          op,
+          stampFloors,
+          ordered,
+        );
         return {
           items: [item],
           events: this.collectUpdateEvents(op, updatedAt),
@@ -370,7 +469,11 @@ export class TransactionService {
         };
       }
       case 'adjustEntity': {
-        const { item, updatedAt } = await this.buildAdjustItem(op);
+        const { item, updatedAt } = await this.buildAdjustItem(
+          op,
+          stampFloors,
+          ordered,
+        );
         return {
           items: [item],
           events: [
@@ -672,6 +775,8 @@ export class TransactionService {
 
   private async buildUpdateItem(
     op: TransactionUpdateEntity,
+    stampFloors?: ReadonlyMap<string, string>,
+    ordered = true,
   ): Promise<{ item: TransactWriteItem; updatedAt: string }> {
     const config = this.EntityConfig[op.entityType];
     if (!config) {
@@ -680,6 +785,7 @@ export class TransactionService {
         `Unknown entity type: '${op.entityType}'`,
       );
     }
+    refuseMalformedCondition(op.condition);
 
     // Reject unique field changes in transactions
     const uniqueFields = (config.uniqueFields || []) as string[];
@@ -708,7 +814,10 @@ export class TransactionService {
       op.payload,
     ) as Partial<EntitySchemaMap[EntityType]>;
 
-    const currentDatetime = new Date().toISOString();
+    // Past any stamp an earlier run of this call lost to.
+    const currentDatetime = stampAfter(
+      stampFloors?.get(new Entity(op.entityType, op.entityId).pk),
+    );
     const toUpdateExpressions = this.entityRepository.toUpdate({
       updatedAt: currentDatetime,
       data: parsedPayload,
@@ -751,8 +860,11 @@ export class TransactionService {
       Update: {
         TableName: this.entityRepository.TABLE_NAME,
         Key: entity.keys(),
-        ConditionExpression:
+        ConditionExpression: stampedCondition(
           conditionOpts?.ConditionExpression || 'attribute_exists(PK)',
+          ordered,
+        ),
+        ReturnValuesOnConditionCheckFailure: 'ALL_OLD',
         UpdateExpression: toUpdateExpressions.UpdateExpression,
         ExpressionAttributeNames: {
           ...toUpdateExpressions.ExpressionAttributeNames,
@@ -761,6 +873,7 @@ export class TransactionService {
         ExpressionAttributeValues: {
           ...toUpdateExpressions.ExpressionAttributeValues,
           ...conditionOpts?.ExpressionAttributeValues,
+          ...stampValues(ordered),
         },
       },
     };
@@ -770,6 +883,8 @@ export class TransactionService {
 
   private async buildAdjustItem(
     op: TransactionAdjustEntity,
+    stampFloors?: ReadonlyMap<string, string>,
+    ordered = true,
   ): Promise<{ item: TransactWriteItem; updatedAt: string }> {
     const config = this.EntityConfig[op.entityType];
     if (!config) {
@@ -778,6 +893,7 @@ export class TransactionService {
         `Unknown entity type: '${op.entityType}'`,
       );
     }
+    refuseMalformedCondition(op.condition);
 
     // Validate all adjustment values are finite numbers
     for (const [key, value] of Object.entries(op.adjustments)) {
@@ -795,7 +911,10 @@ export class TransactionService {
       ExpressionAttributeValues,
     } = this.entityRepository.toAdjustUpdate(op.adjustments);
 
-    const currentDatetime = new Date().toISOString();
+    // Past any stamp an earlier run of this call lost to.
+    const currentDatetime = stampAfter(
+      stampFloors?.get(new Entity(op.entityType, op.entityId).pk),
+    );
     ExpressionAttributeNames['#updatedAt'] = 'updatedAt';
     ExpressionAttributeValues[':updatedAt'] = { S: currentDatetime };
     const fullUpdateExpression = `${UpdateExpression}, #updatedAt = :updatedAt`;
@@ -861,8 +980,11 @@ export class TransactionService {
         TableName: this.entityRepository.TABLE_NAME,
         Key: entity.keys(),
         UpdateExpression: fullUpdateExpression,
-        ConditionExpression:
+        ConditionExpression: stampedCondition(
           conditionOpts?.ConditionExpression || 'attribute_exists(PK)',
+          ordered,
+        ),
+        ReturnValuesOnConditionCheckFailure: 'ALL_OLD',
         ExpressionAttributeNames: {
           ...ExpressionAttributeNames,
           ...conditionOpts?.ExpressionAttributeNames,
@@ -870,6 +992,7 @@ export class TransactionService {
         ExpressionAttributeValues: {
           ...ExpressionAttributeValues,
           ...conditionOpts?.ExpressionAttributeValues,
+          ...stampValues(ordered),
         },
       },
     };

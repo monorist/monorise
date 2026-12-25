@@ -65,6 +65,8 @@ const MAX_RECONNECTS = 5;
 const STABLE_AFTER_MS = 5000;
 // How long a feed whose socket is still open waits to renew its ticket again.
 const RENEW_RETRY_MS = 60_000;
+// The most ephemeral sends a feed holds while it has no live socket.
+const MAX_HELD_SENDS = 100;
 
 // A relationship whose data carries `expiresAt` has been deleted: deleting
 // one sets it, the server's reads leave it out, and so must the store. A
@@ -122,6 +124,15 @@ export const getWebSocketManager = () => globalWsManager;
 export const initWebSocketActions = (
   monoriseStore: MonoriseStore,
   httpActions?: {
+    /**
+     * An entity event's copy is a server copy: remembered, and stored only as
+     * the newest copy, so a lagging read after it doesn't replace it.
+     */
+    receiveServerCopy?: <C extends CreatedEntity<Entity>>(
+      entityType: Entity,
+      copy: C,
+      cached?: C,
+    ) => C;
     listEntities: <T extends Entity>(
       entityType: T,
       params?: { limit?: number; lastKey?: string },
@@ -143,6 +154,14 @@ export const initWebSocketActions = (
     ) => Promise<{ entities: unknown[]; lastKey?: string }>;
   },
 ) => {
+  // An entity event's copy, as the core actions keep it: remembered, and the
+  // newest copy to store. As it arrived without them.
+  const keepServerCopy = <C extends CreatedEntity<Entity>>(
+    entityType: Entity,
+    copy: C,
+    cached?: C,
+  ): C => httpActions?.receiveServerCopy?.(entityType, copy, cached) ?? copy;
+
   const useEntitySocket = <T extends Entity>(
     entityType: T,
     opts: { limit?: number; skipInitialFetch?: boolean } = {},
@@ -180,12 +199,25 @@ export const initWebSocketActions = (
           lastKey: fetchLastKey,
         });
 
+        // Server copies, kept only as the newest: a list read after a live
+        // event, as on a reconnect, can lag it. Judged against the copies
+        // cached before a refresh clears them.
+        const cached = monoriseStore.getState().entity[entityType]?.dataMap;
+        const kept = result.data.map((entity) =>
+          keepServerCopy(
+            entityType,
+            entity as CreatedEntity<Entity>,
+            cached?.get(entity.entityId) as CreatedEntity<Entity> | undefined,
+          ),
+        );
+
         monoriseStore.setState(
           produce((state) => {
+            state.entity[entityType as unknown as string] ??= { dataMap: new Map() };
             if (type === 'refresh') {
               state.entity[entityType as unknown as string].dataMap.clear();
             }
-            for (const entity of result.data) {
+            for (const entity of kept) {
               state.entity[entityType as unknown as string].dataMap.set(entity.entityId, entity);
             }
             state.entity[entityType as unknown as string].isFirstFetched = true;
@@ -250,14 +282,16 @@ export const initWebSocketActions = (
                     if (!state.entity[key]) {
                       state.entity[key] = { dataMap: new Map(), isFirstFetched: false, lastKey: undefined };
                     }
-                    state.entity[key].dataMap.set(
-                      payload.entityId,
-                      payload.data!,
+                    const kept = keepServerCopy(
+                      entityType,
+                      payload.data as CreatedEntity<Entity>,
+                      state.entity[key].dataMap.get(payload.entityId),
                     );
+                    state.entity[key].dataMap.set(payload.entityId, kept);
                     updateSearchResult(
                       state,
                       entityType,
-                      payload.data as CreatedEntity<Entity>,
+                      kept as CreatedEntity<Entity>,
                     );
                   }),
                 );
@@ -676,6 +710,10 @@ export const initWebSocketActions = (
     // Recent ephemeral message IDs: while a renewal's socket opens beside the
     // old one, both can deliver the same message.
     const seenEphemeralRef = useRef<string[]>([]);
+    // Ephemeral sends made while the feed had no live socket: before its
+    // first ticket arrives, or after a drop. The next socket it opens sends
+    // them once it's open.
+    const heldSendsRef = useRef<{ channel: string; data: unknown }[]>([]);
     const isMountedRef = useRef(true);
     const connectingRef = useRef(false);
     const reconnectCountRef = useRef(0);
@@ -821,11 +859,23 @@ export const initWebSocketActions = (
       // accessor at it makes those hooks subscribe on the wrong socket while
       // this hook is mounted, and leaves them holding a disconnected manager
       // after it unmounts, since cleanup only clears the local ref.
+      // The sends held while the feed had no connected socket, sent once
+      // this one is the feed's and connected: a socket that never opens
+      // loses what was queued on it.
+      const sendHeld = () => {
+        for (const { channel, data } of heldSendsRef.current.splice(0)) {
+          manager.sendEphemeral(channel, data);
+        }
+      };
       if (renewing) renewalRef.current = manager;
       else wsManagerRef.current = manager;
 
+      // The manager reports its current state, `disconnected`, as soon as a
+      // handler is added: that isn't a drop, so states before `connect()`
+      // are ignored.
+      let started = false;
       manager.onStateChange((state: ConnectionState) => {
-        if (!isMountedRef.current) return;
+        if (!isMountedRef.current || !started) return;
         const isRenewal = renewalRef.current === manager;
         // Ignore events from old managers (stale callbacks)
         if (wsManagerRef.current !== manager && !isRenewal) return;
@@ -841,6 +891,7 @@ export const initWebSocketActions = (
             reconnectCountRef.current = 0;
           }, STABLE_AFTER_MS);
 
+          if (!isRenewal) sendHeld();
           if (isRenewal) {
             // The renewal's socket takes over. When the old one was still
             // open, no broadcast fell between them: nothing to read again.
@@ -848,6 +899,7 @@ export const initWebSocketActions = (
             const old = wsManagerRef.current;
             const seamless = old?.getState() === 'connected';
             wsManagerRef.current = manager;
+            sendHeld();
             old?.disconnect();
             if (seamless) return;
           }
@@ -905,12 +957,13 @@ export const initWebSocketActions = (
                 if (!state.entity[key]) {
                   state.entity[key] = { dataMap: new Map(), isFirstFetched: false, lastKey: undefined };
                 }
-                state.entity[key].dataMap.set(payload.entityId, payload.data);
-                updateSearchResult(
-                  state,
+                const kept = keepServerCopy(
                   key as unknown as Entity,
                   payload.data,
+                  state.entity[key].dataMap.get(payload.entityId),
                 );
+                state.entity[key].dataMap.set(payload.entityId, kept);
+                updateSearchResult(state, key as unknown as Entity, kept);
               }),
             );
           }
@@ -980,6 +1033,7 @@ export const initWebSocketActions = (
         }
       });
 
+      started = true;
       manager.connect();
 
       // Schedule proactive ticket refresh
@@ -1033,7 +1087,19 @@ export const initWebSocketActions = (
             renewalRef.current?.unsubscribeEphemeral(`ephemeral:${channel}`);
           };
         },
-        send: (channel, data) => wsManagerRef.current?.sendEphemeral(channel, data),
+        send: (channel, data) => {
+          // A connected socket sends it.
+          const current = wsManagerRef.current;
+          if (current && current.getState() === 'connected') {
+            current.sendEphemeral(channel, data);
+            return;
+          }
+          // None yet, one still opening, or one that dropped: hold it until
+          // the feed has a connected socket.
+          const held = heldSendsRef.current;
+          held.push({ channel, data });
+          if (held.length > MAX_HELD_SENDS) held.shift();
+        },
       };
 
       if (entityId) {
@@ -1097,6 +1163,7 @@ export const initWebSocketActions = (
         }
         renewalRef.current?.disconnect();
         renewalRef.current = null;
+        heldSendsRef.current = [];
       };
     }, [entityType, entityId]);
 
