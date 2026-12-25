@@ -1,5 +1,5 @@
 import type { AttributeValue } from '@aws-sdk/client-dynamodb';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Entity as EntityType, createEntityConfig } from '../../../base';
 import { MUTUAL_REPLICATION_INDEX } from '../../configs/service.config';
 import {
@@ -148,6 +148,23 @@ describe("a relationship's rows and the mutual replication index", () => {
     const mutual = await link('p2', 'u2');
     await removeMain(mutual);
     expect(await rows(mutual)).toEqual([undefined, undefined]);
+  });
+
+  it('warns when the removed item comes without its old image', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const mutual = await link('p7', 'u7');
+      await removeMain(mutual);
+      expect(warn).not.toHaveBeenCalled();
+
+      await replicate({
+        eventName: 'REMOVE',
+        dynamodb: { Keys: metadataKeys(mutual.mainPk), SequenceNumber: '1' },
+      });
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(mutual.mainPk));
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('deletes rows an older version wrote', async () => {

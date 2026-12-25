@@ -260,9 +260,19 @@ export const handler =
             },
           });
 
+          const linkKeys = isMutual
+            ? mutualLinkKeys(record.dynamodb?.OldImage)
+            : [];
+          // Not a failure: a retry gets the same record.
+          if (isMutual && !linkKeys.length) {
+            console.warn(
+              `Replication: ${removedKeys.PK.S} was removed, but its stream record has no old image naming its entities, so its rows under them may be left behind. The table's stream must be NEW_AND_OLD_IMAGES.`,
+            );
+          }
+
           const itemsToDelete = withMissing(listedItems, [
             ...searchRowsToReplicate(container, record),
-            ...(isMutual ? mutualLinkKeys(record.dynamodb?.OldImage) : []),
+            ...linkKeys,
           ]);
 
           const mutualsToDelete = Array.from(
