@@ -65,20 +65,21 @@ export abstract class Repository {
       }
       // An attribute of Core's own keeps its name, which conditions refer to.
       // A field in one is numbered: it could be named like another
-      // placeholder, or have a character that DynamoDB refuses in one.
+      // placeholder, or have a character that DynamoDB refuses in one. The
+      // prefix keeps clear of names a caller's own condition may use.
       const [attribute, ...fields] = key.split('.');
       expressionAttributeNames[`#${attribute}`] = attribute;
       const path = [`#${attribute}`];
       for (const field of fields) {
         if (!fieldPlaceholders.has(field)) {
-          fieldPlaceholders.set(field, `#field${fieldPlaceholders.size}`);
+          fieldPlaceholders.set(field, `#mr_f${fieldPlaceholders.size}`);
         }
         const placeholder = fieldPlaceholders.get(field) as string;
         expressionAttributeNames[placeholder] = field;
         path.push(placeholder);
       }
       const valuePlaceholder = fields.length
-        ? `:value${Object.keys(expressionAttributeValues).length}`
+        ? `:mr_v${Object.keys(expressionAttributeValues).length}`
         : `:${attribute}`;
 
       updateExpression += `${path.join('.')} = ${valuePlaceholder}`;

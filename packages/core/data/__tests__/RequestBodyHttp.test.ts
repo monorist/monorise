@@ -150,6 +150,21 @@ describe('field names in an update and its condition', () => {
     });
   });
 
+  it("keeps a caller's own placeholders apart from the update's", async () => {
+    await job({ status: 'open', left: 1 });
+    const updated = await container.entityRepository.updateEntity(
+      JOB,
+      `j${ids}`,
+      { data: { left: 2 } as never },
+      {
+        ConditionExpression: '#data.#field0 = :value0',
+        ExpressionAttributeNames: { '#data': 'data', '#field0': 'status' },
+        ExpressionAttributeValues: { ':value0': { S: 'open' } },
+      },
+    );
+    expect(updated.data).toEqual({ status: 'open', left: 2 });
+  });
+
   it('applies a deprecated constraint to such a field', async () => {
     await container.entityRepository.createEntity(
       'stock' as never,
