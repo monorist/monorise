@@ -1,5 +1,102 @@
 # monorise
 
+## 2.0.0-dev.19
+
+### Minor Changes
+
+- f257d38: A lookup by unique field can now read the latest write from React. Core accepts `?latest=true` on unique-field lookups (#445), but React couldn't send it: the service built the URL with no parameters, `useEntityByUniqueField` took no `latest`, and the store-level lookup wasn't exported. A plain lookup reads the unique value's copy, which Core updates a moment after each write, so a lookup right after a change kept returning the old copy.
+
+  - `refetch({ latest: true })` on `useEntityByUniqueField` reads the entity's latest write, strongly consistently. `refetch()` with no argument, and `onClick={refetch}`, work as before. The hook's own `latest: true` sets how it reads; as on `useEntity`, add `forceFetch: true` to force a read on mount.
+  - `getEntityByUniqueField(type, field, value, opts)` is exported. With `latest: true` it reads even when a copy is cached, and keeps the answer in the cache, as `getEntity` does.
+  - A latest lookup, or one to a `customUrl`, isn't shared with a lookup in flight to another endpoint or without `latest`.
+
+### Patch Changes
+
+- ac756ea: An entity's `updatedAt` now follows commit order, so copies, relationship links and clients no longer keep a stale version.
+
+  **The bug.** A write took its `updatedAt` from its Lambda's clock when it started. A write that started earlier could commit later: after a slower path (a strongly consistent read, a transaction moving unique values), or on a Lambda whose clock ran behind. The main item took its older stamp, and its `updatedAt` went backwards. Everything that keeps only the newer stamp then kept the version before it, until the entity changed again:
+
+  - the replicator's copies (list, tag, unique-value, email and relationship copies), refreshed only with a later stamp;
+  - relationship links, since the relationship processor uses the stamp as its event version;
+  - clients' newer-copy checks.
+
+  For example, a record published right after another write stayed listed as a draft.
+
+  **The fix.** Every write to an entity's main item (update, adjust, upsert, and a transaction's update and adjust) now adds `attribute_not_exists(updatedAt) OR updatedAt < :stamp` to its condition, and asks for the stored item when a condition fails. A write that lost only on its stamp waits a moment at random, stamps 1ms past the stored one, and writes again. Stored stamps rise in commit order, so every existing comparison agrees with it, with no change to stored data. A unique value's row is stamped as the main item is, so later writes refresh it.
+
+  No write fails where it didn't before. Under heavy contention on one entity, such as many concurrent adjustments to a counter, a write that still loses after five new stamps (a transaction: after two runs) is written without the stamp's condition, as before, and logs a warning. A stored `updatedAt` that isn't an ISO time never blocks a write. Creates, which have no stored stamp, are unchanged.
+
+- 00b9e3a: The devtool now answers only its own page and local programs. A request from another website, from another local app's page, or under a hostname other than `127.0.0.1` or `localhost` gets 403, so a site open in the same browser can't use the stage the devtool is connected to. A malformed URL gets 400 instead of stopping the devtool.
+- 4b53417: An ephemeral send over a feed's connection is no longer dropped before the feed has a socket. Typing right after opening a conversation sent before the feed's first ticket had arrived, and that signal went nowhere. The same happened to a send made after a drop: it went to the socket that had just closed. The feed now sends only over a connected socket. Otherwise, including while a socket is still opening, it holds the message, up to the latest 100, and sends it once a socket is connected, so a socket that never opens loses nothing. Held messages can therefore arrive late, after a reconnect. Held sends are dropped when the feed unmounts.
+
+  Also, the feed ignored nothing the socket manager reported before connecting: the manager reports `disconnected` as soon as a handler is added, which the feed took for a drop. Its first connect was counted as a failure and scheduled a retry, and a ticket renewal's socket was dropped as stale, so it never took over, and the old socket was left open. The feed now ignores states reported before it connects.
+
+- 8b6721e: API key policies now check the same request the route acts on.
+
+  - **Query parameters.** The route guards and the controllers read a parameter whose name is percent-encoded in different ways, so a scoped key's check could look at a different `query`, `chainEntityQuery` or `asEntity` than the one that ran. Both now read the first parameter whose decoded name matches.
+  - **Transaction types and IDs.** An `entityType`, `byEntityType` or `entityId` that isn't a string, such as `["order"]`, is refused with 400 `INVALID_ENTITY_TYPE` or `TRANSACTION_INVALID_OPERATION`. So is an update, adjust or delete without an `entityId`. `POST /entity/:type` answers 400 `API_VALIDATION_ERROR` to an `entityId` that isn't a string.
+
+  Requests that spell parameter names plainly and send string IDs, as `monorise/react` does, are unchanged.
+
+- e1891a7: A relationship removed by one update of a field and added back by the next is no longer lost when the two run close together. The removal was recorded at the time it ran rather than the time of its update, so a newer update already waiting looked older than it, and its relationship was silently not created. Older updates, and those older than a direct `deleteMutual`, still can't bring a removed relationship back.
+- fe9da89: An update of a relationship field no longer loses a relationship when another write touches it at the same moment. DynamoDB cancels one of the two writes, and the mutual processor took that for an out-of-date update: it reported success, and the relationship was never added or removed. The update is now retried, as it is after throttling, and goes to the dead-letter queue if it keeps failing. Updates that really are out of date are still skipped.
+- 58a1055: Updating a relationship field no longer rewrites the relationships it doesn't change. Adding one relationship to an entity with 100 used to write all 101; now it writes the new one.
+
+  - A relationship the update keeps is written only if its `mutualData` changes. Otherwise its `mutualUpdatedAt` stays as it was, and no `mutual.updated` live update is sent for it.
+  - When both entity types have a field for the same relationship, nothing changes: kept relationships are still given the update's `mutualUpdatedAt`, so an older update from the other side that arrives late can't remove them.
+  - The lock on an entity's relationships now remembers the last update it ran for 14 days after it's released, so an older update of the same field is skipped even if it's sent again from a dead-letter queue.
+
+- 14d6af8: Proxy rules now see every write a request makes, as Core will make it. A rules table may need a rule for an operation it wasn't asked about before; outside production, the proxy logs the rule to add.
+
+  - **Relationship fields with `toMutualIds`,** and values that aren't a list of IDs, are a relationship `create` without an `entityId`, since only Core knows the IDs. Before, no relationship `create` was described.
+  - **Relationship fields of an `asEntity` entity,** sent in the relationship's `mutualData`, are relationship `create`s too. A relationship field also uses its own `asEntity`, not that of another field to the same type.
+  - **IDs that aren't strings.** A transaction entry, or a `POST /entity/:type` body, with an `entityId` such as `["o1"]` is refused with 400. Before, its operation had no `entityId`. An update, adjust, delete or relationship entry without one is refused too.
+  - **Query parameters** are forwarded as the rules read them, so a percent-encoded name can't make Core read another value. A custom route's query string is still forwarded as sent.
+  - **`$where`** on an update is the operation's `where`, so a rule can refuse it.
+
+- 287a16d: React now remembers the server copies it gets from entity lists (`useEntities` and `listMore`), search results, live updates (`useEntityFeed` and `useEntitySocket`) and create responses, as it already did for writes, `getEntity`, tag lists and unique lookups. Before, a newer copy from one of those could be replaced by an older one read after it. For example, a live update showed version 3, then a forced `getEntity` read a lagging version 2 and replaced it.
+
+  Each of those reads now also stores only the newest copy, judged by the copy's own version against the cached one, including `useEntitySocket`'s own list reads (its first page, `fetchMore` and the refresh on reconnect) and a create response that arrives after a live update. A list keeps a cached copy only when it's newer than the one it read, where it used to always keep the cached copy. A local change keeps the version of the copy it was made on: a newer server copy replaces it, and an older one, such as a lagging search result, doesn't, as for the other reads. Lists and searches through a `customUrl` behave as before: a list keeps a cached copy over the endpoint's row, whose shape may be partial.
+
+- 7db89bc: The replication processor no longer loses failed records, and runs far less often.
+
+  - **Failed records are retried.** The processor reported records it couldn't replicate, but its stream subscription didn't tell Lambda to read that report, so the failed record and the rest of its batch were skipped, leaving copies stale. They're now retried up to 10 times, then sent to the replication dead-letter queue. A record that keeps failing holds up its stream shard until then.
+  - **One failing record no longer stops the others in its batch** from being replicated.
+  - **Entities with many copies replicate fully.** When an entity's copies took more than one page to list, the processor read the first page over and over until it timed out, and updated or deleted none of them.
+  - **Only writes to entities and mutuals invoke it.** Writes to tags, locks and copies, including its own, used to invoke it just to be ignored.
+
+  Upgrade both packages and redeploy. Copies that are already stale are corrected the next time their entity changes.
+
+- 615aee8: When an entity or relationship changes several times in quick succession, the replication processor copies only its last state. Each change used to be written to every copy in turn, even when a newer one was already in the same batch of stream records: five edits to an entity with 100 copies cost 500 writes, and now cost 100. A change followed by a delete in the same batch isn't copied at all. The search index is still updated for every change.
+- e4263ca: Search no longer keeps old data, or a deleted entity, when an entity changes twice in quick succession. The replication processor finds an entity's copies through an index that lags slightly, so it could miss a search row it had written a moment earlier: the row then kept the older data until the entity changed again, or stayed in the search index after the entity was deleted. It now works out the search rows' keys from the entity's words as well.
+- 3a3c6f0: Small fixes.
+
+  **Core**
+
+  - **Conditions:** a field whose condition clause is `undefined` is now skipped without leaving its attribute name behind. DynamoDB refused that unused name. An operator compared with `undefined` (`{ $eq: undefined }`) is a 400 invalid condition instead of a 500 from the marshaller, and so is a clause with no known operator (a typo such as `$gtt`, `$in`, or an array), which DynamoDB refused as an unused name.
+  - **Listings:** entity, tag and relationship listings read `limit` the same way: a whole number of zero or more, where 0, like none or an empty value, returns every item. Anything else, or a number above DynamoDB's largest (2³¹−1), is a 400. `limit=0` and `limit=abc` were 500s on the entity and tag listings, and `abc` on the relationship listing.
+  - **Transactions:**
+    - an update or adjust refuses a condition that isn't a condition name or `{ name, args }` (such as `''` or `null`), as the standalone routes do, instead of taking it for none;
+    - a failed read-back after the commit is now logged with the entity's type and ID.
+  - **Updates:** a key set to `undefined` in an update, such as a `mutualDataProcessor` result for a kept link, is left as it is, and the entity returned shows it unchanged. It used to fail the write.
+  - **Tags:** a tag whose entries have no group can be listed with no group, query or range. It answered `INVALID_QUERY`.
+
+  **Base**
+
+  - Condition comparison operators (`$gt`, `$lt`, `$gte`, `$lte`) take strings, such as ISO times, as well as numbers.
+
+  **React**
+
+  - **`updateLocalEntity`** merges into the entity's data instead of replacing it, so a partial update keeps the other fields.
+  - **Missing cache slice:** local and write actions no longer throw when the entity type has no cache slice yet: before `config()`, for a type the config doesn't name, or after an app empties `state.entity`.
+  - **Mutation hooks:** a hook given its own `requestKey` reports that key's loading and error state, so two hooks for one record don't share an error. That key is also the request's deduplication key, as it was: concurrent calls with the same key share one request, so give each submission its own key when each must be sent.
+  - **`useTaggedEntities`** reads again when only `customUrl` changes. A list read through another URL gets its own cache entry, and `updateLocalTaggedEntity` and `deleteLocalTaggedEntity` reach it as well as the default URL's.
+  - **`useEntityByUniqueField`** shows the entity for a type with no cache slice yet.
+
+- 494b079: The tag processor no longer runs for entity types without tags. Every create and update of any entity used to go through its queue and invoke it, just for it to find nothing to do.
+
+  `entity-created` and `entity-updated` events now carry `hasTags`, and the tag processor's rule skips those with `hasTags: false`. An event without it, such as one your own code publishes, is still delivered. Other rules on the bus aren't affected.
+
 ## 2.0.0-dev.18
 
 ### Patch Changes

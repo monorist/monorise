@@ -1,5 +1,77 @@
 # @monorise/core
 
+## 5.0.0-dev.15
+
+### Patch Changes
+
+- ac756ea: An entity's `updatedAt` now follows commit order, so copies, relationship links and clients no longer keep a stale version.
+
+  **The bug.** A write took its `updatedAt` from its Lambda's clock when it started. A write that started earlier could commit later: after a slower path (a strongly consistent read, a transaction moving unique values), or on a Lambda whose clock ran behind. The main item took its older stamp, and its `updatedAt` went backwards. Everything that keeps only the newer stamp then kept the version before it, until the entity changed again:
+
+  - the replicator's copies (list, tag, unique-value, email and relationship copies), refreshed only with a later stamp;
+  - relationship links, since the relationship processor uses the stamp as its event version;
+  - clients' newer-copy checks.
+
+  For example, a record published right after another write stayed listed as a draft.
+
+  **The fix.** Every write to an entity's main item (update, adjust, upsert, and a transaction's update and adjust) now adds `attribute_not_exists(updatedAt) OR updatedAt < :stamp` to its condition, and asks for the stored item when a condition fails. A write that lost only on its stamp waits a moment at random, stamps 1ms past the stored one, and writes again. Stored stamps rise in commit order, so every existing comparison agrees with it, with no change to stored data. A unique value's row is stamped as the main item is, so later writes refresh it.
+
+  No write fails where it didn't before. Under heavy contention on one entity, such as many concurrent adjustments to a counter, a write that still loses after five new stamps (a transaction: after two runs) is written without the stamp's condition, as before, and logs a warning. A stored `updatedAt` that isn't an ISO time never blocks a write. Creates, which have no stored stamp, are unchanged.
+
+- 8b6721e: API key policies now check the same request the route acts on.
+
+  - **Query parameters.** The route guards and the controllers read a parameter whose name is percent-encoded in different ways, so a scoped key's check could look at a different `query`, `chainEntityQuery` or `asEntity` than the one that ran. Both now read the first parameter whose decoded name matches.
+  - **Transaction types and IDs.** An `entityType`, `byEntityType` or `entityId` that isn't a string, such as `["order"]`, is refused with 400 `INVALID_ENTITY_TYPE` or `TRANSACTION_INVALID_OPERATION`. So is an update, adjust or delete without an `entityId`. `POST /entity/:type` answers 400 `API_VALIDATION_ERROR` to an `entityId` that isn't a string.
+
+  Requests that spell parameter names plainly and send string IDs, as `monorise/react` does, are unchanged.
+
+- e1891a7: A relationship removed by one update of a field and added back by the next is no longer lost when the two run close together. The removal was recorded at the time it ran rather than the time of its update, so a newer update already waiting looked older than it, and its relationship was silently not created. Older updates, and those older than a direct `deleteMutual`, still can't bring a removed relationship back.
+- fe9da89: An update of a relationship field no longer loses a relationship when another write touches it at the same moment. DynamoDB cancels one of the two writes, and the mutual processor took that for an out-of-date update: it reported success, and the relationship was never added or removed. The update is now retried, as it is after throttling, and goes to the dead-letter queue if it keeps failing. Updates that really are out of date are still skipped.
+- 58a1055: Updating a relationship field no longer rewrites the relationships it doesn't change. Adding one relationship to an entity with 100 used to write all 101; now it writes the new one.
+
+  - A relationship the update keeps is written only if its `mutualData` changes. Otherwise its `mutualUpdatedAt` stays as it was, and no `mutual.updated` live update is sent for it.
+  - When both entity types have a field for the same relationship, nothing changes: kept relationships are still given the update's `mutualUpdatedAt`, so an older update from the other side that arrives late can't remove them.
+  - The lock on an entity's relationships now remembers the last update it ran for 14 days after it's released, so an older update of the same field is skipped even if it's sent again from a dead-letter queue.
+
+- 7db89bc: The replication processor no longer loses failed records, and runs far less often.
+
+  - **Failed records are retried.** The processor reported records it couldn't replicate, but its stream subscription didn't tell Lambda to read that report, so the failed record and the rest of its batch were skipped, leaving copies stale. They're now retried up to 10 times, then sent to the replication dead-letter queue. A record that keeps failing holds up its stream shard until then.
+  - **One failing record no longer stops the others in its batch** from being replicated.
+  - **Entities with many copies replicate fully.** When an entity's copies took more than one page to list, the processor read the first page over and over until it timed out, and updated or deleted none of them.
+  - **Only writes to entities and mutuals invoke it.** Writes to tags, locks and copies, including its own, used to invoke it just to be ignored.
+
+  Upgrade both packages and redeploy. Copies that are already stale are corrected the next time their entity changes.
+
+- 615aee8: When an entity or relationship changes several times in quick succession, the replication processor copies only its last state. Each change used to be written to every copy in turn, even when a newer one was already in the same batch of stream records: five edits to an entity with 100 copies cost 500 writes, and now cost 100. A change followed by a delete in the same batch isn't copied at all. The search index is still updated for every change.
+- e4263ca: Search no longer keeps old data, or a deleted entity, when an entity changes twice in quick succession. The replication processor finds an entity's copies through an index that lags slightly, so it could miss a search row it had written a moment earlier: the row then kept the older data until the entity changed again, or stayed in the search index after the entity was deleted. It now works out the search rows' keys from the entity's words as well.
+- 3a3c6f0: Small fixes.
+
+  **Core**
+
+  - **Conditions:** a field whose condition clause is `undefined` is now skipped without leaving its attribute name behind. DynamoDB refused that unused name. An operator compared with `undefined` (`{ $eq: undefined }`) is a 400 invalid condition instead of a 500 from the marshaller, and so is a clause with no known operator (a typo such as `$gtt`, `$in`, or an array), which DynamoDB refused as an unused name.
+  - **Listings:** entity, tag and relationship listings read `limit` the same way: a whole number of zero or more, where 0, like none or an empty value, returns every item. Anything else, or a number above DynamoDB's largest (2³¹−1), is a 400. `limit=0` and `limit=abc` were 500s on the entity and tag listings, and `abc` on the relationship listing.
+  - **Transactions:**
+    - an update or adjust refuses a condition that isn't a condition name or `{ name, args }` (such as `''` or `null`), as the standalone routes do, instead of taking it for none;
+    - a failed read-back after the commit is now logged with the entity's type and ID.
+  - **Updates:** a key set to `undefined` in an update, such as a `mutualDataProcessor` result for a kept link, is left as it is, and the entity returned shows it unchanged. It used to fail the write.
+  - **Tags:** a tag whose entries have no group can be listed with no group, query or range. It answered `INVALID_QUERY`.
+
+  **Base**
+
+  - Condition comparison operators (`$gt`, `$lt`, `$gte`, `$lte`) take strings, such as ISO times, as well as numbers.
+
+  **React**
+
+  - **`updateLocalEntity`** merges into the entity's data instead of replacing it, so a partial update keeps the other fields.
+  - **Missing cache slice:** local and write actions no longer throw when the entity type has no cache slice yet: before `config()`, for a type the config doesn't name, or after an app empties `state.entity`.
+  - **Mutation hooks:** a hook given its own `requestKey` reports that key's loading and error state, so two hooks for one record don't share an error. That key is also the request's deduplication key, as it was: concurrent calls with the same key share one request, so give each submission its own key when each must be sent.
+  - **`useTaggedEntities`** reads again when only `customUrl` changes. A list read through another URL gets its own cache entry, and `updateLocalTaggedEntity` and `deleteLocalTaggedEntity` reach it as well as the default URL's.
+  - **`useEntityByUniqueField`** shows the entity for a type with no cache slice yet.
+
+- 494b079: The tag processor no longer runs for entity types without tags. Every create and update of any entity used to go through its queue and invoke it, just for it to find nothing to do.
+
+  `entity-created` and `entity-updated` events now carry `hasTags`, and the tag processor's rule skips those with `hasTags: false`. An event without it, such as one your own code publishes, is still delivered. Other rules on the bus aren't affected.
+
 ## 5.0.0-dev.14
 
 ### Patch Changes
