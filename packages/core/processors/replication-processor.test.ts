@@ -1,4 +1,5 @@
 import { TransactionConflictException } from '@aws-sdk/client-dynamodb';
+import { resolveSearchConfig } from '@monorise/base';
 import { describe, expect, it, vi } from 'vitest';
 import type { DependencyContainer } from '../services/DependencyContainer';
 import { handler } from './replication-processor';
@@ -168,5 +169,132 @@ describe('replication processor — batches', () => {
     const retry = await run({ query, updateItem }, records);
     expect(retry.batchItemFailures).toEqual([]);
     expect(keysOf(updateItem)).toEqual(['post#p1', 'post#p1']);
+  });
+
+  // Each record holds its item's full state, so of several changes to one
+  // item in a batch, only the last needs copying.
+  describe('with several changes to one item', () => {
+    const at = (id: string, SequenceNumber: string, title: string) => {
+      const record = modified(id, SequenceNumber);
+      return {
+        ...record,
+        dynamodb: {
+          ...record.dynamodb,
+          NewImage: {
+            ...record.dynamodb.NewImage,
+            data: { M: { title: { S: title } } },
+            updatedAt: { S: `2026-01-01T00:00:0${SequenceNumber}.000Z` },
+          },
+        },
+      };
+    };
+    const oneCopyEach = () =>
+      vi.fn(async (input: { ExpressionAttributeValues: any }) => ({
+        Items: [
+          {
+            PK: { S: `copy-of-${input.ExpressionAttributeValues[':R1PK'].S}` },
+            SK: { S: 'x' },
+          },
+        ],
+      }));
+    const written = (mock: ReturnType<typeof vi.fn>) =>
+      mock.mock.calls.map(([input]) => [
+        input.Key.PK.S,
+        input.ExpressionAttributeValues[':data'].M.title.S,
+      ]);
+
+    it('copies only the last, and each other item its own', async () => {
+      const query = oneCopyEach();
+      const updateItem = vi.fn().mockResolvedValue({});
+      const result = await run({ query, updateItem }, [
+        at('u1', '1', 'first'),
+        at('u2', '2', 'other'),
+        at('u1', '3', 'second'),
+        at('u1', '4', 'last'),
+      ]);
+
+      expect(result.batchItemFailures).toEqual([]);
+      expect(query).toHaveBeenCalledTimes(2);
+      expect(written(updateItem)).toEqual([
+        ['copy-of-user#u2', 'other'],
+        ['copy-of-user#u1', 'last'],
+      ]);
+    });
+
+    it('copies nothing for an item deleted later in the batch, and deletes its copies', async () => {
+      const updateItem = vi.fn().mockResolvedValue({});
+      const deleteItem = vi.fn().mockResolvedValue({});
+      const result = await run(
+        { query: oneCopyEach(), updateItem, deleteItem },
+        [
+          at('u1', '1', 'first'),
+          {
+            ...removed,
+            dynamodb: { ...removed.dynamodb, SequenceNumber: '2' },
+          },
+        ],
+      );
+
+      expect(result.batchItemFailures).toEqual([]);
+      expect(updateItem).not.toHaveBeenCalled();
+      expect(keysOf(deleteItem)).toEqual(['copy-of-user#u1']);
+    });
+
+    it('still deletes, then copies, for an item re-created and edited after its delete', async () => {
+      const updateItem = vi.fn().mockResolvedValue({});
+      const deleteItem = vi.fn().mockResolvedValue({});
+      await run({ query: oneCopyEach(), updateItem, deleteItem }, [
+        removed,
+        { ...at('u1', '2', 'again'), eventName: 'INSERT' },
+        at('u1', '3', 'edited'),
+      ]);
+
+      expect(keysOf(deleteItem)).toEqual(['copy-of-user#u1']);
+      expect(written(updateItem)).toEqual([['copy-of-user#u1', 'edited']]);
+      expect(deleteItem.mock.invocationCallOrder[0]).toBeLessThan(
+        updateItem.mock.invocationCallOrder[0],
+      );
+    });
+
+    it("syncs every change's search words", async () => {
+      const writeRows = vi.fn().mockResolvedValue(undefined);
+      const rename = (from: string, to: string, SequenceNumber: string) => {
+        const record = at('u1', SequenceNumber, to);
+        return {
+          ...record,
+          dynamodb: {
+            ...record.dynamodb,
+            OldImage: {
+              ...record.dynamodb.NewImage,
+              data: { M: { title: { S: from } } },
+            },
+          },
+        };
+      };
+      await handler({
+        coreTable: 'table',
+        dynamodbClient: {
+          query: oneCopyEach(),
+          updateItem: vi.fn().mockResolvedValue({}),
+        },
+        searchRepository: {
+          searchConfig: () =>
+            resolveSearchConfig({ fields: [{ field: 'title' }] }),
+          writeRows,
+        },
+      } as unknown as DependencyContainer)({
+        Records: [
+          rename('apple', 'banana', '1'),
+          rename('banana', 'cherry', '2'),
+        ],
+      } as never);
+
+      expect(
+        writeRows.mock.calls.map(([, add, remove]) => [add, remove]),
+      ).toEqual([
+        [['banana'], ['apple']],
+        [['cherry'], ['banana']],
+      ]);
+    });
   });
 });
