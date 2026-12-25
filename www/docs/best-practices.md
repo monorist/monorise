@@ -62,7 +62,7 @@ export const { GET, POST, PUT, PATCH, DELETE } = createProxyHandler({
 - **Auth at the edge** — validate JWTs, session tokens, or OAuth before forwarding to monorise
 - **Per-user rules** — the proxy checks whose records each user touches, while the key limits what the app can reach at all
 - **Rate limiting** — protect against abuse at the proxy layer
-- **Capped listings** — without a `limit`, a listing returns every record, and a chain query reads every hop in full. For users you don't trust, write rules that [require a `limit`](/proxy#operations); such a rule refuses chain queries too
+- **Capped listings** — without a `limit`, a listing returns every record, and a chain query reads every hop in full. For users you don't trust, write `list` rules, and `read` rules for relationships, that [require a `limit`](/proxy#operations). Such a relationship rule refuses chain queries through it too
 - **Bring your own auth** — the proxy pattern works with any auth provider (OpenAuth, AuthJs, Clerk, etc.) — just swap the `authenticate` function
 - **Easy backend testing** — since auth lives in the proxy and the API Gateway only checks `x-api-key`, you can test the backend directly using HTTP clients like Postman, VS Code REST Client, or kulala (Neovim) without dealing with auth flows. Just create different environments with the right base URL and API key:
 

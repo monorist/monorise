@@ -1124,3 +1124,39 @@ describe('parseOperations: every Core route', () => {
     }
   });
 });
+
+describe('parseOperations: requests larger than Core takes', () => {
+  const chain = (count: number) =>
+    parse(
+      'GET',
+      `/mutual/learner/l1/video?chainEntityQuery=${Array(count).fill('course').join(',')}`,
+    );
+  const transaction = (count: number) =>
+    parse('POST', '/transaction', {
+      operations: Array(count).fill({
+        operation: 'deleteEntity',
+        entityType: 'order',
+        entityId: 'o1',
+      }),
+    });
+
+  it('refuses a chain of more than 10 types', () => {
+    const longest = chain(10);
+    expect(longest.ok && longest.operations).toHaveLength(11);
+    expect(chain(11)).toEqual({
+      ok: false,
+      status: 400,
+      message: 'chainEntityQuery takes at most 10 entity types',
+    });
+  });
+
+  it('refuses a transaction of more than 100 operations', () => {
+    const longest = transaction(100);
+    expect(longest.ok && longest.operations).toHaveLength(100);
+    expect(transaction(101)).toEqual({
+      ok: false,
+      status: 400,
+      message: 'A transaction takes at most 100 operations',
+    });
+  });
+});
