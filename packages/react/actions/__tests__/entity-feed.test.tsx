@@ -102,10 +102,16 @@ const setup = (
     },
   }));
   const refetchMutuals = vi.fn().mockResolvedValue(undefined);
+  // Keeps the newest copy, as the core actions do; here it marks what it kept.
+  const receiveServerCopy = vi.fn(
+    (_type: unknown, copy: { data: object }) =>
+      ({ ...copy, data: { ...copy.data, kept: true } }) as never,
+  );
   const actions = initWebSocketActions(store, {
     listEntities: vi.fn(),
     listEntitiesByEntity: vi.fn(),
     refetchMutuals,
+    receiveServerCopy,
   });
   let ticket = 0;
   const pending = [...statuses];
@@ -131,6 +137,7 @@ const setup = (
   const refetched = () =>
     refetchMutuals.mock.calls.map(([by, type, id]) => `${by}/${id}/${type}`);
   return {
+    receiveServerCopy,
     hook,
     actions,
     store,
@@ -416,6 +423,48 @@ describe('useEntityFeed', () => {
 // With no shared socket (initializeWebSocketManager), useEphemeralSocket uses
 // the most recently mounted feed's connection, so an app with a feed needs no
 // second socket. How apps call either hook doesn't change.
+describe('a feed’s entity events', () => {
+  beforeEach(() => {
+    managers.length = 0;
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  // An event's copy is a server copy: remembered, and stored only as the
+  // newest, so a lagging read after it doesn't replace it.
+  it('stores the copy receiveServerCopy keeps', async () => {
+    const { store, receiveServerCopy } = setup();
+    await settle();
+    await act(async () => latest().emit('connected'));
+    const copy = {
+      entityType: 'channel',
+      entityId: 'c9',
+      data: { name: 'general' },
+      createdAt: T,
+      updatedAt: T,
+    };
+
+    await act(async () =>
+      latest().message({
+        type: 'entity.updated',
+        id: 'e1',
+        payload: { entityType: 'channel', entityId: 'c9', data: copy },
+      }),
+    );
+
+    expect(receiveServerCopy).toHaveBeenCalledWith('channel', copy, undefined);
+    expect(store.getState().entity.channel.dataMap.get('c9')?.data).toEqual({
+      name: 'general',
+      kept: true,
+    });
+  });
+});
+
 describe('useEphemeralSocket over a feed', () => {
   beforeEach(() => {
     managers.length = 0;

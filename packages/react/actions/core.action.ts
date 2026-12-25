@@ -231,6 +231,14 @@ const initCoreActions = (
         'entityId',
       );
 
+      // A list's copies are server copies, remembered as the other reads'
+      // are. Not from a customUrl, whose response may have any shape.
+      if (!opts.customUrl) {
+        for (const fetched of newEntityMap.values()) {
+          noteServerCopy(entityType, fetched);
+        }
+      }
+
       // Into the cache as it is now, so entities read or written while this
       // was in flight stay, and so do those outside a range.
       monoriseStore.setState(
@@ -238,10 +246,19 @@ const initCoreActions = (
           state.entity[entityType] ??= { dataMap: new Map() };
           const slice = state.entity[entityType];
           for (const [id, fetched] of newEntityMap) {
-            // A copy already cached is kept, as before; a range takes the
-            // server's, as it did when it replaced the cache.
-            if (skRange || !slice.dataMap.has(id)) {
-              slice.dataMap.set(id, fetched);
+            if (opts.customUrl) {
+              // A custom endpoint's rows may be partial and aren't server
+              // copies: as before, a copy already cached is kept, and a
+              // range takes the endpoint's.
+              if (skRange || !slice.dataMap.has(id)) {
+                slice.dataMap.set(id, fetched);
+              }
+            } else {
+              // The newest copy: a cached one stays only if it's newer.
+              slice.dataMap.set(
+                id,
+                newestCopy(entityType, fetched, slice.dataMap.get(id)),
+              );
             }
           }
           // A range read in full: what it didn't return in the range is gone.
@@ -298,14 +315,23 @@ const initCoreActions = (
         opts,
       );
 
+      if (!opts.customUrl) {
+        for (const fetched of result.data) noteServerCopy(entityType, fetched);
+      }
+
       monoriseStore.setState(
         produce((state) => {
-          entitySlice(state, entityType).isFirstFetched = true;
-          entitySlice(state, entityType).lastKey = result.lastKey;
-          for (const i in result.data) {
-            entitySlice(state, entityType).dataMap.set(
-              result.data[i].entityId,
-              result.data[i],
+          const slice = entitySlice(state, entityType);
+          slice.isFirstFetched = true;
+          slice.lastKey = result.lastKey;
+          for (const fetched of result.data) {
+            slice.dataMap.set(
+              fetched.entityId,
+              newestCopy(
+                entityType,
+                fetched,
+                slice.dataMap.get(fetched.entityId),
+              ),
             );
           }
         }),
@@ -341,14 +367,24 @@ const initCoreActions = (
       const { data: result } = await entityService.searchEntities(query, opts);
       if (latestSearchQueries.get(entityType) !== query) return;
 
+      // A search reads an index that lags writes. Its results are server
+      // copies, remembered as the other reads' are (not from a customUrl),
+      // and each is shown as the newest copy, judged by the row's own
+      // version against the cached copy, so a local change made on a newer
+      // copy stays.
+      const found = result.data as CreatedEntity<Entity>[];
+      if (!opts.customUrl) {
+        for (const copy of found) noteServerCopy(entityType, copy);
+      }
       monoriseStore.setState(
         produce((state) => {
-          applySearchResults(
-            state,
-            entityType,
-            query,
-            result.data as CreatedEntity<Entity>[],
-          );
+          const dataMap = state.entity[entityType]?.dataMap;
+          const results = opts.customUrl
+            ? found
+            : found.map((copy) =>
+                newestCopy(entityType, copy, dataMap?.get(copy.entityId)),
+              );
+          applySearchResults(state, entityType, query, results);
         }),
       );
     } catch (err) {
@@ -794,10 +830,19 @@ const initCoreActions = (
 
     try {
       const { data } = await entityService.createEntity(entity, opts);
+      if (!opts.customUrl) noteServerCopy(entityType, data);
 
       monoriseStore.setState(
         produce((state) => {
-          entitySlice(state, entityType).dataMap.set(data.entityId, data);
+          // The newest copy: a live event for the entity can arrive before
+          // this response.
+          const { dataMap } = entitySlice(state, entityType);
+          dataMap.set(
+            data.entityId,
+            opts.customUrl
+              ? data
+              : newestCopy(entityType, data, dataMap.get(data.entityId)),
+          );
 
           reconcileTaggedEntityStore(state, entityType, data.entityId, data);
 
@@ -986,6 +1031,28 @@ const initCoreActions = (
     return known && versionOf(known) > versionOf(copy)
       ? (known as unknown as C)
       : copy;
+  };
+  // The copy to store for a server copy just read: the newer of it and the
+  // newest server copy, unless the cached copy is newer still. A local change
+  // keeps the version of the copy it was made on, so the next server copy
+  // read after it replaces it, as documented.
+  const newestCopy = <C extends CreatedEntity<Entity>>(
+    entityType: Entity,
+    copy: C,
+    cached?: C,
+  ): C => {
+    const newest = keepNewer(entityType, copy);
+    return cached && isNewerEntity(cached, copy) ? cached : newest;
+  };
+  // A server copy from elsewhere, such as a live event: remembered, and
+  // returned as the copy to store. The WebSocket hooks call it.
+  const receiveServerCopy = <C extends CreatedEntity<Entity>>(
+    entityType: Entity,
+    copy: C,
+    cached?: C,
+  ): C => {
+    noteServerCopy(entityType, copy);
+    return newestCopy(entityType, copy, cached);
   };
 
   // Copies an entity's `.data` into every loaded mutual list it appears in
@@ -3212,6 +3279,7 @@ const initCoreActions = (
     upsertEntity,
     getEntity,
     getEntityByUniqueField,
+    receiveServerCopy,
     editEntity,
     adjustEntity,
     deleteEntity,

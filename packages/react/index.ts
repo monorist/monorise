@@ -73,6 +73,8 @@ const initMonorise = () => {
   const websocketActions = initWebSocketActions(store, {
     // The feed refills the lists it follows with the same read as `refetch`.
     refetchMutuals: coreActions.refetchMutuals,
+    // An entity event's copy is remembered and kept only as the newest.
+    receiveServerCopy: coreActions.receiveServerCopy,
     listEntities: async (entityType, params) => {
       const { data } = await coreService
         .makeEntityService(entityType)
