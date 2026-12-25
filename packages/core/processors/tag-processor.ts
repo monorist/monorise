@@ -197,10 +197,10 @@ export const handler =
         const owner = await takeOrMark();
         if (owner === undefined) continue;
 
-        const writeTags = async () => {
-          // An eventually consistent read can also miss a just-created entity.
-          // Only acknowledge a missing entity after reading its canonical row.
-          const entity = await container.entityRepository
+        // An eventually consistent read can also miss a just-created entity.
+        // Only acknowledge a missing entity after reading its canonical row.
+        const readEntity = () =>
+          container.entityRepository
             .getEntity(entityType, entityId, { consistentRead: true })
             .catch((err: unknown) => {
               if (
@@ -211,9 +211,13 @@ export const handler =
               }
               throw err;
             });
+
+        const writeTags = async () => {
+          const entity = await readEntity();
           if (!entity) return;
           errorContext.entity = entity;
 
+          const added: (Tag & { tagName: string })[] = [];
           for (const { name, processor } of tagConfigs) {
             errorContext.tagName = name;
             const existingTags = await tagRepository.getExistingTags({
@@ -232,7 +236,23 @@ export const handler =
             errorContext.diff = diff;
 
             await batchUpdateTags({ container, tagName: name, entity, diff });
+            added.push(...diff.new.map((tag) => ({ ...tag, tagName: name })));
           }
+          if (!added.length) return;
+
+          // The new rows hold the entity as it was read above. If it has
+          // changed or been deleted since, the replicator may have run for
+          // that before the rows existed, and that change's own event leaves
+          // the tags it keeps as they are.
+          const latest = await readEntity();
+          if (latest?.updatedAt === entity.updatedAt) return;
+          await Promise.all(
+            added.map((tag) =>
+              latest
+                ? tagRepository.refreshTag({ ...tag, entity: latest })
+                : tagRepository.deleteTag({ ...tag, entityType, entityId }),
+            ),
+          );
         };
 
         try {

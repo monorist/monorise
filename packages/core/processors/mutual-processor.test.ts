@@ -200,7 +200,30 @@ function buildContainer(
         { Put: { TableName: 'test', Item: { tag: 'mutual-2' } } },
         { Put: { TableName: 'test', Item: { tag: 'mutual-3' } } },
       ]),
-    createMutual: vi.fn().mockResolvedValue(undefined),
+    // The link it wrote, as the repository returns it.
+    createMutual: vi.fn(
+      async (
+        byEntityType,
+        byEntityId,
+        byData,
+        entityType,
+        entityId,
+        data,
+        mutualData,
+        opts,
+      ) => ({
+        byEntityType,
+        byEntityId,
+        byData,
+        entityType,
+        entityId,
+        data,
+        mutualData,
+        createdAt: opts?.createAndUpdateDatetime?.toISOString(),
+      }),
+    ),
+    refreshCopy: vi.fn().mockResolvedValue(undefined),
+    removeLink: vi.fn().mockResolvedValue(undefined),
     updateMutual: vi.fn().mockResolvedValue(undefined),
   };
   const dynamodbClient = {

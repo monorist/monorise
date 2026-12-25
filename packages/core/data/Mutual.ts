@@ -520,6 +520,93 @@ export class MutualRepository extends Repository {
   }
 
   /**
+   * Rewrites a new link's copy of one of its entities. Only while the copy is
+   * as the link was created, or older than the entity: one the replicator has
+   * refreshed since is left alone, as is one that has the data already, or a
+   * deleted link. The copy's `updatedAt` never goes back, so
+   * readers that keep the newer copy take this one.
+   */
+  async refreshCopy<
+    B extends Entity,
+    T extends Entity,
+    M extends Record<string, unknown>,
+  >(
+    link: Mutual<B, T, M>,
+    // Whose data: the linked entity's, or the one it's linked from.
+    side: 'entity' | 'byEntity',
+    entity: { data: unknown; updatedAt?: string },
+  ): Promise<void> {
+    const linkedAt = link.createdAt ?? '';
+    const entityStamp = entity.updatedAt ?? '';
+    const afterLink = new Date(Date.parse(linkedAt) + 1).toISOString();
+    const [PK, SK] =
+      side === 'entity'
+        ? [link.byFullEntityId, link.fullEntityId]
+        : [link.fullEntityId, link.byFullEntityId];
+
+    try {
+      await this.dynamodbClient.updateItem({
+        TableName: this.TABLE_NAME,
+        Key: { PK: { S: PK }, SK: { S: SK } },
+        UpdateExpression: 'SET #data = :data, #updatedAt = :updatedAt',
+        ConditionExpression:
+          'attribute_exists(PK) AND attribute_not_exists(#expiresAt) AND #data <> :data AND (#updatedAt = :linkedAt OR #updatedAt < :entityStamp)',
+        ExpressionAttributeNames: {
+          '#data': 'data',
+          '#updatedAt': 'updatedAt',
+          '#expiresAt': 'expiresAt',
+        },
+        ExpressionAttributeValues: marshall(
+          {
+            ':data': entity.data,
+            ':updatedAt': entityStamp > afterLink ? entityStamp : afterLink,
+            ':linkedAt': linkedAt,
+            ':entityStamp': entityStamp,
+          },
+          { removeUndefinedValues: true },
+        ),
+      });
+    } catch (err) {
+      if ((err as Error)?.name !== 'ConditionalCheckFailedException') throw err;
+    }
+  }
+
+  /**
+   * Removes a link whose entity is gone, as the replicator does when it finds
+   * the link after the entity's delete. Each row goes on its own, and only
+   * while it's still this link's: some may be gone, or the pair linked again.
+   */
+  async removeLink<
+    B extends Entity,
+    T extends Entity,
+    M extends Record<string, unknown>,
+  >(link: Mutual<B, T, M>): Promise<void> {
+    await Promise.all(
+      [
+        link.mainKeys(),
+        { PK: { S: link.byFullEntityId }, SK: { S: link.fullEntityId } },
+        { PK: { S: link.fullEntityId }, SK: { S: link.byFullEntityId } },
+      ].map((Key) =>
+        this.dynamodbClient
+          .deleteItem({
+            TableName: this.TABLE_NAME,
+            Key,
+            ConditionExpression: '#mutualId = :mutualId',
+            ExpressionAttributeNames: { '#mutualId': 'mutualId' },
+            ExpressionAttributeValues: {
+              ':mutualId': { S: link.mutualId as string },
+            },
+          })
+          .catch((err: unknown) => {
+            if ((err as Error)?.name !== 'ConditionalCheckFailedException') {
+              throw err;
+            }
+          }),
+      ),
+    );
+  }
+
+  /**
    * @description Resolves the live mutual and builds the TransactWriteItems that update its
    * `mutualData` on all three records, without writing them. `updateMutual` writes them on their
    * own; `TransactionService` folds them into a larger transaction. Throws `MUTUAL_IS_UNDEFINED`
