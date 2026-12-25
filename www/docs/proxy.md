@@ -353,6 +353,7 @@ An allowed result also has the `caller`, `session` and `operations`; a refused o
 | 401 | `authenticate`'s response, or `{ code: 'UNAUTHORIZED' }` | Proxy | No caller matches the request |
 | 404 | `{ code: 'NOT_FOUND' }` | Proxy | A path Core doesn't serve, or outside `basePath` |
 | 400 | `{ code: 'BAD_REQUEST' }` | Proxy | A body that isn't JSON, a malformed transaction, an `entityId` that isn't a string, or a path with an empty segment or an encoded `/` |
+| 403 | `{ code: 'CROSS_SITE_REQUEST' }` | Proxy | A write from another origin that isn't sent as `application/json` (see [below](#requests-from-other-sites)) |
 | 403 | `{ code: 'FORBIDDEN', message: "No proxy rule for delete on 'order'" }` | Proxy | No rule matches an operation |
 | 403 | `{ code: 'FORBIDDEN', message: "Proxy rule refused delete on 'order'" }` | Proxy | A rule didn't return `true` |
 | 500 | `{ code: 'PROXY_MISCONFIGURED' }` | Proxy | The caller has no key, or Core has no URL |
@@ -363,6 +364,15 @@ An allowed result also has the `caller`, `session` and `operations`; a refused o
 The proxy forwards only `content-type`, `accept`, `accept-language` and `x-request-id`, and sets `x-api-key` itself. Cookies, `authorization`, and any key the browser sends never reach Core.
 
 Every response carries `cache-control: private, no-store` unless Core set its own. A response depends on who asked, so a CDN in front of the app must never serve it to the next user of the same URL.
+
+### Requests from other sites
+
+A page on another site can make a visitor's browser send your app a form, plain text or an empty `POST`, with the visitor's cookies if they allow it. The proxy refuses those writes to Core's own routes. JSON from another origin is still taken, since a browser sends it only after your app's CORS settings allow it. Servers, and pages of your own origin, are unaffected.
+
+Two things stay yours:
+
+- **Cookies.** Set `SameSite=Lax` or `Strict` on the session cookie.
+- **Custom routes.** `/app/*` still takes other bodies from other sites, for uses such as payment callbacks. A custom route that acts on the visitor's session should check the request's origin in its rule.
 
 ## Moving from `proxy-request.ts`
 

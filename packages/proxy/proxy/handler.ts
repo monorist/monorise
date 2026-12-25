@@ -128,6 +128,30 @@ const callbackThrew = (what: string, error: unknown) => {
   return proxyError(`${what} threw`);
 };
 
+/**
+ * True for a write another site may have made with the visitor's cookies, with
+ * no say from this app. A browser asks first (a CORS preflight) before it sends
+ * JSON across sites, but not before a form, plain text, or a POST with no body.
+ */
+const isUnaskedCrossSiteWrite = (request: Request, url: URL): boolean => {
+  if (['GET', 'HEAD', 'OPTIONS'].includes(request.method)) return false;
+  const { headers } = request;
+  const type = headers.get('content-type')?.split(';')[0].trim().toLowerCase();
+  if (type === 'application/json') return false;
+
+  const site = headers.get('sec-fetch-site');
+  if (site) return site !== 'same-origin' && site !== 'none';
+  // Older browsers send only the origin. Servers send neither.
+  const origin = headers.get('origin');
+  if (!origin) return false;
+  const hosts = [
+    url.host,
+    headers.get('host'),
+    headers.get('x-forwarded-host'),
+  ];
+  return !hosts.some((host) => host && origin.endsWith(`://${host}`));
+};
+
 const unauthorized = () =>
   json(401, { code: 'UNAUTHORIZED', message: 'Unauthorized' });
 
@@ -267,6 +291,14 @@ export const createProxyHandler = <Session = unknown>(
       });
     }
     const path = url.pathname.slice(basePath.length) || '/';
+    // A custom route may take a cross-site form, such as a payment callback.
+    if (!path.startsWith('/app/') && isUnaskedCrossSiteWrite(request, url)) {
+      return json(403, {
+        code: 'CROSS_SITE_REQUEST',
+        message:
+          'A write from another origin must send content-type: application/json',
+      });
+    }
     const text = body ? new TextDecoder().decode(body) : '';
     let parsed: unknown;
     if (text.trim()) {
