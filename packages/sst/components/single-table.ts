@@ -113,11 +113,22 @@ export class SingleTable {
         link: [this.table, this.dlq],
       },
       {
+        // The handler acts only on entities' and mutuals' canonical rows.
+        // Without the filter, every other write invokes it too, its own
+        // writes to replicas included.
+        filters: [
+          { dynamodb: { Keys: { SK: { S: [{ prefix: '#METADATA#' }] } } } },
+        ],
         transform: {
           eventSourceMapping: {
             startingPosition: 'LATEST',
+            // Lambda reads the handler's batchItemFailures only with this;
+            // without it, a failed record counts as processed.
+            functionResponseTypes: ['ReportBatchItemFailures'],
             bisectBatchOnFunctionError: true,
-            maximumRetryAttempts: 1,
+            // Rides out brief throttling. A record that keeps failing holds
+            // up its shard until these run out, then goes to the DLQ.
+            maximumRetryAttempts: 10,
             destinationConfig: {
               onFailure: {
                 destinationArn: this.dlq.arn,

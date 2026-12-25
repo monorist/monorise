@@ -1,4 +1,8 @@
-import { ConditionalCheckFailedException } from '@aws-sdk/client-dynamodb';
+import {
+  ConditionalCheckFailedException,
+  type DynamoDB,
+  type QueryCommandInput,
+} from '@aws-sdk/client-dynamodb';
 import type {
   AttributeValue,
   _Record as DynamoDBStreamEvent,
@@ -11,6 +15,23 @@ import {
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
 import type { DependencyContainer } from '../services/DependencyContainer';
 import { syncSearchIndex } from './search-index-processor';
+
+/** Every item the query matches, from all of its pages. */
+const queryAll = async (dynamodbClient: DynamoDB, query: QueryCommandInput) => {
+  const items: Record<string, AttributeValue>[] = [];
+  let lastKey: Record<string, AttributeValue> | undefined;
+
+  do {
+    const page = await dynamodbClient.query({
+      ...query,
+      ...(lastKey && { ExclusiveStartKey: lastKey }),
+    });
+    for (const item of page.Items ?? []) items.push(item);
+    lastKey = page.LastEvaluatedKey;
+  } while (lastKey);
+
+  return items;
+};
 
 export const handler =
   (container: DependencyContainer) =>
@@ -113,23 +134,12 @@ export const handler =
           errorContext.updateExpession = updateExpession;
 
           // retrieve all to be replicated items
-          let toBeReplicatedItems: Record<string, AttributeValue>[] = [];
-          let lastKey;
-
-          do {
-            const queryResult = await dynamodbClient.query({
-              TableName,
-              IndexName: targetIndexName,
-              KeyConditionExpression: `#${targetRPK} = :${targetRPK}`,
-              ...queryExpression,
-            });
-
-            toBeReplicatedItems = [
-              ...toBeReplicatedItems,
-              ...(queryResult.Items || []),
-            ];
-            lastKey = queryResult.LastEvaluatedKey;
-          } while (lastKey);
+          const toBeReplicatedItems = await queryAll(dynamodbClient, {
+            TableName,
+            IndexName: targetIndexName,
+            KeyConditionExpression: `#${targetRPK} = :${targetRPK}`,
+            ...queryExpression,
+          });
           errorContext.toBeReplicatedItems = toBeReplicatedItems;
 
           const updatePromises = toBeReplicatedItems.map((item) => {
@@ -184,25 +194,17 @@ export const handler =
             targetIndexName = MUTUAL_REPLICATION_INDEX;
           }
 
-          let itemsToDelete: Record<string, AttributeValue>[] = [];
-          let lastKey;
-
-          do {
-            const queryResult = await dynamodbClient.query({
-              TableName,
-              IndexName: targetIndexName,
-              KeyConditionExpression: `#${targetRPK} = :${targetRPK}`,
-              ExpressionAttributeNames: {
-                [`#${targetRPK}`]: targetRPK,
-              },
-              ExpressionAttributeValues: {
-                [`:${targetRPK}`]: removedKeys.PK,
-              },
-            });
-
-            itemsToDelete = [...itemsToDelete, ...(queryResult.Items || [])];
-            lastKey = queryResult.LastEvaluatedKey;
-          } while (lastKey);
+          const itemsToDelete = await queryAll(dynamodbClient, {
+            TableName,
+            IndexName: targetIndexName,
+            KeyConditionExpression: `#${targetRPK} = :${targetRPK}`,
+            ExpressionAttributeNames: {
+              [`#${targetRPK}`]: targetRPK,
+            },
+            ExpressionAttributeValues: {
+              [`:${targetRPK}`]: removedKeys.PK,
+            },
+          });
 
           const mutualsToDelete = Array.from(
             new Set(
@@ -265,13 +267,13 @@ export const handler =
           JSON.stringify(errorContext, null, 2),
         );
 
+        // Lambda retries the batch from the earliest failure, so the records
+        // after it run again, in order, which is safe. They still run now: if
+        // this one keeps failing until its retries run out, Lambda can give
+        // up on them along with it.
         batchItemFailures.push({
           itemIdentifier: record.dynamodb?.SequenceNumber || '',
         });
-
-        // immediately return to prevent processing the rest
-        // because stream will restart from this point again
-        return { batchItemFailures };
       }
     }
 

@@ -125,3 +125,32 @@ describe('MonoriseCore event delivery', () => {
     }
   });
 });
+
+describe("MonoriseCore's replicator", () => {
+  const subscription = () => {
+    new MonoriseCore('core');
+    const call = calls.find(
+      (c) =>
+        c.kind === 'sst.aws.Dynamo' &&
+        c.method === 'subscribe' &&
+        c.args[0] === 'core-core-replicator',
+    );
+    return call?.args[2];
+  };
+
+  it('has Lambda retry the records the handler reports as failed', () => {
+    const mapping = subscription().transform.eventSourceMapping;
+
+    // Without it Lambda ignores batchItemFailures and skips those records.
+    expect(mapping.functionResponseTypes).toEqual(['ReportBatchItemFailures']);
+    expect(mapping.maximumRetryAttempts).toBe(10);
+    expect(mapping.destinationConfig.onFailure.destinationArn).toBeDefined();
+  });
+
+  it('is invoked only for canonical rows, whatever happened to them', () => {
+    // No eventName: inserts update the search index, and removes delete copies.
+    expect(subscription().filters).toEqual([
+      { dynamodb: { Keys: { SK: { S: [{ prefix: '#METADATA#' }] } } } },
+    ]);
+  });
+});
