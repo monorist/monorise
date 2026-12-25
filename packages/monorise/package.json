@@ -28,6 +28,10 @@
       "types": "./dist/core/index.d.ts",
       "require": "./dist/core/index.js"
     },
+    "./core/handlers/*": {
+      "import": "./dist/core/handlers/*.js",
+      "types": "./dist/core/handlers/*.d.ts"
+    },
     "./react": {
       "import": "./dist/react/index.js",
       "types": "./dist/react/index.d.ts",

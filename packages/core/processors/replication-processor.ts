@@ -14,10 +14,7 @@ import {
 } from '../configs/service.config';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
 import type { DependencyContainer } from '../services/DependencyContainer';
-import {
-  searchRowsToReplicate,
-  syncSearchIndex,
-} from './search-index-processor';
+import { searchRowsToReplicate, syncSearchIndex } from './search-index-sync';
 
 /** Every item the query matches, from all of its pages. */
 const queryAll = async (dynamodbClient: DynamoDB, query: QueryCommandInput) => {

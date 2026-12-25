@@ -128,12 +128,14 @@ export default {};
   const allowedEntityEntries: string[] = [];
   const entityWithEmailAuthEntries: string[] = [];
   const analyticsConfigs: AnalyticsConfig[] = [];
-  const apiKeyTypeEntities: Parameters<typeof apiKeyTypeDeclarations>[0] =
-    [];
+  const apiKeyTypeEntities: Parameters<typeof apiKeyTypeDeclarations>[0] = [];
   const searchConfigs: { name: string; search?: unknown }[] = [];
 
   // Map of normalized pair key → first seen mutualRef for duplicate detection
-  const seenMutualPairs = new Map<string, { mutualRef: any; file: string; fieldKey: string }>();
+  const seenMutualPairs = new Map<
+    string,
+    { mutualRef: any; file: string; fieldKey: string }
+  >();
 
   const relativePathToConfigDir = path.relative(monoriseOutputDir, configDir);
   const importPathPrefix = relativePathToConfigDir
@@ -197,7 +199,9 @@ export default {};
 
     // Check each mutual config, and the pairs they're wired for
     if (config.mutual?.mutualFields) {
-      for (const [fieldKey, fieldConfig] of Object.entries(config.mutual.mutualFields) as [string, any][]) {
+      for (const [fieldKey, fieldConfig] of Object.entries(
+        config.mutual.mutualFields,
+      ) as [string, any][]) {
         // Entered whenever there's something to validate: either a `mutualDataSchema` (the
         // common case) or an `asEntity` (which — when the config was actually built through
         // createMutualConfig — always implies a derived `mutualDataSchema` too, but a hand-rolled
@@ -205,7 +209,10 @@ export default {};
         // alone (as before) let exactly that hand-rolled shape — `asEntity` set,
         // `mutualDataSchema` entirely omitted — skip this whole block silently, with no
         // build-time error. The check immediately below closes that gap.
-        if (fieldConfig.mutual?.mutualDataSchema || fieldConfig.mutual?.asEntity) {
+        if (
+          fieldConfig.mutual?.mutualDataSchema ||
+          fieldConfig.mutual?.asEntity
+        ) {
           const targetName = fieldConfig.entityType as string;
 
           // A hand-rolled `MutualConfig` object (bypassing `createMutualConfig`) can set
@@ -215,13 +222,16 @@ export default {};
           // reaching here with `asEntity` but no `mutualDataSchema` could only have been built by
           // hand. Every check below assumes `mutualDataSchema` exists, so this must fire before
           // any of them run.
-          if (fieldConfig.mutual.asEntity && !fieldConfig.mutual.mutualDataSchema) {
+          if (
+            fieldConfig.mutual.asEntity &&
+            !fieldConfig.mutual.mutualDataSchema
+          ) {
             throw new Error(
               `Mutual config has 'asEntity' set but 'mutualDataSchema' is missing in ${file} ` +
-              `(field: ${fieldKey}): when built through createMutualConfig, mutualDataSchema is ` +
-              `always derived automatically from asEntity.finalSchema. This config was built by ` +
-              `hand, bypassing that factory — use createMutualConfig instead of constructing the ` +
-              `MutualConfig object directly.`,
+                `(field: ${fieldKey}): when built through createMutualConfig, mutualDataSchema is ` +
+                `always derived automatically from asEntity.finalSchema. This config was built by ` +
+                `hand, bypassing that factory — use createMutualConfig instead of constructing the ` +
+                `MutualConfig object directly.`,
             );
           }
 
@@ -243,8 +253,8 @@ export default {};
           ) {
             throw new Error(
               `Mutual config has both 'asEntity' and an independently-authored 'mutualDataSchema' ` +
-              `in ${file} (field: ${fieldKey}): when 'asEntity' is set, mutualDataSchema is derived ` +
-              `automatically from asEntity.finalSchema — remove one of them.`,
+                `in ${file} (field: ${fieldKey}): when 'asEntity' is set, mutualDataSchema is derived ` +
+                `automatically from asEntity.finalSchema — remove one of them.`,
             );
           }
 
@@ -260,7 +270,7 @@ export default {};
           ) {
             throw new Error(
               `Mutual config entities mismatch in ${file} (field: ${fieldKey}): ` +
-              `declared entities [${declaredEntities.join(', ')}] but wired as [${config.name}, ${targetName}].`,
+                `declared entities [${declaredEntities.join(', ')}] but wired as [${config.name}, ${targetName}].`,
             );
           }
 
@@ -270,11 +280,15 @@ export default {};
           if (existing && existing.mutualRef !== fieldConfig.mutual) {
             throw new Error(
               `Conflicting mutual configs for entity pair [${config.name}, ${targetName}]: ` +
-              `found in ${file} (field: ${fieldKey}) and ${existing.file} (field: ${existing.fieldKey}). ` +
-              `Use the same createMutualConfig instance for both sides.`,
+                `found in ${file} (field: ${fieldKey}) and ${existing.file} (field: ${existing.fieldKey}). ` +
+                `Use the same createMutualConfig instance for both sides.`,
             );
           }
-          seenMutualPairs.set(pairKey, { mutualRef: fieldConfig.mutual, file, fieldKey });
+          seenMutualPairs.set(pairKey, {
+            mutualRef: fieldConfig.mutual,
+            file,
+            fieldKey,
+          });
         }
       }
     }
@@ -421,7 +435,9 @@ export async function generateHandleFile(
 
   // Detect whether the consumer uses the combined 'monorise' package or scoped '@monorise/*' packages
   const usesCombinedPackage = detectCombinedPackage(projectRoot);
-  const coreImportPath = usesCombinedPackage ? 'monorise/core' : '@monorise/core';
+  const coreImportPath = usesCombinedPackage
+    ? 'monorise/core'
+    : '@monorise/core';
   const apiKeyPolicies = apiKeyPoliciesHandleParts(
     monoriseOutputDir,
     apiKeysPath,
@@ -455,7 +471,166 @@ export const wsBroadcast = coreFactory.wsBroadcast;
   fs.writeFileSync(handleOutputPath, combinedContent);
   console.log('Successfully generated handle.ts!');
 
+  generateFunctionEntries(
+    monoriseOutputDir,
+    usesCombinedPackage ? 'monorise/core' : '@monorise/core',
+    customRoutesPath && path.resolve(projectRoot, customRoutesPath),
+    apiKeysPath,
+  );
+
   return handleOutputPath;
+}
+
+/**
+ * One entry file per function in `.monorise/handlers/`, each importing only
+ * its own Core entry, so a function's bundle carries only what it runs (the
+ * analytics SDK clients only in analytics functions, the app's routes only
+ * in the app's). MonoriseCore points each function here. handle.ts still
+ * exports every handler, for anything that points at it.
+ */
+export function generateFunctionEntries(
+  monoriseOutputDir: string,
+  coreImportPath: string,
+  customRoutesPath: string | undefined,
+  apiKeysPath: string | undefined,
+): string[] {
+  const handlersDir = path.join(monoriseOutputDir, 'handlers');
+  fs.mkdirSync(handlersDir, { recursive: true });
+
+  const policies = apiKeyPoliciesHandleParts(handlersDir, apiKeysPath);
+  const configImports = [
+    "import config from '../config';",
+    policies.importLine,
+  ].filter(Boolean);
+  const routesImport = customRoutesPath
+    ? `import routes from '${relativeImport(handlersDir, customRoutesPath)}';`
+    : '';
+
+  // file name: [Core entry, export, the handler it builds, extra imports]
+  const entries: Record<string, [string, string, string, string[]]> = {
+    app: [
+      'app',
+      'createAppHandler',
+      `createAppHandler(${policies.coreFactoryArg}${routesImport ? ', { routes }' : ''})`,
+      [...configImports, routesImport].filter(Boolean),
+    ],
+    mutual: [
+      'mutual',
+      'createMutualHandler',
+      `createMutualHandler(${policies.coreFactoryArg})`,
+      configImports,
+    ],
+    tag: [
+      'tag',
+      'createTagHandler',
+      `createTagHandler(${policies.coreFactoryArg})`,
+      configImports,
+    ],
+    tree: [
+      'tree',
+      'createTreeHandler',
+      `createTreeHandler(${policies.coreFactoryArg})`,
+      configImports,
+    ],
+    replication: [
+      'replication',
+      'createReplicationHandler',
+      `createReplicationHandler(${policies.coreFactoryArg})`,
+      configImports,
+    ],
+    'search-reindex': [
+      'search-reindex',
+      'createSearchReindexHandler',
+      `createSearchReindexHandler(${policies.coreFactoryArg})`,
+      configImports,
+    ],
+    'ws-connect': [
+      'websocket',
+      'createWsConnect',
+      `createWsConnect(${policies.coreFactoryArg})`,
+      configImports,
+    ],
+    'ws-disconnect': [
+      'websocket',
+      'createWsDisconnect',
+      `createWsDisconnect(${policies.coreFactoryArg})`,
+      configImports,
+    ],
+    'ws-default': [
+      'websocket',
+      'createWsDefault',
+      `createWsDefault(${policies.coreFactoryArg})`,
+      configImports,
+    ],
+    'ws-broadcast': [
+      'websocket',
+      'createWsBroadcast',
+      `createWsBroadcast(${policies.coreFactoryArg})`,
+      configImports,
+    ],
+    analytics: [
+      'analytics',
+      'createAnalyticsHandler',
+      `createAnalyticsHandler(${policies.coreFactoryArg})`,
+      configImports,
+    ],
+    'analytics-backfill': [
+      'analytics-backfill',
+      'createAnalyticsBackfillHandler',
+      `createAnalyticsBackfillHandler(${policies.coreFactoryArg})`,
+      configImports,
+    ],
+    'analytics-materialization': [
+      'analytics-materialization',
+      'createAnalyticsMaterializationHandler',
+      'createAnalyticsMaterializationHandler(analyticsManifest)',
+      ["import analyticsManifest from '../analytics-manifest.json';"],
+    ],
+    'analytics-query': [
+      'analytics-query',
+      'createAnalyticsQueryHandler',
+      'createAnalyticsQueryHandler()',
+      [],
+    ],
+    'analytics-model': [
+      'analytics-model',
+      'analyticsModelHandler',
+      'analyticsModelHandler',
+      [],
+    ],
+    'analytics-view': [
+      'analytics-view',
+      'analyticsViewHandler',
+      'analyticsViewHandler',
+      [],
+    ],
+  };
+
+  const written: string[] = [];
+  for (const [file, [entry, name, build, imports]] of Object.entries(entries)) {
+    const outputPath = path.join(handlersDir, `${file}.ts`);
+    fs.writeFileSync(
+      outputPath,
+      [
+        '// Generated by monorise. Do not edit.',
+        `import { ${name} } from '${coreImportPath}/handlers/${entry}';`,
+        ...imports,
+        '',
+        `export const handler = ${build};`,
+        '',
+      ].join('\n'),
+    );
+    written.push(outputPath);
+  }
+  return written;
+}
+
+// A relative import path from one folder to a file, without its extension.
+function relativeImport(fromDir: string, file: string): string {
+  const relative = path
+    .relative(fromDir, file)
+    .replace(/\.(ts|js|mjs|cjs)$/, '');
+  return relative.startsWith('.') ? relative : `./${relative}`;
 }
 
 // What `monorise dev` watches: the entity configs, the policy file, which

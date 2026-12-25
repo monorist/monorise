@@ -103,7 +103,7 @@ export class SingleTable {
         name: this.replicatorFunctionName,
         handler: path.join(
           args?.configRoot ?? '',
-          '.monorise/handle.replicationHandler',
+          '.monorise/handlers/replication.handler',
         ),
         timeout: '60 seconds',
         memory: '512 MB',

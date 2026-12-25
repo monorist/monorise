@@ -178,3 +178,45 @@ describe("MonoriseCore's tag rule", () => {
     },
   );
 });
+
+// Each function's handler is its own generated entry, so its bundle carries
+// only what it runs, not every handler in handle.ts.
+describe("MonoriseCore's function handlers", () => {
+  const handlers = (value: unknown, found: string[] = []): string[] => {
+    if (typeof value === 'string' && value.includes('.monorise/')) {
+      found.push(value);
+    } else if (value && typeof value === 'object') {
+      for (const inner of Object.values(value)) handlers(inner, found);
+    }
+    return found;
+  };
+
+  it('points each function at its own entry in .monorise/handlers', () => {
+    new MonoriseCore('core', {
+      webSocket: { enabled: true, entityTypes: ['chat'] },
+    } as never);
+
+    // Functions made directly, and those an API or WebSocket route makes.
+    const all = [
+      ...made.flatMap((m) => handlers(m.args)),
+      ...calls.flatMap((c) => handlers(c.args)),
+    ];
+    const names = all.map((h) => h.replace(/^.*\.monorise\//, ''));
+    for (const name of names) {
+      expect(name).toMatch(/^handlers\/[a-z-]+\.handler$/);
+    }
+    for (const fn of [
+      'app',
+      'mutual',
+      'tag',
+      'tree',
+      'replication',
+      'ws-connect',
+      'ws-disconnect',
+      'ws-default',
+      'ws-broadcast',
+    ]) {
+      expect(names).toContain(`handlers/${fn}.handler`);
+    }
+  });
+});

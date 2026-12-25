@@ -10,6 +10,17 @@
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./handlers/*": {
+      "types": "./dist/handlers/*.d.ts",
+      "import": "./dist/handlers/*.js"
+    },
+    "./package.json": "./package.json"
+  },
   "scripts": {
     "build": "tsup",
     "dev": "tsup --watch",

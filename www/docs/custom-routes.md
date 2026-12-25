@@ -95,7 +95,7 @@ export default (container: DependencyContainer) => {
 };
 ```
 
-The monorise CLI auto-detects whether your export is a Hono app or a function, and wires it accordingly in the generated `handle.ts`.
+The monorise CLI auto-detects whether your export is a Hono app or a function, and wires it accordingly in the generated `.monorise/handlers/app.ts` (and `handle.ts`). Only the API's function imports your routes.
 
 ## Available services in DependencyContainer
 

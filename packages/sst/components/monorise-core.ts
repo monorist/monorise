@@ -274,7 +274,7 @@ export class MonoriseCore {
       name: mutualProcessorName,
       queueName: `${namePrefix}-mutual-queue`,
       dlqName: `${namePrefix}-mutual-dlq`,
-      handler: `${dotMonorisePath}/handle.mutualHandler`,
+      handler: `${dotMonorisePath}/handlers/mutual.handler`,
       memory: '512 MB',
       timeout: '30 seconds',
       visibilityTimeout: '30 seconds',
@@ -290,7 +290,7 @@ export class MonoriseCore {
       name: tagProcessorName,
       queueName: `${namePrefix}-tag-queue`,
       dlqName: `${namePrefix}-tag-dlq`,
-      handler: `${dotMonorisePath}/handle.tagHandler`,
+      handler: `${dotMonorisePath}/handlers/tag.handler`,
       memory: '512 MB',
       timeout: '30 seconds',
       visibilityTimeout: '30 seconds',
@@ -306,7 +306,7 @@ export class MonoriseCore {
       name: treeProcessorName,
       queueName: `${namePrefix}-tree-queue`,
       dlqName: `${namePrefix}-tree-dlq`,
-      handler: `${dotMonorisePath}/handle.treeHandler`,
+      handler: `${dotMonorisePath}/handlers/tree.handler`,
       memory: '512 MB',
       timeout: '30 seconds',
       visibilityTimeout: '30 seconds',
@@ -363,7 +363,7 @@ export class MonoriseCore {
       const searchReindexName = `${namePrefix}-search-reindex`;
       const searchReindex = new sst.aws.Function(`${id}-search-reindex`, {
         name: searchReindexName,
-        handler: `${dotMonorisePath}/handle.searchReindexHandler`,
+        handler: `${dotMonorisePath}/handlers/search-reindex.handler`,
         runtime,
         timeout: '15 minutes',
         memory: '1024 MB',
@@ -446,7 +446,7 @@ export class MonoriseCore {
       // $connect handler
       const connectHandler = new sst.aws.Function(`${id}-ws-connect`, {
         name: `${namePrefix}-ws-connect`,
-        handler: `${dotMonorisePath}/handle.wsConnect`,
+        handler: `${dotMonorisePath}/handlers/ws-connect.handler`,
         runtime,
         memory,
         timeout,
@@ -457,7 +457,7 @@ export class MonoriseCore {
       // $disconnect handler
       const disconnectHandler = new sst.aws.Function(`${id}-ws-disconnect`, {
         name: `${namePrefix}-ws-disconnect`,
-        handler: `${dotMonorisePath}/handle.wsDisconnect`,
+        handler: `${dotMonorisePath}/handlers/ws-disconnect.handler`,
         runtime,
         memory,
         timeout,
@@ -468,7 +468,7 @@ export class MonoriseCore {
       // $default handler
       const defaultHandler = new sst.aws.Function(`${id}-ws-default`, {
         name: `${namePrefix}-ws-default`,
-        handler: `${dotMonorisePath}/handle.wsDefault`,
+        handler: `${dotMonorisePath}/handlers/ws-default.handler`,
         runtime,
         memory,
         timeout,
@@ -486,7 +486,7 @@ export class MonoriseCore {
         `${id}-ws-broadcast`,
         {
           name: `${namePrefix}-ws-broadcast`,
-          handler: `${dotMonorisePath}/handle.wsBroadcast`,
+          handler: `${dotMonorisePath}/handlers/ws-broadcast.handler`,
           runtime,
           memory: args.webSocket.handler?.memory ?? '1024 MB',
           timeout: args.webSocket.handler?.timeout ?? '60 seconds',
@@ -533,7 +533,7 @@ export class MonoriseCore {
 
     this.api.route('ANY /core/{proxy+}', {
       name: appHandlerName,
-      handler: `${dotMonorisePath}/handle.appHandler`,
+      handler: `${dotMonorisePath}/handlers/app.handler`,
       link: appHandlerLinks,
       environment: appHandlerEnvironment,
       logging,
