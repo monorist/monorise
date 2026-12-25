@@ -126,15 +126,17 @@ export class CreateTicketController {
         visited.add(current);
 
         for (const neighbour of adjacency.get(current) ?? []) {
+          // Under a policy, only along relationships it can read.
+          if (access && !access.mutual(current, neighbour)?.read) continue;
           if (!visited.has(neighbour)) queue.push(neighbour);
         }
       }
 
       // Remove the root entity itself — feedTypes is about related types
       visited.delete(entityType);
-      feedTypes = Array.from(visited).filter(
-        (type) => !access || access.entity(type).read,
-      );
+      feedTypes = Array.from(visited);
+    } else if (access) {
+      feedTypes = feedTypes.filter((type) => access.entity(type).visible);
     }
 
     const ticket = ulid();
@@ -159,6 +161,9 @@ export class CreateTicketController {
       // What the feed follows, as given or resolved, so a client can tell
       // which lists the feed updates and refill them on connect.
       feedTypes,
+      // So the caller can tell that the policy was applied: a Core that
+      // doesn't know the option ignores it.
+      ...(policy && { policy }),
     });
   });
 }

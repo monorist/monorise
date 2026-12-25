@@ -297,10 +297,12 @@ await generateWebSocketTicket({
 
 - Fields the policy can't read are left out of `data` and `mutualData`, as in HTTP responses.
 - An event about an entity type, or a direction of a relationship, that it can't read isn't sent.
-- Without `feedTypes`, the feed follows only the types it can read.
+- A feed gets events about a linked entity only if the policy can read the relationship from the feed's entity to it.
+- A granted entity type (`grants.entityTypes`) sends nothing unless the policy can `list` that type.
+- `feedTypes` leaves out types the policy can't see. Without `feedTypes`, the feed follows only types it can reach through relationships it can read.
 - It covers the feed and the ticket's `entityTypes` and `mutuals` grants. Ephemeral messages are sent as they are.
 
-A ticket request that names an unknown policy answers 400. If a deploy removes or breaks the policy, connections under it receive nothing until they connect again with a valid one.
+A ticket request that names an unknown policy answers 400. That includes `default` in a project that hasn't defined it, though its API keys work: leave `policy` out until you do. Deploy a Core that supports `policy` before you pass it: `generateWebSocketTicket` throws if Core issued the ticket without it. If a deploy removes or breaks the policy, connections under it receive nothing until they connect again with a valid one.
 
 ::: tip
 Name a policy and `feedTypes` for every client-facing app. Without `feedTypes`, a feed follows every entity type your relationships can reach from its entity.

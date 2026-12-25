@@ -92,8 +92,12 @@ const container = createContainer({
         read: ['name'],
         mutuals: { channel: { read: ['role'] } },
       },
-      channel: { read: ['name'] },
+      channel: { read: ['name'], list: true },
     },
+  },
+  // Reads channels, but neither lists them nor a workspace's.
+  'by-id': {
+    entities: { workspace: { read: ['name'] }, channel: { read: ['name'] } },
   },
 });
 const app = new Hono().route('/', setupCommonRoutes(container));
@@ -266,14 +270,73 @@ describe('a ticket that names an API key policy', () => {
     ]);
   });
 
+  it('does not follow a whole type the policy cannot list', async () => {
+    const connection = async (policy: string) => {
+      const id = await connectTo('elsewhere', {
+        policy,
+        grants: { entityTypes: ['channel'] },
+      });
+      await subscribe(id, { entityType: 'channel' });
+      return id;
+    };
+    const lists = await connection('client');
+    const byId = await connection('by-id');
+    await change([entityItem('channel', 'c9')]);
+    await change([entityItem('channel', 'c9')], { eventName: 'REMOVE' });
+
+    expect(received(lists)).toHaveLength(1);
+    expect(received(byId)).toEqual([]);
+  });
+
+  it('says nothing of a linked record when the policy cannot read the link', async () => {
+    const link = {
+      PK: 'channel#c7',
+      SK: 'workspace#w7',
+      R1PK: 'workspace#w7',
+      R1SK: 'channel#c7',
+      byEntityType: 'channel',
+      byEntityId: 'c7',
+      entityType: 'workspace',
+      entityId: 'w7',
+      mutualId: 'm7',
+      data: {},
+      mutualData: {},
+      createdAt: at,
+      updatedAt: at,
+      mutualUpdatedAt: at,
+    };
+    await dynamodbClient.putItem({
+      TableName: TABLE_NAME,
+      Item: marshall(link),
+    });
+    const all = { feedTypes: TYPES };
+    const reads = await connectTo('w7', { ...all, policy: 'client' });
+    const byId = await connectTo('w7', { ...all, policy: 'by-id' });
+    await change([entityItem('channel', 'c7')]);
+
+    expect(received(reads)).toHaveLength(1);
+    expect(received(byId)).toEqual([]);
+    // Its own entity needs no relationship.
+    await change([entityItem('workspace', 'w7')]);
+    expect(received(byId)).toHaveLength(1);
+  });
+
   it('follows by default only the types the policy can read', async () => {
     expect((await issueTicket('w4', {})).data.feedTypes.sort()).toEqual([
       'channel',
       'invoice',
     ]);
+    expect((await issueTicket('w4', { policy: 'client' })).data).toMatchObject({
+      feedTypes: ['channel'],
+      policy: 'client',
+    });
     expect(
-      (await issueTicket('w4', { policy: 'client' })).data.feedTypes,
-    ).toEqual(['channel']);
+      (await issueTicket('w4', { policy: 'by-id' })).data.feedTypes,
+    ).toEqual([]);
+    expect(
+      (await issueTicket('w4', { policy: 'client', feedTypes: TYPES })).data
+        .feedTypes,
+    ).toEqual(['workspace', 'channel']);
   });
 
   it('refuses a policy the project does not define', async () => {

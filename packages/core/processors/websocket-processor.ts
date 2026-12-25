@@ -691,7 +691,13 @@ export const broadcast =
         } else {
           // Entity type broadcast
           const subKey = `${SUB_ENTITY_TYPE}${entityType}`;
-          const subscribers = await wsRepo.querySubscriptionsByKey(subKey);
+          // Following a whole type tells which records it has, as listing does.
+          const subscribers = (
+            await wsRepo.querySubscriptionsByKey(subKey)
+          ).filter(
+            ({ policy }) =>
+              !policy || policies(policy)?.entity(entityType).list,
+          );
 
           if (subscribers.length) {
             let eventType: ServerMessage['type'];
@@ -904,6 +910,17 @@ export async function broadcastToFeedSubscribers(
 
       // Check if the changed entity type is in the feed's allowed types
       if (feedTypes && !feedTypes.includes(changedEntityType)) continue;
+
+      // Any event about a linked entity tells that it's linked, so the policy
+      // must let the feed's entity read that relationship.
+      const isItself = entityType === byEntityType && entityId === byEntityId;
+      if (
+        feedSub.policy &&
+        !isItself &&
+        !policies?.(feedSub.policy)?.mutual(entityType, byEntityType)?.read
+      ) {
+        continue;
+      }
 
       // Avoid sending duplicate messages to the same connection
       if (sentConnections.has(connectionId)) continue;

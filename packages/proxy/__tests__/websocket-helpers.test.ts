@@ -20,7 +20,12 @@ describe('WebSocket helpers', () => {
   it('sends the subscriber and grants with a ticket request', async () => {
     fetchMock.mockResolvedValue(
       new Response(
-        JSON.stringify({ ticket: 't', wsUrl: 'wss://x', expiresIn: 1800 }),
+        JSON.stringify({
+          ticket: 't',
+          wsUrl: 'wss://x',
+          expiresIn: 1800,
+          policy: 'staff',
+        }),
       ),
     );
 
@@ -41,6 +46,18 @@ describe('WebSocket helpers', () => {
       policy: 'staff',
       grants: { channels: ['typing:*'] },
     });
+  });
+
+  it('refuses a ticket that a Core without policies issued', async () => {
+    fetchMock.mockImplementation(
+      async () => new Response(JSON.stringify({ ticket: 't' })),
+    );
+    const feed = { entityType: 'workspace' as never, entityId: 'w1' };
+
+    await expect(
+      generateWebSocketTicket({ ...feed, policy: 'staff' }),
+    ).rejects.toThrow("without the policy 'staff'");
+    expect(await generateWebSocketTicket(feed)).toEqual({ ticket: 't' });
   });
 
   it("closes a subscriber's connections with the API key", async () => {

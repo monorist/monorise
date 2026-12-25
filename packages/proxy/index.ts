@@ -45,6 +45,8 @@ interface TicketResponse {
   expiresIn: number;
   /** The entity types the feed follows, as given or resolved by Core. */
   feedTypes: string[];
+  /** The API key policy the connection is under, when one was asked for. */
+  policy?: string;
 }
 
 const getApiBaseUrl = (): string => {
@@ -119,7 +121,15 @@ export const generateWebSocketTicket = async (
     );
   }
 
-  return response.json() as Promise<TicketResponse>;
+  const ticket = (await response.json()) as TicketResponse;
+  if (policy && ticket.policy !== policy) {
+    // Core ignores options it doesn't know, so this ticket would send every
+    // field.
+    throw new Error(
+      `Core issued a WebSocket ticket without the policy '${policy}'. Upgrade and deploy Core before you pass \`policy\``,
+    );
+  }
+  return ticket;
 };
 
 /**
