@@ -82,13 +82,13 @@ export default (container: DependencyContainer) => {
     const { tenantId } = c.req.param();
 
     // Query entities using the repository directly
-    const members = await container.entityRepository.listEntitiesByEntity(
+    const { items } = await container.mutualRepository.listEntitiesByEntity(
       'tenant',
       tenantId,
       'member',
     );
 
-    return c.json({ members });
+    return c.json({ members: items });
   });
 
   return app;
@@ -107,6 +107,16 @@ The monorise CLI auto-detects whether your export is a Hono app or a function, a
 | `container.tagRepository` | Direct DynamoDB access for tag operations |
 | `container.eventUtils` | Publish events to EventBridge |
 | `container.config` | Entity configs, allowed types, schemas |
+
+Read entities through `container.entityRepository`, and write them through `container.entityService`. A read has no hooks to run, so the service has no `getEntity`. A write made through the repository skips validation and sends no events, so relationships and tags don't follow it.
+
+`getEntity` can return a copy that lags the latest write by a moment. To read the latest one, at twice the read capacity, pass `consistentRead`:
+
+```ts
+const order = await container.entityRepository.getEntity('order', orderId, {
+  consistentRead: true,
+});
+```
 
 ## API key permissions
 

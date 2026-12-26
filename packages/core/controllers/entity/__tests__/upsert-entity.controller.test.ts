@@ -55,6 +55,41 @@ function fakeContext(entityId: string, body: object) {
   } as any;
 }
 
+describe('UpsertEntityController — conditions', () => {
+  it.each([
+    ['$condition', 'publish'],
+    ['$where', { name: { $eq: 'x' } }],
+  ])('refuses %s, rather than writing without it', async (key, value) => {
+    const entityRepository = { getEntity: vi.fn(), upsertEntity: vi.fn() };
+    const publishEvent = vi.fn();
+    const { controller } = new UpsertEntityController(
+      EntityConfig,
+      entityRepository as any,
+      publishEvent,
+    );
+
+    const result = await controller(
+      fakeContext('comp-1', {
+        name: 'Winter League',
+        organisationIds: [],
+        [key]: value,
+      }),
+      async () => {},
+    );
+
+    expect(result).toMatchObject({
+      status: 400,
+      data: {
+        code: 'API_VALIDATION_ERROR',
+        message: expect.stringContaining(key),
+      },
+    });
+    expect(entityRepository.getEntity).not.toHaveBeenCalled();
+    expect(entityRepository.upsertEntity).not.toHaveBeenCalled();
+    expect(publishEvent).not.toHaveBeenCalled();
+  });
+});
+
 describe('UpsertEntityController — createMutualSchema on the insert case', () => {
   const buildController = (entityRepository: any) =>
     new UpsertEntityController(
