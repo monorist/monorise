@@ -89,6 +89,22 @@ type ProcessedOperation = {
   resultEntry: TransactionResultEntry;
 };
 
+// Names the operation in an error that refuses it, so a client can tell which
+// one to fix. Any other error, such as DynamoDB's, isn't about the operation.
+const namingOperation = async <T>(
+  operationIndex: number,
+  run: () => Promise<T>,
+): Promise<T> => {
+  try {
+    return await run();
+  } catch (err) {
+    if (err instanceof StandardError || (err as Error)?.name === 'ZodError') {
+      Object.assign(err as Error, { operationIndex });
+    }
+    throw err;
+  }
+};
+
 export class TransactionService {
   constructor(
     private EntityConfig: Record<
@@ -167,10 +183,14 @@ export class TransactionService {
     // which isn't in the table yet, so it takes that entity's data from here.
     const processed: ProcessedOperation[] = new Array(operations.length);
     const isCreate = (op: TransactionOperation) =>
-      op.operation === 'createEntity';
+      op?.operation === 'createEntity';
     await Promise.all(
       operations.map(async (op, index) => {
-        if (isCreate(op)) processed[index] = await this.processOperation(op);
+        if (isCreate(op)) {
+          processed[index] = await namingOperation(index, () =>
+            this.processOperation(op),
+          );
+        }
       }),
     );
     const entitiesInTransaction = new Map<string, Record<string, unknown>>();
@@ -185,11 +205,13 @@ export class TransactionService {
     await Promise.all(
       operations.map(async (op, index) => {
         if (!isCreate(op)) {
-          processed[index] = await this.processOperation(
-            op,
-            entitiesInTransaction,
-            stampFloors,
-            ordered,
+          processed[index] = await namingOperation(index, () =>
+            this.processOperation(
+              op,
+              entitiesInTransaction,
+              stampFloors,
+              ordered,
+            ),
           );
         }
       }),
@@ -249,11 +271,15 @@ export class TransactionService {
           const [, field, ...value] = (
             allTransactItems[clash].Put?.Item?.PK?.S as string
           ).split('#');
-          throw new StandardError(
-            StandardErrorCode.UNIQUE_VALUE_EXISTS,
-            `${field} '${value.join('#')}' already exists`,
-            err,
-            { field, operationIndex: itemOperations[clash] },
+          const operationIndex = itemOperations[clash];
+          throw Object.assign(
+            new StandardError(
+              StandardErrorCode.UNIQUE_VALUE_EXISTS,
+              `${field} '${value.join('#')}' already exists`,
+              err,
+              { field, operationIndex },
+            ),
+            { operationIndex },
           );
         }
         // Cancelled only because another write met one of its items at the
@@ -705,6 +731,12 @@ export class TransactionService {
   // 'order', but a check that compares it by value, such as an API key's
   // grants, would not see the type or ID it names.
   private assertTargets(op: TransactionOperation) {
+    if (typeof op !== 'object' || op === null) {
+      throw new StandardError(
+        StandardErrorCode.TRANSACTION_INVALID_OPERATION,
+        'An operation must be an object',
+      );
+    }
     const types: unknown[] =
       'byEntityType' in op ? [op.byEntityType, op.entityType] : [op.entityType];
     for (const type of types) {

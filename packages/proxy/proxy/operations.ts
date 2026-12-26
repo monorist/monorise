@@ -184,7 +184,7 @@ export type RelationshipOperation<
 export type RouteOperation = {
   kind: 'route';
   method: string;
-  /** The path under `/core`, e.g. `/app/invite-casting`. */
+  /** The path under `/core`, e.g. `/app/invite-member`. */
   path: string;
   body?: unknown;
   /** Segments the matching route rule's `:param`s captured. */

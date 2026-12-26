@@ -151,14 +151,14 @@ describe('findRule: relationship operations', () => {
 
 describe('findRule: custom routes', () => {
   const routes = {
-    'POST /app/invite-casting': named('exact'),
+    'POST /app/invite-member': named('exact'),
     'PATCH /app/activity/:id/reschedule': named('param'),
     'GET /app/reports/*': named('rest'),
     '*': named('any-route'),
   };
 
   it('prefers an exact route, then patterns, then the routes fallback', () => {
-    expect(picked({}, route('POST', '/app/invite-casting'), routes)).toBe(
+    expect(picked({}, route('POST', '/app/invite-member'), routes)).toBe(
       'exact',
     );
     expect(
@@ -208,8 +208,8 @@ describe('findRule: custom routes', () => {
 
   it('matches the method exactly, and falls back to a single table rule but not to rules per action', () => {
     expect(
-      picked({}, route('GET', '/app/invite-casting'), {
-        'POST /app/invite-casting': allow,
+      picked({}, route('GET', '/app/invite-member'), {
+        'POST /app/invite-member': allow,
       }),
     ).toBeUndefined();
     expect(picked({ '*': named('everything') }, route('GET', '/app/x'))).toBe(

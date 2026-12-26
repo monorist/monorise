@@ -38,6 +38,8 @@ export class ExecuteTransactionController {
           code: 'API_VALIDATION_ERROR',
           message: 'Validation failed',
           details: (err as ZodError).flatten(),
+          // Set by the service, on the operation whose payload it refused.
+          operationIndex: (err as { operationIndex?: number }).operationIndex,
         });
       }
 

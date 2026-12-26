@@ -1163,14 +1163,12 @@ describe('parseOperations: transactions', () => {
 
 describe('parseOperations: custom routes and unknown paths', () => {
   it('describes /app/... as a route operation', () => {
-    expect(
-      operations('POST', '/app/invite-casting', { hirerId: 'h1' }),
-    ).toEqual([
+    expect(operations('POST', '/app/invite-member', { shopId: 'h1' })).toEqual([
       {
         kind: 'route',
         method: 'POST',
-        path: '/app/invite-casting',
-        body: { hirerId: 'h1' },
+        path: '/app/invite-member',
+        body: { shopId: 'h1' },
       },
     ]);
   });

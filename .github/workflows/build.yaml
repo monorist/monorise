@@ -59,7 +59,7 @@ jobs:
       - name: Build @monorise/base
         run: npm -w @monorise/base run build
 
-      - name: Run test for @monorise/core
+      - name: Run tests
         run: npm run test
         env:
           LOCALSTACK_ENDPOINT: http://localhost:4566
@@ -91,3 +91,8 @@ jobs:
         run: |
           npm -w @monorise/sst run sst:install
           npm run build
+
+      # After the build: packages read each other's types from dist/, and
+      # @monorise/sst needs the types that `sst install` generates.
+      - name: Check types
+        run: npm run typecheck

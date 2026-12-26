@@ -4,7 +4,7 @@ import { createProxyHandler } from '../handler';
 import type { ProxyOperation } from '../operations';
 import { type ProxyRule, allow, deny } from '../rules';
 
-type Session = { type: 'hirer' | 'talent'; hirerId?: string; userId: string };
+type Session = { type: 'seller' | 'buyer'; shopId?: string; userId: string };
 
 const config = {
   EntityConfig: {
@@ -15,14 +15,14 @@ const config = {
 };
 
 const sessions: Record<string, Session> = {
-  'hirer-cookie': { type: 'hirer', hirerId: 'h1', userId: 'u1' },
-  'talent-cookie': { type: 'talent', userId: 'u2' },
+  'seller-cookie': { type: 'seller', shopId: 'h1', userId: 'u1' },
+  'buyer-cookie': { type: 'buyer', userId: 'u2' },
 };
 const readSession = (request: Request) =>
   sessions[request.headers.get('cookie') ?? ''];
 
-const isMyOrganization: ProxyRule<Session> = (operation, { session }) =>
-  operation.kind === 'entity' && operation.entityId === session?.hirerId;
+const isMyShop: ProxyRule<Session> = (operation, { session }) =>
+  operation.kind === 'entity' && operation.entityId === session?.shopId;
 
 const proxy = createProxyHandler<Session>({
   config,
@@ -30,11 +30,11 @@ const proxy = createProxyHandler<Session>({
   authenticate: readSession,
   caller: ({ session }) => session?.type ?? 'public',
   callers: {
-    hirer: {
-      apiKey: 'hirer-key',
+    seller: {
+      apiKey: 'seller-key',
       rules: {
         order: allow,
-        'hirer-organization': { get: isMyOrganization },
+        shop: { get: isMyShop },
         learner: {
           create: allow,
           update: allow,
@@ -42,12 +42,11 @@ const proxy = createProxyHandler<Session>({
         },
       },
       routes: {
-        'POST /app/invite-casting': (operation, { session }) =>
-          (operation.body as { hirerId?: string })?.hirerId ===
-          session?.hirerId,
+        'POST /app/invite-member': (operation, { session }) =>
+          (operation.body as { shopId?: string })?.shopId === session?.shopId,
       },
     },
-    talent: { apiKey: 'talent-key', rules: { order: { get: allow } } },
+    buyer: { apiKey: 'buyer-key', rules: { order: { get: allow } } },
     public: { apiKey: 'public-key', rules: { project: { list: allow } } },
   },
 });
@@ -118,7 +117,7 @@ describe('createProxyHandler: cross-site writes', () => {
     // A string body gets text/plain, as in a browser, unless a type is given.
     const sent = new Request(`http://app.example.com${to}`, {
       method,
-      headers: { cookie: 'hirer-cookie', ...headers },
+      headers: { cookie: 'seller-cookie', ...headers },
       body,
     });
     return read(await proxy.handle(sent));
@@ -204,7 +203,7 @@ describe('createProxyHandler: cross-site writes', () => {
   it('leaves custom routes to take cross-site forms', async () => {
     const res = await write(
       { 'sec-fetch-site': 'cross-site' },
-      { to: '/api/core/app/invite-casting', body: '{"hirerId":"h1"}' },
+      { to: '/api/core/app/invite-member', body: '{"shopId":"h1"}' },
     );
     expect(res.status).toBe(200);
   });
@@ -214,14 +213,14 @@ describe('createProxyHandler: forwarding', () => {
   it("forwards to Core under /core with the caller's key and the query string", async () => {
     await proxy.handle(
       request('GET', '/api/core/entity/order/o1?fields=a', {
-        cookie: 'hirer-cookie',
+        cookie: 'seller-cookie',
       }),
     );
 
     expect(forwarded()).toMatchObject({
       url: 'https://core.example.com/core/entity/order/o1?fields=a',
       method: 'GET',
-      headers: { 'x-api-key': 'hirer-key' },
+      headers: { 'x-api-key': 'seller-key' },
       body: undefined,
     });
   });
@@ -231,7 +230,7 @@ describe('createProxyHandler: forwarding', () => {
       request(
         'GET',
         '/api/core/entity/order?qu%65ry=a%26b+c&query=other&limit=5',
-        { cookie: 'hirer-cookie' },
+        { cookie: 'seller-cookie' },
       ),
     );
 
@@ -242,21 +241,21 @@ describe('createProxyHandler: forwarding', () => {
 
   it("forwards a custom route's query string as the client sent it", async () => {
     await proxy.handle(
-      request('POST', '/api/core/app/invite-casting?sig=a%7Eb&t%61g', {
-        cookie: 'hirer-cookie',
-        body: { hirerId: 'h1' },
+      request('POST', '/api/core/app/invite-member?sig=a%7Eb&t%61g', {
+        cookie: 'seller-cookie',
+        body: { shopId: 'h1' },
       }),
     );
 
     expect(forwarded().url).toBe(
-      'https://core.example.com/core/app/invite-casting?sig=a%7Eb&t%61g',
+      'https://core.example.com/core/app/invite-member?sig=a%7Eb&t%61g',
     );
   });
 
   it('never forwards cookies, authorization, or a key the client sends', async () => {
     await proxy.handle(
       request('PATCH', '/api/core/entity/order/o1', {
-        cookie: 'hirer-cookie',
+        cookie: 'seller-cookie',
         body: { status: 'paid' },
         headers: {
           authorization: 'Bearer abc',
@@ -274,7 +273,7 @@ describe('createProxyHandler: forwarding', () => {
       accept: 'application/json',
       'accept-language': 'ms',
       'x-request-id': 'r1',
-      'x-api-key': 'hirer-key',
+      'x-api-key': 'seller-key',
     });
   });
 
@@ -283,7 +282,7 @@ describe('createProxyHandler: forwarding', () => {
 
     await proxy.handle(
       request('PATCH', '/api/core/entity/order/o1', {
-        cookie: 'hirer-cookie',
+        cookie: 'seller-cookie',
         body,
       }),
     );
@@ -308,7 +307,7 @@ describe('createProxyHandler: forwarding', () => {
     );
 
     const response = await proxy.handle(
-      request('GET', '/api/core/entity/order/o1', { cookie: 'hirer-cookie' }),
+      request('GET', '/api/core/entity/order/o1', { cookie: 'seller-cookie' }),
     );
 
     expect(response.status).toBe(403);
@@ -330,7 +329,7 @@ describe('createProxyHandler: forwarding', () => {
       (
         await proxy.handle(
           request('GET', '/api/core/entity/order/o1', {
-            cookie: 'hirer-cookie',
+            cookie: 'seller-cookie',
           }),
         )
       ).status,
@@ -340,13 +339,13 @@ describe('createProxyHandler: forwarding', () => {
 
 describe('createProxyHandler: callers', () => {
   it('uses each caller’s own key and rules', async () => {
-    const asTalent = await proxy.handle(
+    const asBuyer = await proxy.handle(
       request('DELETE', '/api/core/entity/order/o1', {
-        cookie: 'talent-cookie',
+        cookie: 'buyer-cookie',
       }),
     );
 
-    expect(await read(asTalent)).toEqual({
+    expect(await read(asBuyer)).toEqual({
       status: 403,
       body: {
         code: 'FORBIDDEN',
@@ -357,10 +356,10 @@ describe('createProxyHandler: callers', () => {
 
     await proxy.handle(
       request('DELETE', '/api/core/entity/order/o1', {
-        cookie: 'hirer-cookie',
+        cookie: 'seller-cookie',
       }),
     );
-    expect(forwarded().headers['x-api-key']).toBe('hirer-key');
+    expect(forwarded().headers['x-api-key']).toBe('seller-key');
   });
 
   it('uses the public caller for an anonymous visitor', async () => {
@@ -375,10 +374,10 @@ describe('createProxyHandler: callers', () => {
       apiBaseUrl: 'https://core.example.com',
       authenticate: readSession,
       caller: ({ session }) => session?.type,
-      callers: { hirer: { apiKey: 'hirer-key', rules: { '*': allow } } },
+      callers: { seller: { apiKey: 'seller-key', rules: { '*': allow } } },
     });
 
-    for (const cookie of [undefined, 'talent-cookie']) {
+    for (const cookie of [undefined, 'buyer-cookie']) {
       expect(
         await read(
           await noPublic.handle(
@@ -514,8 +513,8 @@ describe('createProxyHandler: refusals', () => {
     expect(
       (
         await proxy.handle(
-          request('GET', '/api/core/entity/hirer-organization/h2', {
-            cookie: 'hirer-cookie',
+          request('GET', '/api/core/entity/shop/h2', {
+            cookie: 'seller-cookie',
           }),
         )
       ).status,
@@ -523,12 +522,12 @@ describe('createProxyHandler: refusals', () => {
     expect(coreFetch).not.toHaveBeenCalled();
 
     await proxy.handle(
-      request('GET', '/api/core/entity/hirer-organization/h1', {
-        cookie: 'hirer-cookie',
+      request('GET', '/api/core/entity/shop/h1', {
+        cookie: 'seller-cookie',
       }),
     );
     expect(forwarded().url).toBe(
-      'https://core.example.com/core/entity/hirer-organization/h1',
+      'https://core.example.com/core/entity/shop/h1',
     );
   });
 
@@ -635,7 +634,7 @@ describe('createProxyHandler: refusals', () => {
       await read(
         await proxy.handle(
           request('PATCH', '/api/core/entity/learner/l1', {
-            cookie: 'hirer-cookie',
+            cookie: 'seller-cookie',
             body: { courseIds: ['c1'] },
           }),
         ),
@@ -654,7 +653,7 @@ describe('createProxyHandler: refusals', () => {
       await read(
         await proxy.handle(
           request('POST', '/api/core/transaction', {
-            cookie: 'hirer-cookie',
+            cookie: 'seller-cookie',
             body: {
               operations: [
                 {
@@ -684,18 +683,18 @@ describe('createProxyHandler: refusals', () => {
   });
 
   it('checks custom routes against their body', async () => {
-    const invite = (hirerId: string) =>
+    const invite = (shopId: string) =>
       proxy.handle(
-        request('POST', '/api/core/app/invite-casting', {
-          cookie: 'hirer-cookie',
-          body: { hirerId },
+        request('POST', '/api/core/app/invite-member', {
+          cookie: 'seller-cookie',
+          body: { shopId },
         }),
       );
 
     expect((await invite('h2')).status).toBe(403);
     await invite('h1');
     expect(forwarded().url).toBe(
-      'https://core.example.com/core/app/invite-casting',
+      'https://core.example.com/core/app/invite-member',
     );
   });
 
@@ -731,7 +730,7 @@ describe('createProxyHandler: refusals', () => {
   ])('answers %s with %i', async (_, path, body, status, code) => {
     const response = await proxy.handle(
       request(body === undefined ? 'GET' : 'POST', path, {
-        cookie: 'hirer-cookie',
+        cookie: 'seller-cookie',
         body,
       }),
     );
@@ -745,8 +744,8 @@ describe('createProxyHandler: refusals', () => {
     const noKey = createProxyHandler({
       config,
       apiBaseUrl: 'https://core.example.com',
-      caller: () => 'hirer',
-      callers: { hirer: { apiKey: undefined, rules: { '*': allow } } },
+      caller: () => 'seller',
+      callers: { seller: { apiKey: undefined, rules: { '*': allow } } },
     });
     vi.stubEnv('API_BASE_URL', '');
     const noUrl = createProxyHandler({
@@ -761,7 +760,7 @@ describe('createProxyHandler: refusals', () => {
       status: 500,
       body: {
         code: 'PROXY_MISCONFIGURED',
-        message: "No apiKey is set for caller 'hirer'",
+        message: "No apiKey is set for caller 'seller'",
       },
     });
     expect(
@@ -779,12 +778,12 @@ describe('createProxyHandler: caching', () => {
       );
 
     expect(
-      await cacheControl('/api/core/entity/order/o1', 'hirer-cookie'),
+      await cacheControl('/api/core/entity/order/o1', 'seller-cookie'),
     ).toBe('private, no-store');
     expect(
-      await cacheControl('/api/core/entity/order/o1', 'talent-cookie'),
+      await cacheControl('/api/core/entity/order/o1', 'buyer-cookie'),
     ).toBe('private, no-store');
-    expect(await cacheControl('/api/core/nope', 'hirer-cookie')).toBe(
+    expect(await cacheControl('/api/core/nope', 'seller-cookie')).toBe(
       'private, no-store',
     );
 
@@ -792,7 +791,7 @@ describe('createProxyHandler: caching', () => {
       Response.json({}, { headers: { 'cache-control': 'max-age=60' } }),
     );
     expect(
-      await cacheControl('/api/core/entity/order/o1', 'hirer-cookie'),
+      await cacheControl('/api/core/entity/order/o1', 'seller-cookie'),
     ).toBe('max-age=60');
   });
 });
@@ -861,7 +860,7 @@ describe('createProxyHandler: rule context', () => {
       operation.kind === 'entity' &&
       (
         await core.get(
-          `/mutual/hirer-organization/${session?.hirerId}/${operation.entityType}/${operation.entityId}`,
+          `/mutual/shop/${session?.shopId}/${operation.entityType}/${operation.entityId}`,
         )
       ).ok;
     const handler = createProxyHandler<Session>({
@@ -870,8 +869,8 @@ describe('createProxyHandler: rule context', () => {
       authenticate: readSession,
       caller: ({ session }) => session?.type,
       callers: {
-        hirer: {
-          apiKey: 'hirer-key',
+        seller: {
+          apiKey: 'seller-key',
           rules: { project: { get: inMyOrganization } },
         },
       },
@@ -879,16 +878,14 @@ describe('createProxyHandler: rule context', () => {
 
     await handler.handle(
       request('GET', '/api/core/entity/project/p1', {
-        cookie: 'hirer-cookie',
+        cookie: 'seller-cookie',
       }),
     );
 
     expect(coreFetch).toHaveBeenCalledTimes(2);
     const [url, init] = coreFetch.mock.calls[0];
-    expect(url).toBe(
-      'https://core.example.com/core/mutual/hirer-organization/h1/project/p1',
-    );
-    expect(new Headers(init?.headers).get('x-api-key')).toBe('hirer-key');
+    expect(url).toBe('https://core.example.com/core/mutual/shop/h1/project/p1');
+    expect(new Headers(init?.headers).get('x-api-key')).toBe('seller-key');
   });
 
   it('leaves the request readable for authenticate and rules', async () => {
@@ -916,13 +913,13 @@ describe('createProxyHandler: checkRequest', () => {
     expect(
       await proxy.checkRequest(
         request('GET', '/api/core/entity/order/o1', {
-          cookie: 'talent-cookie',
+          cookie: 'buyer-cookie',
         }),
       ),
     ).toEqual({
       allowed: true,
-      caller: 'talent',
-      session: sessions['talent-cookie'],
+      caller: 'buyer',
+      session: sessions['buyer-cookie'],
       operations: [
         { kind: 'entity', action: 'get', entityType: 'order', entityId: 'o1' },
       ],
@@ -930,7 +927,7 @@ describe('createProxyHandler: checkRequest', () => {
 
     const refused = await proxy.checkRequest(
       request('DELETE', '/api/core/entity/order/o1', {
-        cookie: 'talent-cookie',
+        cookie: 'buyer-cookie',
       }),
     );
     expect(refused.allowed).toBe(false);

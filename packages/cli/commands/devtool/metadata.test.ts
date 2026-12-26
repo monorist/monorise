@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { z } from 'zod';
+import { z as z4 } from 'zod/v4';
 import { entityMetadata } from './metadata';
 
 test('entityMetadata describes searchable fields and builds a required create template', () => {
@@ -177,4 +178,16 @@ test('entityMetadata supports indexed search and enum values', () => {
     metadata.fields.find(({ name }) => name === 'contactPhone')?.example,
     '+1 202-555-0147',
   );
+});
+
+test('entityMetadata reads through a Zod 4 wrapper', () => {
+  const describe = (role: unknown) =>
+    entityMetadata({
+      name: 'user',
+      displayName: 'User',
+      baseSchema: z4.object({ role: role as z4.ZodType }),
+    } as never);
+  const role = z4.enum(['owner', 'member']);
+
+  assert.deepEqual(describe(z4.lazy(() => role)), describe(role));
 });
