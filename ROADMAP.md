@@ -171,55 +171,9 @@ Works with VS Code REST Client, JetBrains HTTP Client, and similar tools. SST's 
 
 ---
 
-## 4. Server Component Support (`monorise/react/server`)
+## 4. Server Rendering (`monorise/react/server`) ✅ Done
 
-**Problem:** Monorise's React layer is entirely client-side (`'use client'`). As Next.js pushes toward React Server Components, list pages and detail views could benefit from server-side rendering without shipping JavaScript for data fetching.
-
-**Proposal:** A `monorise/react/server` export with RSC-compatible async functions:
-
-```typescript
-// Server-side data fetching (no client JS shipped)
-import { fetchEntities, fetchEntity, fetchTaggedEntities } from 'monorise/react/server';
-
-// In a server component
-export default async function MembersPage() {
-  const { data: members } = await fetchEntities(Entity.MEMBER, {
-    limit: 20,
-  });
-
-  return (
-    <div>
-      {members.map((member) => (
-        <MemberRow key={member.entityId} member={member} />
-      ))}
-    </div>
-  );
-}
-```
-
-**Key considerations:**
-- Server functions call the API directly (no proxy hop needed)
-- No zustand stores — returns raw data
-- Client components still use `useEntities` etc. for interactive features (forms, search, optimistic updates)
-- Hydration bridge: pass server-fetched data to client stores to avoid double-fetching
-
-```typescript
-// Hydration pattern
-import { HydrateEntities } from 'monorise/react';
-
-export default async function MembersPage() {
-  const { data: members } = await fetchEntities(Entity.MEMBER);
-
-  return (
-    <>
-      {/* Hydrate client store with server-fetched data */}
-      <HydrateEntities entityType={Entity.MEMBER} data={members} />
-      {/* Client component can now use useEntities without refetching */}
-      <MembersListClient />
-    </>
-  );
-}
-```
+**Shipped.** `createServerReader` reads through your proxy handler in a loader or server component, and `ServerDataProvider` gives what it read to the hooks, in any React framework. See [Server rendering](https://monorise.dev/react#server-rendering).
 
 ---
 
@@ -457,7 +411,6 @@ monorise/solid    — Solid signals (createEntities, createMutuals, etc.)
 | Auto-generated .http files | Medium | Low | P1 |
 | Module augmentation cleanup | Low | Low | P1 |
 | Field-level selection (projection) | High | Medium | P2 |
-| Server component support | High | High | P2 |
 | Entity lifecycle hooks | High | Medium | P2 |
 | Typed custom routes | Medium | Medium | P2 |
 | Batch operations | Medium | Medium | P3 |

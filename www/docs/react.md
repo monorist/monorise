@@ -71,6 +71,125 @@ Local changes (`updateLocalEntity`, `upsertLocalMutual` and the like) aren't ser
 
 A remembered copy counts only while the store still holds the entity. If your app clears the store itself, on sign-out for example, or removes an entity from it, the copies from before are forgotten rather than shown again.
 
+## Server rendering
+
+By default the hooks fetch in the browser, so the server's HTML has no data in it: visitors first see an empty page, and link previews and search engines may see nothing else. To send the page with its data, read it on the server and hand it to the hooks. This works the same in Next.js, React Router and any other framework that renders React on the server.
+
+1. **Read** with `createServerReader`, from `monorise/react/server`. It calls your [proxy](/proxy) handler directly, so the visitor's session and your rules decide what it can read, as they do for the browser.
+2. **Render** inside `ServerDataProvider`, with the reader's `serverData()`. The hooks under it have the data on their first render and don't fetch it again.
+
+Export the proxy from a file of its own, so that both its route and your pages can import it:
+
+```ts
+// lib/proxy.ts
+export const proxy = createProxyHandler({ /* config, authenticate, rules… */ });
+```
+
+Configure Monorise at the top of a client file, not in an effect, as `Monorise.config()` empties the cache. Pages import the provider from it:
+
+```tsx
+// lib/monorise-client.tsx
+'use client'; // for Next.js; other frameworks ignore it
+
+import type { Entity, MonoriseEntityConfig } from 'monorise/base';
+import Monorise, { ServerDataProvider } from 'monorise/react';
+import { EntityConfig } from '#/monorise';
+
+Monorise.config({
+  entityConfig: EntityConfig as Record<Entity, MonoriseEntityConfig>,
+});
+
+export { ServerDataProvider };
+```
+
+### Next.js (App Router)
+
+```tsx
+// app/teams/[id]/page.tsx
+import { cache } from 'react';
+import { headers } from 'next/headers';
+import { createServerReader } from 'monorise/react/server';
+
+// Read once for both the metadata and the page.
+const loadTeam = cache(async (id: string) => {
+  const reader = createServerReader({
+    handler: proxy.GET,
+    headers: await headers(),
+  });
+  const [{ data: team }] = await Promise.all([
+    reader.getEntity(Entity.TEAM, id),
+    reader.listMutuals(Entity.TEAM, Entity.USER, id, { limit: 20 }),
+  ]);
+  return { team, serverData: reader.serverData() };
+});
+
+export const generateMetadata = async ({ params }) => {
+  const { team } = await loadTeam((await params).id);
+  return { title: team?.data.name };
+};
+
+export default async function Page({ params }) {
+  const { id } = await params;
+  const { serverData } = await loadTeam(id);
+  return (
+    <ServerDataProvider data={serverData}>
+      <TeamPage id={id} /> {/* a client component with useEntity and useMutuals */}
+    </ServerDataProvider>
+  );
+}
+```
+
+### React Router
+
+```tsx
+// app/routes/team.tsx
+import { createServerReader } from 'monorise/react/server';
+
+export const loader = async ({ request, params }) => {
+  const reader = createServerReader({
+    handler: proxy.GET,
+    headers: request.headers,
+  });
+  const [{ data: team }] = await Promise.all([
+    reader.getEntity(Entity.TEAM, params.id),
+    reader.listMutuals(Entity.TEAM, Entity.USER, params.id, { limit: 20 }),
+  ]);
+  return { title: team?.data.name, serverData: reader.serverData() };
+};
+
+export const meta = ({ data }) => [{ title: data?.title }];
+
+export default function Page({ loaderData, params }) {
+  return (
+    <ServerDataProvider data={loaderData.serverData}>
+      <TeamPage id={params.id} />
+    </ServerDataProvider>
+  );
+}
+```
+
+Elsewhere, such as in `getServerSideProps`, return `serverData()` as a prop: it's plain JSON.
+
+### Reads
+
+Each read takes the arguments of the hook it fills, and resolves with `{ data }`, or with `{ error }` when it's refused or not found. A failed read is left out of `serverData()`, and its hook fetches in the browser as usual.
+
+| Reader | Fills |
+|---|---|
+| `getEntity(type, id, { latest? })` | `useEntity` |
+| `getEntityByUniqueField(type, field, value, { latest? })` | `useEntityByUniqueField` |
+| `listEntities(type, { limit?, all?, skRange? })` | `useEntities` |
+| `getMutual(byType, type, byId, id)` | `useMutual` |
+| `listMutuals(byType, type, byId, { limit?, params?, noData? }, chainEntityQuery?)` | `useMutuals` |
+| `listTaggedEntities(type, tagName, { params })` | `useTaggedEntities` |
+
+- **Make a reader for each request.** It holds what that visitor may see, so never keep one in a module.
+- **Everything read is sent to the browser**, as it would be if the hook had fetched it. Use a narrow [API key policy](/api-keys) or a custom route for fields visitors mustn't see.
+- **Give a tag list the same `params`, in the same order,** as its hook: they are the list's cache key.
+- **The cache still wins.** When a visitor navigates to a page in the browser, a list already loaded stays as it is, as when a hook mounts again, and a cached entity is replaced only by a newer copy. Add `forceFetch: true` to a hook to read again on mount, showing the server's data meanwhile.
+- **Cookies aren't passed on.** If your `authenticate` renews a session by answering with `Set-Cookie`, do that in the loader or middleware too.
+- `basePath` is needed only if your proxy has its own.
+
 ## Optimistic updates
 
 Monorise provides `*Local*` functions that update the UI immediately before the server responds. This makes the app feel instant.

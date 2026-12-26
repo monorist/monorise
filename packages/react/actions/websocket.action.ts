@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { produce } from 'immer';
 import { removeFromSearchResults, updateSearchResult } from '../lib/search';
 import { getMutualStateKey, parseMutualStateKey } from '../lib/utils';
+import { useStoreView } from '../lib/server-view';
 import type { MonoriseStore } from '../store/monorise.store';
 import type {
   ConnectionState,
@@ -176,7 +177,7 @@ export const initWebSocketActions = (
     const lastKeyRef = useRef<string | undefined>(undefined);
     const isFirstFetchRef = useRef(true);
 
-    const entities = monoriseStore((state) => {
+    const entities = useStoreView(monoriseStore, (state) => {
       const entityState = state.entity[entityType];
       return Array.from(entityState?.dataMap?.values() || []);
     });
@@ -358,7 +359,7 @@ export const initWebSocketActions = (
       ? `${byEntityType}/${byEntityId}/${mutualEntityType}`
       : '';
 
-    const mutuals = monoriseStore((state) => {
+    const mutuals = useStoreView(monoriseStore, (state) => {
       return Array.from(state.mutual[mutualKey]?.dataMap?.values() || []);
     });
 
