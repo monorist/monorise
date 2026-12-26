@@ -72,6 +72,8 @@ type RequestHandler = (request: Request) => Promise<Response>;
 export type ProxyHandler<Session = unknown> = {
   /** Checks a request to Core and forwards it, or answers with the refusal. */
   handle: RequestHandler;
+  /** The prefix it serves, such as `/api/core`, for code that calls it directly. */
+  basePath: string;
   /** Runs every step but forwarding, so rules can be unit-tested. */
   checkRequest: (request: Request) => Promise<CheckResult<Session>>;
   GET: RequestHandler;
@@ -405,9 +407,13 @@ export const createProxyHandler = <Session = unknown>(
         headers,
         body: prepared.body,
         cache: 'no-store',
+        // A read nobody waits for any more stops. A write is left to finish.
+        ...(request.method === 'GET' && { signal: request.signal }),
       });
     } catch (error) {
-      console.error('[monorise/proxy] Monorise Core is unreachable', error);
+      if (request.method !== 'GET' || !request.signal.aborted) {
+        console.error('[monorise/proxy] Monorise Core is unreachable', error);
+      }
       return json(502, {
         code: 'BAD_GATEWAY',
         message: 'Monorise Core is unreachable',
@@ -427,6 +433,7 @@ export const createProxyHandler = <Session = unknown>(
   const alias: RequestHandler = (request) => handle(request);
   return {
     handle,
+    basePath,
     checkRequest,
     GET: alias,
     POST: alias,

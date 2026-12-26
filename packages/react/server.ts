@@ -14,18 +14,26 @@ import type {
 
 export type ServerReaderOptions = {
   /**
-   * Answers a request to `/api/core/*`: your proxy's `GET`, called directly
-   * rather than over the network. Its `authenticate` and rules then apply to
-   * these reads as they do to the browser's.
+   * Your proxy, from `createProxyHandler`, called directly rather than over
+   * the network. Its `authenticate` and rules then apply to these reads as
+   * they do to the browser's. For a `handle` of your own around it, pass
+   * `{ ...proxy, handle }`.
    */
-  handler: (request: Request) => Response | Promise<Response>;
+  proxy: {
+    handle: (request: Request) => Response | Promise<Response>;
+    basePath: string;
+  };
   /**
    * The visitor's request headers, which `authenticate` reads the session
    * from: `request.headers` in a loader, `await headers()` in Next.js.
    */
   headers?: HeadersInit;
-  /** The proxy's `basePath`. Defaults to `/api/core`. */
-  basePath?: string;
+  /**
+   * The longest to wait for each read, your rules' own reads included. One
+   * that takes longer resolves with a `TIMEOUT` error and is left to the
+   * browser, so a slow Core can't hold up the page. No limit by default.
+   */
+  timeoutMs?: number;
 };
 
 export type ServerReadResult<T> =
@@ -66,8 +74,9 @@ const CHANGES_ROUTE =
  * @example
  * ```ts
  * const reader = createServerReader({
- *   handler: proxy.GET,
+ *   proxy,
  *   headers: request.headers,
+ *   timeoutMs: 1000,
  * });
  * const { data: team, error } = await reader.getEntity(Entity.TEAM, teamId);
  * await reader.listMutuals(Entity.TEAM, Entity.USER, teamId, { limit: 20 });
@@ -76,13 +85,43 @@ const CHANGES_ROUTE =
  * ```
  */
 export const createServerReader = (options: ServerReaderOptions) => {
-  const { handler, basePath = '/api/core' } = options;
-  const base = `/${basePath.replace(/^\/+|\/+$/g, '')}`;
+  const { proxy, timeoutMs } = options;
+  if (typeof proxy?.basePath !== 'string') {
+    throw new Error(
+      'createServerReader needs a proxy with a basePath: pass what createProxyHandler returns, from this version of monorise or later',
+    );
+  }
+  const base = `/${proxy.basePath.replace(/^\/+|\/+$/g, '')}`;
   const headers = new Headers(options.headers);
   for (const name of DROPPED_HEADERS) headers.delete(name);
   headers.set('accept', 'application/json');
 
   const reads: ServerRead[] = [];
+
+  // The proxy's answer, or `undefined` when it takes too long.
+  const ask = async (url: URL) => {
+    const controller = new AbortController();
+    const answer = async () => {
+      const response = await proxy.handle(
+        new Request(url, { headers, signal: controller.signal }),
+      );
+      return { response, text: await response.text() };
+    };
+    if (timeoutMs === undefined) return answer();
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => {
+        resolve(undefined);
+        controller.abort();
+      }, timeoutMs);
+    });
+    try {
+      return await Promise.race([answer(), timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
 
   const get = async <T>(
     segments: unknown[],
@@ -101,16 +140,25 @@ export const createServerReader = (options: ServerReaderOptions) => {
       };
     }
 
-    // The host is never contacted: the handler reads only the path and query.
+    // The host is never contacted: the proxy reads only the path and query.
     const url = new URL(
       `http://localhost${base}/${segments.map((s) => encodeURIComponent(s as string)).join('/')}`,
     );
     for (const [name, value] of Object.entries(query)) {
       if (value !== undefined) url.searchParams.set(name, String(value));
     }
-    const response = await handler(new Request(url, { headers }));
+    const answer = await ask(url);
+    if (!answer) {
+      return {
+        error: {
+          status: 504,
+          code: 'TIMEOUT',
+          message: `No answer within ${timeoutMs} ms`,
+        },
+      };
+    }
 
-    const text = await response.text();
+    const { response, text } = answer;
     let body: unknown;
     try {
       body = JSON.parse(text);

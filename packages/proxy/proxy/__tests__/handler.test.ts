@@ -1034,3 +1034,30 @@ describe('createProxyHandler: an open proxy in production', () => {
     expect(warn).not.toHaveBeenCalled();
   });
 });
+
+describe('a request given up by its caller', () => {
+  it.each([
+    ['GET', '/api/core/entity/project', undefined, true],
+    ['PATCH', '/api/core/entity/order/o1', { note: 'x' }, false],
+  ])('%s stops at Core: %s', async (method, path, body, stops) => {
+    const controller = new AbortController();
+    await proxy.handle(
+      new Request(`https://app.example.com${path}`, {
+        method,
+        signal: controller.signal,
+        headers: {
+          'content-type': 'application/json',
+          ...(body && { cookie: 'seller-cookie' }),
+        },
+        body: body && JSON.stringify(body),
+      }),
+    );
+    controller.abort();
+    const init = coreFetch.mock.calls[0][1];
+    expect(init?.signal?.aborted ?? false).toBe(stops);
+  });
+
+  it('exposes the prefix it serves', () => {
+    expect(proxy.basePath).toBe('/api/core');
+  });
+});

@@ -59,7 +59,11 @@ const makeReader = (body: Record<string, unknown>) => {
           { status: 404 },
         );
   });
-  return { reader: createServerReader({ handler }) };
+  return {
+    reader: createServerReader({
+      proxy: { handle: handler, basePath: '/api/core' },
+    }),
+  };
 };
 
 const readAll = async (name = 'Falcons') => {

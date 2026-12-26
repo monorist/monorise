@@ -75,7 +75,7 @@ A remembered copy counts only while the store still holds the entity. If your ap
 
 By default the hooks fetch in the browser, so the server's HTML has no data in it: visitors first see an empty page, and link previews and search engines may see nothing else. To send the page with its data, read it on the server and hand it to the hooks. This works the same in Next.js, React Router and any other framework that renders React on the server.
 
-1. **Read** with `createServerReader`, from `monorise/react/server`. It calls your [proxy](/proxy) handler directly, so the visitor's session and your rules decide what it can read, as they do for the browser.
+1. **Read** with `createServerReader`, from `monorise/react/server`. It calls your [proxy](/proxy) directly, so the visitor's session and your rules decide what it can read, as they do for the browser.
 2. **Render** inside `ServerDataProvider`, with the reader's `serverData()`. The hooks under it have the data on their first render and don't fetch it again.
 
 Export the proxy from a file of its own, so that both its route and your pages can import it:
@@ -113,8 +113,9 @@ import { createServerReader } from 'monorise/react/server';
 // Read once for both the metadata and the page.
 const loadTeam = cache(async (id: string) => {
   const reader = createServerReader({
-    handler: proxy.GET,
+    proxy,
     headers: await headers(),
+    timeoutMs: 1000,
   });
   const [{ data: team }] = await Promise.all([
     reader.getEntity(Entity.TEAM, id),
@@ -147,8 +148,9 @@ import { createServerReader } from 'monorise/react/server';
 
 export const loader = async ({ request, params }) => {
   const reader = createServerReader({
-    handler: proxy.GET,
+    proxy,
     headers: request.headers,
+    timeoutMs: 1000,
   });
   const [{ data: team }] = await Promise.all([
     reader.getEntity(Entity.TEAM, params.id),
@@ -166,6 +168,12 @@ export default function Page({ loaderData, params }) {
     </ServerDataProvider>
   );
 }
+```
+
+React Router also calls the `loader`, and waits for it, on each navigation to the page within the app. To navigate at once and let the hooks read instead, add a `clientLoader` that skips it. Such a navigation then has no `loaderData.title`, so give `meta` a title to fall back to:
+
+```tsx
+export const clientLoader = async () => ({ title: 'Team', serverData: undefined });
 ```
 
 Elsewhere, such as in `getServerSideProps`, return `serverData()` as a prop: it's plain JSON.
@@ -187,8 +195,16 @@ Each read takes the arguments of the hook it fills, and resolves with `{ data }`
 - **Everything read is sent to the browser**, as it would be if the hook had fetched it. Use a narrow [API key policy](/api-keys) or a custom route for fields visitors mustn't see.
 - **Give a tag list the same `params`, in the same order,** as its hook: they are the list's cache key.
 - **The cache still wins.** When a visitor navigates to a page in the browser, a list already loaded stays as it is, as when a hook mounts again, and a cached entity is replaced only by a newer copy. Add `forceFetch: true` to a hook to read again on mount, showing the server's data meanwhile.
+- **Set `timeoutMs`,** or a slow Core holds up the whole page. It limits each read, including the reads your proxy's rules make. A read that takes longer gives a `TIMEOUT` error, and its hook fetches in the browser. Reads made together with `Promise.all` wait together; reads made one after another add up.
 - **Cookies aren't passed on.** If your `authenticate` renews a session by answering with `Set-Cookie`, do that in the loader or middleware too.
-- `basePath` is needed only if your proxy has its own.
+- **A `handle` of your own** around the proxy's is given as `{ ...proxy, handle }`.
+
+### What the server can't know
+
+The first render in the browser must match the server's HTML, or React throws the HTML away and renders again:
+
+- **The visitor's date and time zone.** "Tomorrow" on the server may be another day in the browser. Render a fixed date first, such as `27 Dec 2026` in the event's own time zone, and switch to a relative one in an effect.
+- **Who the visitor is, if only the browser finds out.** A page that shows a loading state until its session is read shows it in the HTML too. Have the loader say whether there is a session cookie, and render the signed-out page straight away when there isn't.
 
 ## Optimistic updates
 

@@ -1,5 +1,6 @@
 import type { Entity } from '@monorise/base';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createProxyHandler } from '../../proxy';
 import { createServerReader } from '../server';
 
 // In Node, as on a server: a browser's Request drops cookies.
@@ -25,11 +26,17 @@ const makeReader = (body: Record<string, unknown>, headers?: HeadersInit) => {
           { status: 404 },
         );
   });
-  return { handler, reader: createServerReader({ handler, headers }) };
+  return {
+    handler,
+    reader: createServerReader({
+      proxy: { handle: handler, basePath: '/api/core' },
+      headers,
+    }),
+  };
 };
 
 describe('createServerReader', () => {
-  it("calls the handler with the visitor's headers, not the page's own", async () => {
+  it("calls the proxy with the visitor's headers, not the page's own", async () => {
     const { reader, handler } = makeReader(answers('Falcons'), {
       cookie: 'session=1',
       'content-length': '12',
@@ -63,4 +70,94 @@ describe('createServerReader', () => {
       expect(handler).not.toHaveBeenCalled();
     },
   );
+});
+
+describe('createServerReader with a real proxy', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  const team = { entityType: TEAM, entityId: 't1', data: { name: 'Falcons' } };
+  const makeProxy = (get: (entityId?: string) => boolean | Promise<boolean>) =>
+    createProxyHandler({
+      config: { EntityConfig: { team: {} } },
+      basePath: '/api/public/core',
+      apiBaseUrl: 'https://core.example.com',
+      apiKey: 'key',
+      rules: {
+        team: {
+          get: (op) => get(op.kind === 'entity' ? op.entityId : undefined),
+        },
+      } as never,
+      logMissingRules: false,
+    });
+
+  // Core never answers, until the request is given up.
+  const stubSilentCore = () => {
+    const core = vi.fn(
+      (_url: string, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () =>
+            reject(init.signal?.reason),
+          );
+        }),
+    );
+    vi.stubGlobal('fetch', core);
+    return core;
+  };
+
+  it("reads under the proxy's own basePath, by its rules", async () => {
+    const core = vi.fn(async (_url: string) => Response.json(team));
+    vi.stubGlobal('fetch', core);
+    const reader = createServerReader({
+      proxy: makeProxy((id) => id === 't1'),
+    });
+
+    expect((await reader.getEntity(TEAM, 't1')).data).toEqual(team);
+    expect((await reader.getEntity(TEAM, 't2')).error?.status).toBe(403);
+    expect(core.mock.calls.map(([url]) => url)).toEqual([
+      'https://core.example.com/core/entity/team/t1',
+    ]);
+  });
+
+  it('gives up on a slow read, and stops the request to Core', async () => {
+    const consoleError = vi.spyOn(console, 'error');
+    const core = stubSilentCore();
+    const reader = createServerReader({
+      proxy: makeProxy(() => true),
+      timeoutMs: 20,
+    });
+    const { data, error } = await reader.getEntity(TEAM, 't1');
+
+    expect(data).toBeUndefined();
+    expect(error).toMatchObject({ status: 504, code: 'TIMEOUT' });
+    expect(core.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(reader.serverData()).toEqual({ reads: [] });
+    expect(consoleError).not.toHaveBeenCalled();
+  });
+
+  it('counts the time a rule takes, and ignores a late answer', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json(team)),
+    );
+    const reader = createServerReader({
+      proxy: makeProxy(
+        () => new Promise((resolve) => setTimeout(() => resolve(true), 50)),
+      ),
+      timeoutMs: 10,
+    });
+
+    expect((await reader.getEntity(TEAM, 't1')).error?.code).toBe('TIMEOUT');
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(reader.serverData()).toEqual({ reads: [] });
+  });
+
+  it('says so when the proxy has no basePath', () => {
+    expect(() =>
+      createServerReader({ proxy: { handle: vi.fn() } as never }),
+    ).toThrow('needs a proxy with a basePath');
+  });
 });
