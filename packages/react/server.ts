@@ -228,7 +228,9 @@ export const createServerReader = (options: ServerReaderOptions) => {
   const listEntities = async <T extends Entity>(
     entityType: T,
     { skRange, all, limit }: ServerEntitiesParams = { limit: 20 },
-  ) => {
+  ): Promise<
+    ServerReadResult<{ entities: CreatedEntity<T>[]; lastKey?: string }>
+  > => {
     const result = await get<{ data: CreatedEntity<T>[]; lastKey?: string }>(
       ['entity', entityType],
       {
@@ -282,7 +284,9 @@ export const createServerReader = (options: ServerReaderOptions) => {
     byEntityId: string,
     options: ServerMutualsOptions = {},
     chainEntityQuery?: string,
-  ) => {
+  ): Promise<
+    ServerReadResult<{ mutuals: Mutual<B, T>[]; lastKey?: string }>
+  > => {
     const { limit, params, noData } = options;
     const result = await get<{ entities: Mutual<B, T>[]; lastKey?: string }>(
       ['mutual', byEntityType, byEntityId, entityType],
@@ -313,7 +317,9 @@ export const createServerReader = (options: ServerReaderOptions) => {
     entityType: T,
     tagName: string,
     { params = {} }: { params?: ListEntitiesByTagParams } = {},
-  ) => {
+  ): Promise<
+    ServerReadResult<{ entities: CreatedEntity<T>[]; lastKey?: string }>
+  > => {
     const result = await get<{
       entities: CreatedEntity<T>[];
       lastKey?: string;
