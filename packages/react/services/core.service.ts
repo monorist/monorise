@@ -78,6 +78,26 @@ export type RefetchOptions = {
   refetchAfterMs?: number;
 };
 
+export type RelationshipReadOptions = CommonOptions & {
+  /**
+   * Read the latest write, as `getEntity`'s `latest` does: a strongly
+   * consistent read, at twice the read capacity. `getMutual` then reads from
+   * the server, skipping the cache, unless `forceFetch: false` is passed. On `useMutual` and `useMutuals` it
+   * sets how reads are made; pass `forceFetch: true` to read again on mount.
+   */
+  latest?: boolean;
+};
+
+/** Whether a relationship list is read at its latest: `params` can say too. */
+export const readsLatest = ({ latest, params }: RelationshipReadOptions) =>
+  latest ?? `${params?.latest}` === 'true';
+
+/**
+ * A `latest` read's own request key, so it isn't handed the answer of a plain
+ * one in flight, which can lag a write.
+ */
+export const latestRequestKey = (requestKey: string) => `${requestKey}?latest`;
+
 export type GetEntityOptions = CommonOptions & {
   /**
    * Read the latest write: a strongly consistent read, at twice the read
@@ -402,22 +422,26 @@ const initCoreService = (
     byEntityType: B,
     entityType: T,
     byEntityId: string,
-    opts: CommonOptions = {},
+    opts: RelationshipReadOptions = {},
     chainEntityQuery?: string,
   ) => {
     const { mutualApiBaseUrl = MUTUAL_API_BASE_URL } = options;
+    const stateKey = getMutualRequestKey(
+      'list',
+      byEntityType,
+      entityType,
+      byEntityId,
+      undefined,
+      chainEntityQuery,
+    );
+    const latest = readsLatest(opts);
     return axios.get<{ entities: Mutual<B, T>[]; lastKey: string }>(
       opts.customUrl ||
         `${mutualApiBaseUrl}/${byEntityType}/${byEntityId}/${entityType}`,
       {
-        requestKey: getMutualRequestKey(
-          'list',
-          byEntityType,
-          entityType,
-          byEntityId,
-          undefined,
-          chainEntityQuery,
-        ),
+        // The plain key still reports loading and errors.
+        requestKey: latest ? latestRequestKey(stateKey) : stateKey,
+        ...(latest && { stateKeys: [stateKey] }),
         isInterruptive: opts.isInterruptive,
         feedback: opts.feedback,
         params: {
@@ -425,6 +449,7 @@ const initCoreService = (
           limit: opts.limit,
           ...opts.params,
           ...(opts.noData && { projection: 'no-data' }),
+          ...(latest && { latest: true }),
         },
       },
     );
@@ -435,20 +460,25 @@ const initCoreService = (
     entityType: T,
     byEntityId: string,
     entityId: string,
-    opts: CommonOptions = {},
+    opts: RelationshipReadOptions = {},
   ) => {
     const { mutualApiBaseUrl = MUTUAL_API_BASE_URL } = options;
+    const stateKey = getMutualRequestKey(
+      'get',
+      byEntityType,
+      entityType,
+      byEntityId,
+      entityId,
+    );
     return axios.get<Mutual<B, T>>(
       opts.customUrl ||
         `${mutualApiBaseUrl}/${getMutualStateKey(byEntityType, byEntityId, entityType, entityId)}`,
       {
-        requestKey: getMutualRequestKey(
-          'get',
-          byEntityType,
-          entityType,
-          byEntityId,
-          entityId,
-        ),
+        requestKey: opts.latest ? latestRequestKey(stateKey) : stateKey,
+        ...(opts.latest && {
+          stateKeys: [stateKey],
+          params: { latest: true },
+        }),
         isInterruptive: opts.isInterruptive ?? false,
         feedback: opts.feedback,
       },

@@ -576,12 +576,13 @@ describe('a list and its rows, mounted together with old data', () => {
       expect(row).not.toHaveBeenCalled();
     });
 
-    it('reads a row on its own when the list no longer holds it', async () => {
+    it('reads no row the list no longer holds', async () => {
       const { open, list, row, answer } = await setUp();
       list.mockResolvedValue(answer(['t1', 't2']));
       await open();
-      // A list of entities keeps the row; the others drop it with the list.
-      expect(row).toHaveBeenCalledTimes(kind.row === 'getEntity' ? 1 : 0);
+      // An entity list drops it from the cache, and the others from the list.
+      // A tag list says nothing about the entity itself, so that is read.
+      expect(row).toHaveBeenCalledTimes(kind.list === 'listEntitiesByTag' ? 1 : 0);
     });
 
     it("doesn't try every row when the list fails", async () => {

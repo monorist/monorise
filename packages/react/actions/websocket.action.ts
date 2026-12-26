@@ -134,6 +134,8 @@ export const initWebSocketActions = (
       copy: C,
       cached?: C,
     ) => C;
+    /** An entity was deleted. Called before the store drops it. */
+    noteDelete?: (entityType: Entity, entityId: string) => void;
     listEntities: <T extends Entity>(
       entityType: T,
       params?: { limit?: number; lastKey?: string },
@@ -298,6 +300,7 @@ export const initWebSocketActions = (
                 );
               }
             } else if (msg.type === 'entity.deleted') {
+              httpActions?.noteDelete?.(entityType, payload.entityId);
               monoriseStore.setState(
                 produce((state) => {
                   const key = entityType as unknown as string;
@@ -970,6 +973,10 @@ export const initWebSocketActions = (
           }
         } else if (msg.type === 'entity.deleted') {
           const payload = msg.payload as { entityType: string; entityId: string };
+          httpActions?.noteDelete?.(
+            payload.entityType as unknown as Entity,
+            payload.entityId,
+          );
           monoriseStore.setState(
             produce((state) => {
               state.entity[payload.entityType]?.dataMap?.delete(payload.entityId);
