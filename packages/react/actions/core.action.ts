@@ -779,15 +779,16 @@ const initCoreActions = (
       entity = cached && isNewerEntity(cached, fetched) ? cached : newest;
       const matchedValue = (entity.data as Record<string, unknown>)[fieldName];
       // A stale unique row may still point to an entity that changed the
-      // unique value. Don't cache that entity under its old value.
+      // unique value. That's no match for its old value.
       const matches = typeof matchedValue !== 'string' || matchedValue === value;
 
       monoriseStore.setState(
         produce((state) => {
           const entities = entitySlice(state, entityType).dataMap;
           entities.set(fetched.entityId, entity);
-          if (matches) entities.set(stateKey, entity);
-          else entities.delete(stateKey);
+          // Even when it doesn't match: readUniqueSlot hides the entity until
+          // it holds the value again.
+          entities.set(stateKey, entity);
         }),
         undefined,
         `mr/entity/unique/${entityType}/${stateKey}`,
@@ -2717,18 +2718,38 @@ const initCoreActions = (
       opts?.forceFetch,
     );
 
+    const entity = value
+      ? readUniqueSlot(dataMap, fieldName, value)
+      : undefined;
+    // The lookup that answered with an entity that no longer holds the value.
+    // The cache shows nothing for it, and options written inline run the effect
+    // on every render, so without this it would be asked again without end.
+    const lookup = `${requestKey}?${opts?.customUrl ?? ''}`;
+    const unmatched = useRef<string | undefined>(undefined);
+
+    // `entity` isn't a dependency: losing a match is no reason of its own to
+    // ask, as a lagging row could bring a deleted entity back.
+    // biome-ignore lint/correctness/useExhaustiveDependencies: see above
     useEffect(() => {
       const forceFetch = takeForce();
+      if (entity || unmatched.current !== lookup) {
+        unmatched.current = undefined;
+      } else if (!forceFetch) {
+        return;
+      }
       if (value) {
         getEntityByUniqueField(entityType, fieldName, value, {
           ...opts,
           forceFetch,
+        }).then((result) => {
+          // One still loading elsewhere has no `data` key: not an answer yet.
+          if ('data' in result && !result.data) unmatched.current = lookup;
         });
       }
-    }, [fieldName, value, entityType, opts, takeForce]);
+    }, [fieldName, value, entityType, opts, takeForce, lookup]);
 
     return {
-      entity: value ? readUniqueSlot(dataMap, fieldName, value) : undefined,
+      entity,
       isLoading,
       error,
       requestKey,
