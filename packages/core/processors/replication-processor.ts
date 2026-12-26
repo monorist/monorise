@@ -79,6 +79,13 @@ const mutualLinkKeys = (
 };
 
 /**
+ * A WebSocket connection's or ticket's record. Like an entity's, its SK is
+ * #METADATA#, but it has no copies: only a connection's subscriptions, which
+ * are in the index.
+ */
+const isWebSocketRecord = (pk?: string) => /^(CONN|TICKET)#/.test(pk ?? '');
+
+/**
  * The keys of an entity's list and unique-value rows, which aren't in
  * ENTITY_REPLICATION_INDEX. For a change, leaves out a unique value it
  * brought: that row was written with it, already up to date.
@@ -88,6 +95,8 @@ const entityCopyKeys = (
   record: DynamoDBStreamEvent,
   pk: string,
 ): Record<string, AttributeValue>[] => {
+  if (isWebSocketRecord(pk)) return [];
+
   const dataOf = (image?: Record<string, AttributeValue>) =>
     (image?.data ? unmarshall({ data: image.data }).data : undefined) as
       | Record<string, unknown>
@@ -298,12 +307,13 @@ export const handler =
           // The relationships of a removed entity go with it. The index
           // doesn't say which they are, so that's read from the entity's row
           // under each related entity.
-          const linkRows = isEntity
-            ? itemsToDelete.filter(
-                ({ PK, SK }) =>
-                  SK.S === removedKeys.PK.S && !PK.S?.startsWith('LIST#'),
-              )
-            : [];
+          const linkRows =
+            isEntity && !isWebSocketRecord(removedKeys.PK.S)
+              ? itemsToDelete.filter(
+                  ({ PK, SK }) =>
+                    SK.S === removedKeys.PK.S && !PK.S?.startsWith('LIST#'),
+                )
+              : [];
           const mutualPks = await Promise.all(
             linkRows.map(async ({ PK, SK }) => {
               const { Item } = await dynamodbClient.getItem({

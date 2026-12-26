@@ -141,7 +141,12 @@ export class WebSocketRepository extends Repository {
   async removeConnection(connectionId: string): Promise<void> {
     const [connection, subscriptions] = await Promise.all([
       this.getConnection(connectionId),
-      this.querySubscriptionsByConnectionId(connectionId),
+      // Not a reason to keep the connection. Once its record is deleted, the
+      // replication processor looks these up too, and retries if it can't.
+      this.querySubscriptionsByConnectionId(connectionId).catch((e) => {
+        console.warn('Failed to look up subscriptions:', e);
+        return [] as SubscriptionRecord[];
+      }),
     ]);
     const subKeys = new Set(
       subscriptions.filter((item) => item.PK && item.SK).map((item) => item.PK),

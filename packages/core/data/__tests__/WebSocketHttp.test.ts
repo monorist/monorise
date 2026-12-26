@@ -27,6 +27,7 @@ import {
   broadcastToFeedSubscribers,
   connect,
 } from '../../processors/websocket-processor';
+import { handler as replicationHandler } from '../../processors/replication-processor';
 import { DependencyContainer } from '../../services/DependencyContainer';
 
 // API Gateway's management API is the one thing not run for real: each call
@@ -416,6 +417,54 @@ describe('WebSocket tickets, connections and feeds', () => {
       ]) {
         expect(await wsRepo.querySubscriptionsByKey(key)).toEqual([]);
       }
+    });
+
+    it("removes and closes a connection whose subscriptions can't be looked up", async () => {
+      const { data } = await issueTicket('workspace', 'w-noindex', {
+        subscriberId: 'staff-noindex',
+        feedTypes: ['channel'],
+        grants: { channels: ['typing'] },
+      });
+      const { connectionId } = await connectWith({ ticket: data.ticket });
+      await send(connectionId, 'subscribe', { channel: 'typing' });
+      const lookUp = vi
+        .spyOn(wsRepo, 'querySubscriptionsByConnectionId')
+        .mockRejectedValue(new Error('no such index'));
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      await wsRepo.removeConnection(connectionId);
+
+      expect(warn).toHaveBeenCalled();
+      lookUp.mockRestore();
+      warn.mockRestore();
+      expect(await wsRepo.getConnection(connectionId)).toBeUndefined();
+      for (const key of [
+        'SUB#SUBSCRIBER#staff-noindex',
+        'SUB#FEED#workspace#w-noindex',
+      ]) {
+        expect(await wsRepo.querySubscriptionsByKey(key)).toEqual([]);
+      }
+
+      // What it couldn't find goes when the record's removal is replicated.
+      const channel = 'SUB#EPHEMERAL#typing';
+      expect(await wsRepo.querySubscriptionsByKey(channel)).toHaveLength(1);
+      const result = await replicationHandler(container)({
+        Records: [
+          {
+            eventName: 'REMOVE',
+            dynamodb: {
+              Keys: {
+                PK: { S: `CONN#${connectionId}` },
+                SK: { S: '#METADATA#' },
+              },
+              OldImage: {},
+              SequenceNumber: '1',
+            },
+          },
+        ],
+      } as never);
+      expect(result.batchItemFailures).toEqual([]);
+      expect(await wsRepo.querySubscriptionsByKey(channel)).toEqual([]);
     });
 
     it('leaves nothing behind when a close lands while a connect is still writing', async () => {

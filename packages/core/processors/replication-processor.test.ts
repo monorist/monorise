@@ -141,6 +141,39 @@ describe('replication processor — batches', () => {
     expect(keysOf(deleteItem)).toEqual(['post#p1', 'post#p2']);
   });
 
+  it.each(['CONN#c1', 'TICKET#t1'])(
+    "looks for no entity copies of a WebSocket record's: %s",
+    async (pk) => {
+      const Keys = { PK: { S: pk }, SK: { S: '#METADATA#' } };
+      const getItem = vi.fn();
+      const deleteItem = vi.fn().mockResolvedValue({});
+      const updateItem = vi.fn();
+      const query = vi
+        .fn()
+        .mockResolvedValueOnce({ Items: [] })
+        .mockResolvedValue({
+          Items: [{ PK: { S: 'SUB#EPHEMERAL#x' }, SK: { S: pk } }],
+        });
+      const image = { ...Keys, updatedAt: { S: T1 } };
+      const client = { query, getItem, deleteItem, updateItem };
+      // Apart: in one batch, the removal supersedes the change.
+      for (const record of [
+        { eventName: 'MODIFY', dynamodb: { Keys, NewImage: image } },
+        { eventName: 'REMOVE', dynamodb: { Keys, OldImage: image } },
+      ]) {
+        const result = await run(client, [record]);
+        expect(result.batchItemFailures).toEqual([]);
+      }
+
+      expect(updateItem).not.toHaveBeenCalled();
+      expect(getItem).not.toHaveBeenCalled();
+      // Its subscriptions, found through the index, and nothing else.
+      expect(deleteItem.mock.calls.map(([input]) => input.Key.PK.S)).toEqual([
+        'SUB#EPHEMERAL#x',
+      ]);
+    },
+  );
+
   // The rows are how a retry finds the relationships again.
   it("keeps a removed entity's rows when its relationship can't be removed yet", async () => {
     const deleteItem = vi.fn(async (input: { Key: any }) => {
