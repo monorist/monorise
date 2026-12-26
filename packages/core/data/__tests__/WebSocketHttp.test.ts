@@ -55,6 +55,9 @@ vi.mock('@aws-sdk/client-apigatewaymanagementapi', () => {
   };
 });
 
+// LocalStack answers several times slower while the whole suite runs.
+vi.setConfig({ testTimeout: 20_000 });
+
 const TABLE_NAME = getTableName();
 const dynamodbClient = createDynamoDbClient();
 const docClient = DynamoDBDocumentClient.from(dynamodbClient);
@@ -325,12 +328,14 @@ describe('WebSocket tickets, connections and feeds', () => {
           })
         ).data.ticket;
 
-      const a = await connectWith({ ticket: await ticketFor('staff-gone') });
-      const b = await connectWith({ ticket: await ticketFor('staff-gone') });
-      const other = await connectWith({
-        ticket: await ticketFor('staff-stays'),
-      });
-      const unused = await ticketFor('staff-gone');
+      const connectAs = async (subscriberId: string) =>
+        connectWith({ ticket: await ticketFor(subscriberId) });
+      const [a, b, other, unused] = await Promise.all([
+        connectAs('staff-gone'),
+        connectAs('staff-gone'),
+        connectAs('staff-stays'),
+        ticketFor('staff-gone'),
+      ]);
       gone.add(b.connectionId); // already dropped by API Gateway
 
       const res = await app.request('/ws/subscriber/staff-gone/connections', {
@@ -432,10 +437,12 @@ describe('WebSocket tickets, connections and feeds', () => {
 
     it("reads only the changed entity's relationships with feed entity types", async () => {
       // A channel in a workspace, with many messages.
-      await put({ PK: 'channel#c-fan', SK: 'workspace#w-fan' });
-      for (let i = 0; i < 25; i++) {
-        await put({ PK: 'channel#c-fan', SK: `message#m${i}` });
-      }
+      await Promise.all([
+        put({ PK: 'channel#c-fan', SK: 'workspace#w-fan' }),
+        ...Array.from({ length: 25 }, (_, i) =>
+          put({ PK: 'channel#c-fan', SK: `message#m${i}` }),
+        ),
+      ]);
       const { data } = await issueTicket('workspace', 'w-fan', {
         subscriberId: 'staff-fan',
         feedTypes: ['channel', 'message'],

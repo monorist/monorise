@@ -37,6 +37,21 @@ export class UpsertEntityController {
         );
       }
 
+      const body = await jsonBody(c);
+
+      // An upsert is unconditional. The schemas would drop these, and a
+      // client that relies on one would overwrite what it meant to protect.
+      const refused = ['$condition', '$where'].find(
+        (key) => body[key] !== undefined,
+      );
+      if (refused) {
+        c.status(httpStatus.BAD_REQUEST);
+        return c.json({
+          code: 'API_VALIDATION_ERROR',
+          message: `An upsert takes no ${refused}; update the entity with PATCH to use one`,
+        });
+      }
+
       // Upsert has no separate create/update controller of its own — it's
       // one endpoint that inserts or overwrites depending on whether
       // entityId already exists (entityRepository.upsertEntity itself
@@ -80,8 +95,6 @@ export class UpsertEntityController {
       const effectiveMutualSchema = isCreate
         ? (entityConfig.effectiveMutualSchema ?? mutualSchema)
         : mutualSchema;
-
-      const body = await jsonBody(c);
 
       const parsedEntityPayload = entitySchema.parse(body);
       const parsedMutualPayload = effectiveMutualSchema.parse(body);
