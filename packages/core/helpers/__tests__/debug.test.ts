@@ -3,6 +3,8 @@ import { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { z as z4 } from 'zod/v4';
+import * as mini from 'zod/v4-mini';
+import * as core from 'zod/v4/core';
 import { StandardError } from '../../errors/standard-error';
 import generalErrorHandler from '../../middlewares/general-error-handler';
 import { handler as createEntityHandler } from '../../processors/create-entity-processor';
@@ -358,6 +360,28 @@ describe('forLog', () => {
     expect(logged.message).toBe('role: invalid_enum_value');
     expect(JSON.stringify(logged)).not.toContain('secret');
   });
+
+  // They name their errors `$ZodError`.
+  it.each([
+    ['zod/v4-mini', mini.safeParse],
+    ['zod/v4/core', core.safeParse],
+  ])(
+    'names the fields a %s error refused, not their values',
+    (_name, safeParse) => {
+      const schema = mini.object({
+        age: mini.number({ error: () => 'secret' }),
+      });
+      const { error } = safeParse(schema, { age: 'secret' });
+      const logged = forLog(error) as Error;
+      const { context } = forLog(
+        new StandardError('SOME_ERROR', 'It failed', null, { error }),
+      ) as { context: string };
+
+      expect(logged.message).toBe('age: invalid_type');
+      expect(JSON.parse(context).error.message).toBe('age: invalid_type');
+      expect(inspect([logged, context], { depth: 20 })).not.toContain('secret');
+    },
+  );
 
   it('takes anything, including a value that contains itself', () => {
     const loop: Record<string, unknown> = {};
