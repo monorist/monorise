@@ -1,8 +1,8 @@
 import type { Entity } from '@monorise/base';
 import { createMiddleware } from 'hono/factory';
 import httpStatus from 'http-status';
-import { ZodError } from 'zod';
 import { StandardError, StandardErrorCode } from '../../errors/standard-error';
+import { flattenZodError, isZodError } from '../../errors/zod-error';
 import type { MutualService } from '../../services/mutual.service';
 import { jsonBody } from '../json-body';
 
@@ -34,12 +34,12 @@ export class UpdateMutualController {
 
       return c.json(mutual);
     } catch (err) {
-      if (err instanceof ZodError) {
+      if (isZodError(err)) {
         c.status(httpStatus.BAD_REQUEST);
         return c.json({
           code: 'API_VALIDATION_ERROR',
           message: 'API validation failed',
-          details: err.flatten(),
+          details: flattenZodError(err),
         });
       }
 

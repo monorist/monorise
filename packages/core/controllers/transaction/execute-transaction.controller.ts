@@ -1,7 +1,7 @@
 import { createMiddleware } from 'hono/factory';
 import httpStatus from 'http-status';
-import type { ZodError } from 'zod';
 import { StandardError, StandardErrorCode } from '../../errors/standard-error';
+import { flattenZodError, isZodError } from '../../errors/zod-error';
 import type { TransactionService } from '../../services/transaction.service';
 import { jsonBody } from '../json-body';
 
@@ -28,16 +28,12 @@ export class ExecuteTransactionController {
       c.status(httpStatus.OK);
       return c.json(result);
     } catch (err) {
-      // `.name`, NOT `.constructor.name`: zod sets `name` as an instance
-      // property, so it survives bundling, whereas the bundler renames the
-      // class itself (observed as `_ZodError` in a deployed bundle) and the
-      // constructor check silently fell through to a 500.
-      if ((err as ZodError)?.name === 'ZodError') {
+      if (isZodError(err)) {
         c.status(httpStatus.BAD_REQUEST);
         return c.json({
           code: 'API_VALIDATION_ERROR',
           message: 'Validation failed',
-          details: (err as ZodError).flatten(),
+          details: flattenZodError(err),
           // Set by the service, on the operation whose payload it refused.
           operationIndex: (err as { operationIndex?: number }).operationIndex,
         });
