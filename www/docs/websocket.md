@@ -268,7 +268,7 @@ export async function POST(req) {
 
 `generateWebSocketTicket()` handles the monorise API call internally. You control auth, which feed types each app gets, and what each connection may subscribe to.
 
-- **`subscriberId`** is who the connection belongs to, and defaults to `entityId`, which suits a feed that follows the user themselves. Set it when the feed follows something shared, such as a workspace every staff member follows, so you can [close one person's connections](#closing-a-subscribers-connections).
+- **`subscriberId`** is who the connection belongs to, and defaults to `entityId`, which suits a feed that follows the user themselves. Set it when the feed follows something shared, such as a workspace every staff member follows, so you can [close one person's connections](#closing-a-subscriber-s-connections).
 - **`grants`** take `entityTypes`, `mutuals` (`{ byEntityType, byEntityId, entityType }`) and `channels`. A channel ending in `*` grants every channel that starts with what comes before it, such as `typing:*`.
 
 ### Per-app feed control
