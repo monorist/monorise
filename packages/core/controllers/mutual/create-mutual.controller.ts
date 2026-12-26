@@ -5,6 +5,7 @@ import { ZodError } from 'zod';
 import { StandardError, StandardErrorCode } from '../../errors/standard-error';
 import { queryParam } from '../../helpers/query-param';
 import type { MutualService } from '../../services/mutual.service';
+import { jsonBody } from '../json-body';
 
 export class CreateMutualController {
   constructor(private mutualService: MutualService) {}
@@ -19,7 +20,7 @@ export class CreateMutualController {
       };
 
     const asEntity = queryParam(c, 'asEntity');
-    const body = await c.req.json();
+    const body = await jsonBody(c);
 
     try {
       const { mutual } = await this.mutualService.createMutual({

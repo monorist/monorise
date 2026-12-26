@@ -2,6 +2,7 @@ import type { Entity } from '@monorise/base';
 import { createMiddleware } from 'hono/factory';
 import httpStatus from 'http-status';
 import type { ZodError } from 'zod';
+import { jsonBody } from '../json-body';
 import { StandardError, StandardErrorCode } from '../../errors/standard-error';
 import type { EntityService } from '../../services/entity.service';
 import { isNamedCondition } from '../../services/resolve-condition';
@@ -16,7 +17,7 @@ export class UpdateEntityController {
       entityId: string;
     };
 
-    const body = await c.req.json();
+    const body = await jsonBody(c);
     const { $condition: condition, $where: where, ...entityPayload } = body;
 
     if (condition !== undefined && !isNamedCondition(condition)) {

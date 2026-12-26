@@ -4,6 +4,7 @@ import httpStatus from 'http-status';
 import { ZodError } from 'zod';
 import { StandardError, StandardErrorCode } from '../../errors/standard-error';
 import type { MutualService } from '../../services/mutual.service';
+import { jsonBody } from '../json-body';
 
 export class UpdateMutualController {
   constructor(private mutualService: MutualService) {}
@@ -17,7 +18,7 @@ export class UpdateMutualController {
         entityId: string;
       };
 
-    const body = await c.req.json();
+    const body = await jsonBody(c);
 
     try {
       const mutual = await this.mutualService.updateMutual({

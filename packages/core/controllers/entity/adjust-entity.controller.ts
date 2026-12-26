@@ -5,6 +5,7 @@ import { StandardError, StandardErrorCode } from '../../errors/standard-error';
 import type { EntityService } from '../../services/entity.service';
 import { isNamedCondition } from '../../services/resolve-condition';
 import { forLog } from '../../helpers/debug';
+import { jsonBody } from '../json-body';
 
 export class AdjustEntityController {
   constructor(private entityService: EntityService) {}
@@ -15,7 +16,7 @@ export class AdjustEntityController {
       entityId: string;
     };
 
-    const body = await c.req.json();
+    const body = await jsonBody(c);
     const { $condition: condition, ...adjustments } = body;
 
     if (condition !== undefined && !isNamedCondition(condition)) {

@@ -15,14 +15,14 @@ describe('buildConditionExpression', () => {
     const result = buildConditionExpression({ status: 'pending' });
 
     expect(result.ConditionExpression).toBe(
-      'attribute_exists(PK) AND #data.#where_status = :where_status',
+      'attribute_exists(PK) AND #data.#where0 = :where0',
     );
     expect(result.ExpressionAttributeNames).toEqual({
       '#data': 'data',
-      '#where_status': 'status',
+      '#where0': 'status',
     });
     expect(result.ExpressionAttributeValues).toEqual({
-      ':where_status': { S: 'pending' },
+      ':where0': { S: 'pending' },
     });
   });
 
@@ -30,14 +30,14 @@ describe('buildConditionExpression', () => {
     const result = buildConditionExpression({ status: { $eq: 'pending' } });
 
     expect(result.ConditionExpression).toBe(
-      'attribute_exists(PK) AND #data.#where_status = :where_status_eq',
+      'attribute_exists(PK) AND #data.#where0 = :where0',
     );
     expect(result.ExpressionAttributeNames).toEqual({
       '#data': 'data',
-      '#where_status': 'status',
+      '#where0': 'status',
     });
     expect(result.ExpressionAttributeValues).toEqual({
-      ':where_status_eq': { S: 'pending' },
+      ':where0': { S: 'pending' },
     });
   });
 
@@ -45,14 +45,14 @@ describe('buildConditionExpression', () => {
     const result = buildConditionExpression({ status: { $ne: 'done' } });
 
     expect(result.ConditionExpression).toBe(
-      'attribute_exists(PK) AND #data.#where_status <> :where_status_ne',
+      'attribute_exists(PK) AND #data.#where0 <> :where0',
     );
     expect(result.ExpressionAttributeNames).toEqual({
       '#data': 'data',
-      '#where_status': 'status',
+      '#where0': 'status',
     });
     expect(result.ExpressionAttributeValues).toEqual({
-      ':where_status_ne': { S: 'done' },
+      ':where0': { S: 'done' },
     });
   });
 
@@ -60,14 +60,14 @@ describe('buildConditionExpression', () => {
     const result = buildConditionExpression({ balance: { $gt: 10 } });
 
     expect(result.ConditionExpression).toBe(
-      'attribute_exists(PK) AND #data.#where_balance > :where_balance_gt',
+      'attribute_exists(PK) AND #data.#where0 > :where0',
     );
     expect(result.ExpressionAttributeNames).toEqual({
       '#data': 'data',
-      '#where_balance': 'balance',
+      '#where0': 'balance',
     });
     expect(result.ExpressionAttributeValues).toEqual({
-      ':where_balance_gt': { N: '10' },
+      ':where0': { N: '10' },
     });
   });
 
@@ -75,14 +75,14 @@ describe('buildConditionExpression', () => {
     const result = buildConditionExpression({ balance: { $lt: 10 } });
 
     expect(result.ConditionExpression).toBe(
-      'attribute_exists(PK) AND #data.#where_balance < :where_balance_lt',
+      'attribute_exists(PK) AND #data.#where0 < :where0',
     );
     expect(result.ExpressionAttributeNames).toEqual({
       '#data': 'data',
-      '#where_balance': 'balance',
+      '#where0': 'balance',
     });
     expect(result.ExpressionAttributeValues).toEqual({
-      ':where_balance_lt': { N: '10' },
+      ':where0': { N: '10' },
     });
   });
 
@@ -90,14 +90,14 @@ describe('buildConditionExpression', () => {
     const result = buildConditionExpression({ balance: { $gte: 10 } });
 
     expect(result.ConditionExpression).toBe(
-      'attribute_exists(PK) AND #data.#where_balance >= :where_balance_gte',
+      'attribute_exists(PK) AND #data.#where0 >= :where0',
     );
     expect(result.ExpressionAttributeNames).toEqual({
       '#data': 'data',
-      '#where_balance': 'balance',
+      '#where0': 'balance',
     });
     expect(result.ExpressionAttributeValues).toEqual({
-      ':where_balance_gte': { N: '10' },
+      ':where0': { N: '10' },
     });
   });
 
@@ -105,14 +105,14 @@ describe('buildConditionExpression', () => {
     const result = buildConditionExpression({ balance: { $lte: 10 } });
 
     expect(result.ConditionExpression).toBe(
-      'attribute_exists(PK) AND #data.#where_balance <= :where_balance_lte',
+      'attribute_exists(PK) AND #data.#where0 <= :where0',
     );
     expect(result.ExpressionAttributeNames).toEqual({
       '#data': 'data',
-      '#where_balance': 'balance',
+      '#where0': 'balance',
     });
     expect(result.ExpressionAttributeValues).toEqual({
-      ':where_balance_lte': { N: '10' },
+      ':where0': { N: '10' },
     });
   });
 
@@ -120,11 +120,11 @@ describe('buildConditionExpression', () => {
     const result = buildConditionExpression({ archivedAt: { $exists: false } });
 
     expect(result.ConditionExpression).toBe(
-      'attribute_exists(PK) AND attribute_not_exists(#data.#where_archivedAt)',
+      'attribute_exists(PK) AND attribute_not_exists(#data.#where0)',
     );
     expect(result.ExpressionAttributeNames).toEqual({
       '#data': 'data',
-      '#where_archivedAt': 'archivedAt',
+      '#where0': 'archivedAt',
     });
     expect(result.ExpressionAttributeValues).toEqual({});
   });
@@ -133,11 +133,11 @@ describe('buildConditionExpression', () => {
     const result = buildConditionExpression({ archivedAt: { $exists: true } });
 
     expect(result.ConditionExpression).toBe(
-      'attribute_exists(PK) AND attribute_exists(#data.#where_archivedAt)',
+      'attribute_exists(PK) AND attribute_exists(#data.#where0)',
     );
     expect(result.ExpressionAttributeNames).toEqual({
       '#data': 'data',
-      '#where_archivedAt': 'archivedAt',
+      '#where0': 'archivedAt',
     });
     expect(result.ExpressionAttributeValues).toEqual({});
   });
@@ -148,14 +148,14 @@ describe('buildConditionExpression', () => {
     });
 
     expect(result.ConditionExpression).toBe(
-      'attribute_exists(PK) AND begins_with(#data.#where_status, :where_status_beginsWith)',
+      'attribute_exists(PK) AND begins_with(#data.#where0, :where0)',
     );
     expect(result.ExpressionAttributeNames).toEqual({
       '#data': 'data',
-      '#where_status': 'status',
+      '#where0': 'status',
     });
     expect(result.ExpressionAttributeValues).toEqual({
-      ':where_status_beginsWith': { S: 'pend' },
+      ':where0': { S: 'pend' },
     });
   });
 
@@ -167,18 +167,18 @@ describe('buildConditionExpression', () => {
     });
 
     expect(result.ConditionExpression).toBe(
-      'attribute_exists(PK) AND #data.#where_status = :where_status AND #data.#where_balance >= :where_balance_gte AND begins_with(#data.#where_code, :where_code_beginsWith)',
+      'attribute_exists(PK) AND #data.#where0 = :where0 AND #data.#where1 >= :where1 AND begins_with(#data.#where2, :where2)',
     );
     expect(result.ExpressionAttributeNames).toEqual({
       '#data': 'data',
-      '#where_status': 'status',
-      '#where_balance': 'balance',
-      '#where_code': 'code',
+      '#where0': 'status',
+      '#where1': 'balance',
+      '#where2': 'code',
     });
     expect(result.ExpressionAttributeValues).toEqual({
-      ':where_status': { S: 'pending' },
-      ':where_balance_gte': { N: '100' },
-      ':where_code_beginsWith': { S: 'TX-' },
+      ':where0': { S: 'pending' },
+      ':where1': { N: '100' },
+      ':where2': { S: 'TX-' },
     });
   });
 
@@ -192,11 +192,11 @@ describe('buildConditionExpression', () => {
     } as never);
 
     expect(result.ConditionExpression).toBe(
-      'attribute_exists(PK) AND #data.#where_age = :where_age',
+      'attribute_exists(PK) AND #data.#where0 = :where0',
     );
     expect(result.ExpressionAttributeNames).toEqual({
       '#data': 'data',
-      '#where_age': 'age',
+      '#where0': 'age',
     });
   });
 
@@ -230,7 +230,7 @@ describe('buildConditionExpression', () => {
     });
 
     expect(result.ExpressionAttributeValues).toEqual({
-      ':where_lastMessageAt_lt': { S: '2026-12-24T00:00:00.000Z' },
+      ':where0': { S: '2026-12-24T00:00:00.000Z' },
     });
   });
 

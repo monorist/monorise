@@ -12,7 +12,7 @@ import { getDependencies } from '../helpers/dependencies';
 const generalErrorHandler =
   (dependencies = getDependencies()): ErrorHandler =>
   (err, c) => {
-    // Hono's own errors, such as malformed JSON, carry their response.
+    // Hono's own errors, and a body that isn't JSON, carry their response.
     if (err instanceof HTTPException) return err.getResponse();
 
     const errorId = dependencies.nanoid();

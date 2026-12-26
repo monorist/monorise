@@ -3,6 +3,7 @@ import httpStatus from 'http-status';
 import type { ZodError } from 'zod';
 import { StandardError, StandardErrorCode } from '../../errors/standard-error';
 import type { TransactionService } from '../../services/transaction.service';
+import { jsonBody } from '../json-body';
 
 export class ExecuteTransactionController {
   constructor(private transactionService: TransactionService) {}
@@ -10,7 +11,7 @@ export class ExecuteTransactionController {
   // biome-ignore lint/suspicious/noExplicitAny: Hono createMiddleware requires consistent return types
   controller = createMiddleware(async (c): Promise<any> => {
     try {
-      const body = await c.req.json();
+      const body = await jsonBody(c);
 
       if (!body.operations || !Array.isArray(body.operations)) {
         c.status(httpStatus.BAD_REQUEST);
@@ -37,14 +38,6 @@ export class ExecuteTransactionController {
           code: 'API_VALIDATION_ERROR',
           message: 'Validation failed',
           details: (err as ZodError).flatten(),
-        });
-      }
-
-      if (err instanceof SyntaxError) {
-        c.status(httpStatus.BAD_REQUEST);
-        return c.json({
-          code: 'API_VALIDATION_ERROR',
-          message: 'Request body must be valid JSON',
         });
       }
 

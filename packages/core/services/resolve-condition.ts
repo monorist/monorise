@@ -224,7 +224,9 @@ export async function resolveLegacyAdjustmentConstraints({
   const names: Record<string, string> = { '#data': 'data' };
   const values: Record<string, unknown> = {};
 
-  for (const [field, constraint] of Object.entries(constraints)) {
+  for (const [index, [field, constraint]] of Object.entries(
+    constraints,
+  ).entries()) {
     const delta = adjustments[field];
     if (delta === undefined) continue;
     const min = constraint.minField
@@ -234,17 +236,17 @@ export async function resolveLegacyAdjustmentConstraints({
       ? ((data[constraint.maxField] as number | undefined) ??
         Number.MAX_SAFE_INTEGER)
       : constraint.max;
-    const namePlaceholder = `#where_${field}`;
+    const namePlaceholder = `#where${index}`;
     const fieldRef = `#data.${namePlaceholder}`;
 
     if (min !== undefined && delta < 0) {
-      const valKey = `:where_${field}_min_threshold`;
+      const valKey = `:min${index}`;
       names[namePlaceholder] = field;
       conditionParts.push(`${fieldRef} >= ${valKey}`);
       values[valKey] = min - delta;
     }
     if (max !== undefined && delta > 0) {
-      const valKey = `:where_${field}_max_threshold`;
+      const valKey = `:max${index}`;
       names[namePlaceholder] = field;
       conditionParts.push(`${fieldRef} <= ${valKey}`);
       values[valKey] = max - delta;

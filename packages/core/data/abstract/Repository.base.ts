@@ -55,6 +55,7 @@ export abstract class Repository {
     let updateExpression = '';
     const expressionAttributeNames: Record<string, string> = {};
     const expressionAttributeValues: Record<string, unknown> = {};
+    const fieldPlaceholders = new Map<string, string>();
 
     for (const key in flattenedData) {
       // Undefined means "leave it as it is": DynamoDB can't store it.
@@ -62,17 +63,26 @@ export abstract class Repository {
       if (updateExpression.length > 0) {
         updateExpression += ', ';
       }
-      const attributePath = key
-        .split('.')
-        .map((part) => `#${part}`)
-        .join('.');
-      const valuePlaceholder = `:${key.replace(/\./g, '_')}`;
+      // An attribute of Core's own keeps its name, which conditions refer to.
+      // A field in one is numbered: it could be named like another
+      // placeholder, or have a character that DynamoDB refuses in one. The
+      // prefix keeps clear of names a caller's own condition may use.
+      const [attribute, ...fields] = key.split('.');
+      expressionAttributeNames[`#${attribute}`] = attribute;
+      const path = [`#${attribute}`];
+      for (const field of fields) {
+        if (!fieldPlaceholders.has(field)) {
+          fieldPlaceholders.set(field, `#mr_f${fieldPlaceholders.size}`);
+        }
+        const placeholder = fieldPlaceholders.get(field) as string;
+        expressionAttributeNames[placeholder] = field;
+        path.push(placeholder);
+      }
+      const valuePlaceholder = fields.length
+        ? `:mr_v${Object.keys(expressionAttributeValues).length}`
+        : `:${attribute}`;
 
-      updateExpression += `${attributePath} = ${valuePlaceholder}`;
-
-      key.split('.').forEach((part) => {
-        expressionAttributeNames[`#${part}`] = part;
-      });
+      updateExpression += `${path.join('.')} = ${valuePlaceholder}`;
 
       expressionAttributeValues[valuePlaceholder] = flattenedData[key];
     }
@@ -152,14 +162,16 @@ export abstract class Repository {
         if (constraint.min !== undefined && delta < 0) {
           const thresholdPlaceholder = `:min${index}`;
           conditionParts.push(`${currentFieldRef} >= ${thresholdPlaceholder}`);
-          expressionAttributeValues[thresholdPlaceholder] = constraint.min - delta;
+          expressionAttributeValues[thresholdPlaceholder] =
+            constraint.min - delta;
         }
         // Static max — only check when incrementing
         // Condition: currentValue <= max - delta
         if (constraint.max !== undefined && delta > 0) {
           const thresholdPlaceholder = `:max${index}`;
           conditionParts.push(`${currentFieldRef} <= ${thresholdPlaceholder}`);
-          expressionAttributeValues[thresholdPlaceholder] = constraint.max - delta;
+          expressionAttributeValues[thresholdPlaceholder] =
+            constraint.max - delta;
         }
       }
     }

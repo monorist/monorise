@@ -279,6 +279,38 @@ describe('forLog', () => {
     ).toMatchObject({ message: 'All failed', errors: [{ message: 'First' }] });
   });
 
+  it('says which lock conflicted, and at what version', () => {
+    const lock = {
+      PK: { S: 'MUTUAL#order#o1#item' },
+      SK: { S: '#LOCK#' },
+      version: { S: '2026-01-01T00:00:00.000Z' },
+      expiresAt: { N: '1767225600' },
+    };
+    const conflict = new StandardError(
+      'MUTUAL_LOCK_CONFLICT',
+      'Lock conflict',
+      null,
+      { lock },
+    );
+    const { context } = forLog(conflict) as { context: string };
+    expect(JSON.parse(context)).toEqual({
+      lock: { ...lock, expiresAt: { N: '[string]' } },
+    });
+
+    // An entity's tag lock, though a tag's own rows hold values.
+    const Keys = { PK: { S: 'TAG#order#o1' }, SK: { S: '#LOCK#' } };
+    expect(forLog({ Keys, lock: Keys })).toEqual({ Keys, lock: Keys });
+  });
+
+  it('keeps the keys of no other row, nor of one in data', () => {
+    const logged = forLog({
+      item: { PK: { S: 'UNIQUE#email#secret' }, SK: { S: 'user#u1' } },
+      tag: { PK: { S: 'TAG#user#city#secret' }, SK: { S: 'user#u1' } },
+      data: { PK: { S: 'secret' }, SK: { S: '#LOCK#' } },
+    });
+    expect(JSON.stringify(logged)).not.toContain('secret');
+  });
+
   it('does not take an object under an ID key for an ID', () => {
     expect(forLog({ entityId: { email: 'secret' } })).toEqual({
       entityId: { email: '[string]' },

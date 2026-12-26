@@ -87,6 +87,13 @@ const isPlainId = (value: unknown): boolean =>
     ? value.every(isPrimitive)
     : Object.keys(value as object).join() === 'S');
 
+// The row of a lock on an entity's relationships or tags: Core builds its key
+// from types and an ID, and its version from a time.
+const LOCK_KEYS = new Set(['PK', 'SK', 'version']);
+
+const isLockRow = (value: object) =>
+  (value as { SK?: { S?: unknown } }).SK?.S === '#LOCK#';
+
 // A key made of a type and an ID, or a fixed one such as `#METADATA#`. Core's
 // other rows start with a word in capitals, and hold values: `UNIQUE#email#...`.
 const PLAIN_KEY = /^(#|LIST#|MUTUAL#|CONN#|(?![A-Z_]+#))/;
@@ -129,16 +136,20 @@ const isStoredError = (value: object) => {
   );
 };
 
-const fieldsOf = (value: object, seen: object[], isData: boolean) =>
-  Object.fromEntries(
+const fieldsOf = (value: object, seen: object[], isData: boolean) => {
+  const isLock = isLockRow(value);
+  const isLogged = (key: string) =>
+    LOGGED_KEYS.has(key) || (isLock && LOCK_KEYS.has(key));
+  return Object.fromEntries(
     Object.entries(value).map(([key, item]) => {
-      if (!isData && LOGGED_KEYS.has(key) && isPlainId(item)) {
-        return [key, item];
+      if (!isData && isLogged(key) && isPlainId(item)) return [key, item];
+      if (!isData && isRecordKeys(key, item) && !isLockRow(item)) {
+        return [key, recordKeys(item)];
       }
-      if (!isData && isRecordKeys(key, item)) return [key, recordKeys(item)];
       return [key, shapeOf(item, seen, isData || DATA_KEYS.has(key))];
     }),
   );
+};
 
 const shapeOf = (value: unknown, seen: object[], isData = false): unknown => {
   if (value === null || value === undefined) return value;
