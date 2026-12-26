@@ -98,4 +98,4 @@ jobs:
         run: npm run typecheck
 
       - name: Check published files
-        run: node scripts/check-package-files.mjs
+        run: npm run check:package-files

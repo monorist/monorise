@@ -8,8 +8,8 @@
   },
   "description": "Monorise CLI — project scaffolding and code generation for configs, types, and Lambda handlers",
   "type": "module",
-  "main": "dist/index.js",
-  "types": "dist/index.d.ts",
+  "main": "dist/cli.js",
+  "types": "dist/cli.d.ts",
   "bin": {
     "monorise": "dist/cli.js"
   },
