@@ -178,7 +178,7 @@ By default, Monorise creates an encrypted, retained S3 bucket, Glue database, an
 
 The first deployment backfills existing canonical state through a DynamoDB point-in-time export and writes `SNAPSHOT` baseline history events. Point-in-time recovery is enabled for Monorise-created tables. A table imported with `fromTableName` must already have point-in-time recovery enabled.
 
-When using `fromTableName`, the table must also already enable DynamoDB Streams with `NEW_AND_OLD_IMAGES`, provide Monorise's `R1` and `R2` GSIs, and enable TTL on `expiresAt`.
+When using `fromTableName`, the table must also already enable DynamoDB Streams with `NEW_AND_OLD_IMAGES`, provide Monorise's `R1` and `R2` GSIs, and enable TTL on `expiresAt`. The GSIs need to project only keys. Projecting more works too, but costs an index write for every copy refreshed.
 
 See [Concepts: Analytics](/concepts/analytics) for table naming, columns, and Athena query examples.
 
@@ -217,7 +217,7 @@ bus.subscribe('custom-handler', {
 Under the hood, `MonoriseCore` creates:
 
 - **API Gateway v2** with CORS configuration
-- **DynamoDB single table** with primary index (`PK`/`SK`) and two GSIs for replication (`R1PK`/`R1SK`, `R2PK`/`R2SK`)
+- **DynamoDB single table** with primary index (`PK`/`SK`) and two keys-only GSIs for replication (`R1PK`/`R1SK`, `R2PK`/`R2SK`)
 - **EventBridge bus** for publishing entity events
 - **3 QFunction processors** (mutual, tag, tree) — each with an SQS queue (unless `eventDelivery` is `'direct'`), Lambda, DLQ, and CloudWatch alarm
 - **Replication processor** — DynamoDB stream subscriber that keeps denormalized data in sync, including the search index. Only writes to entities and mutuals themselves invoke it, not writes to their copies. A record that fails is retried up to 10 times, then sent to the replication dead-letter queue, which has a CloudWatch alarm. A message there names only the failed part of the stream, not the record. Find the error in the replication processor's logs (search for `====REPLICATION_ERROR`) and fix the cause. Then update the affected entity or mutual again, which refreshes its copies, and purge the queue: the alarm stays on while the queue has messages. A deleted record can't be updated, so remove any copies it left behind by hand

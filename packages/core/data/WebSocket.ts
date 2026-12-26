@@ -69,6 +69,7 @@ export interface TicketData {
 }
 
 export const SUBSCRIBER_PREFIX = 'SUB#SUBSCRIBER#'; // SUB#SUBSCRIBER#{subscriberId}
+const FEED_PREFIX = 'SUB#FEED#'; // SUB#FEED#{entityType}#{entityId}
 const FEED_TYPE_PREFIX = 'SUB#FEEDTYPE#'; // SUB#FEEDTYPE#{changedEntityType}
 const CLOSED_SK = '#CLOSED#';
 
@@ -131,8 +132,8 @@ export class WebSocketRepository extends Repository {
   }
 
   /**
-   * Remove a connection's records: its subscriptions (found through R1) and
-   * the connection itself. `$disconnect` runs this, and so does closing a
+   * Remove a connection's records: its subscriptions and the connection
+   * itself. `$disconnect` runs this, and so does closing a
    * subscriber's connections, so a closed connection gets no broadcast while
    * its `$disconnect` is still on the way.
    */
@@ -144,13 +145,15 @@ export class WebSocketRepository extends Repository {
     const subKeys = new Set(
       subscriptions.filter((item) => item.PK && item.SK).map((item) => item.PK),
     );
-    // The R1 index can lag a row written moments ago, as by a connect still
-    // in progress, so the rows every connection has are deleted by key too.
+    // The rows written on connect aren't in the R1 index. By key, they're
+    // found even while the connect is still in progress.
     if (connection?.subscriberId) {
       subKeys.add(`${SUBSCRIBER_PREFIX}${connection.subscriberId}`);
     }
     if (connection?.entityType && connection.entityId) {
-      subKeys.add(`SUB#FEED#${connection.entityType}#${connection.entityId}`);
+      subKeys.add(
+        `${FEED_PREFIX}${connection.entityType}#${connection.entityId}`,
+      );
     }
     await Promise.all([
       ...[...subKeys].map((subKey) =>
@@ -179,14 +182,20 @@ export class WebSocketRepository extends Repository {
     connectionId: string,
     data: Record<string, unknown>,
   ): Promise<void> {
+    // Every connection has these two rows at most, and `removeConnection`
+    // knows their keys, so they needn't be in the R1 index.
+    const removedByKey =
+      subKey.startsWith(SUBSCRIBER_PREFIX) || subKey.startsWith(FEED_PREFIX);
     await this.docClient.send(
       new PutCommand({
         TableName: this.tableName,
         Item: {
           PK: subKey,
           SK: `CONN#${connectionId}`,
-          R1PK: `CONN#${connectionId}`,
-          R1SK: subKey,
+          ...(!removedByKey && {
+            R1PK: `CONN#${connectionId}`,
+            R1SK: subKey,
+          }),
           connectionId,
           // Backstop only. $disconnect is what normally removes these, but it
           // is not guaranteed to run or to see every row, and without a TTL a

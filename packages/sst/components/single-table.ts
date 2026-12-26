@@ -49,26 +49,14 @@ export class SingleTable {
             [ENTITY_REPLICATION_INDEX]: {
               hashKey: 'R1PK',
               rangeKey: 'R1SK',
-              projection: [
-                'PK',
-                'SK',
-                'R2PK',
-                'R2SK',
-                'updatedAt',
-                'mutualUpdatedAt',
-              ],
+              // Keys only: an index is written whenever an attribute it
+              // projects changes, so refreshing a copy's data doesn't.
+              projection: 'keys-only',
             },
             [MUTUAL_REPLICATION_INDEX]: {
               hashKey: 'R2PK',
               rangeKey: 'R2SK',
-              projection: [
-                'PK',
-                'SK',
-                'R2PK',
-                'R2SK',
-                'updatedAt',
-                'mutualUpdatedAt',
-              ],
+              projection: 'keys-only',
             },
           },
           stream: 'new-and-old-images',

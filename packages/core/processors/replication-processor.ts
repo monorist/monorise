@@ -7,6 +7,8 @@ import type {
   AttributeValue,
   _Record as DynamoDBStreamEvent,
 } from '@aws-sdk/client-dynamodb-streams';
+import { unmarshall } from '@aws-sdk/util-dynamodb';
+import type { Entity as EntityType } from '@monorise/base';
 import type { DynamoDBBatchItemFailure } from 'aws-lambda';
 import {
   ENTITY_REPLICATION_INDEX,
@@ -64,6 +66,38 @@ const mutualLinkKeys = (
   ];
 };
 
+/**
+ * The keys of an entity's list and unique-value rows, which aren't in
+ * ENTITY_REPLICATION_INDEX. For a change, leaves out a unique value it
+ * brought: that row was written with it, already up to date.
+ */
+const entityCopyKeys = (
+  container: DependencyContainer,
+  record: DynamoDBStreamEvent,
+  pk: string,
+): Record<string, AttributeValue>[] => {
+  const dataOf = (image?: Record<string, AttributeValue>) =>
+    (image?.data ? unmarshall({ data: image.data }).data : undefined) as
+      | Record<string, unknown>
+      | undefined;
+  const oldData = dataOf(record.dynamodb?.OldImage);
+  const newData = dataOf(record.dynamodb?.NewImage);
+  const data = newData
+    ? Object.fromEntries(
+        Object.entries(newData).filter(
+          ([field, value]) => !oldData || oldData[field] === value,
+        ),
+      )
+    : oldData;
+
+  const [entityType, ...entityId] = pk.split('#');
+  return container.entityRepository.copyKeys(
+    entityType as unknown as EntityType,
+    entityId.join('#'),
+    data,
+  );
+};
+
 const itemKey = ({ dynamodb }: DynamoDBStreamEvent) => {
   const { PK, SK } = dynamodb?.Keys ?? dynamodb?.NewImage ?? {};
   return JSON.stringify([PK?.S, SK?.S]);
@@ -110,73 +144,48 @@ export const handler =
 
           if (lastRecord.get(itemKey(record)) !== index) continue;
 
-          // default variables
-          let targetRPK = 'R1PK';
-          const targetData = 'data';
-          let targetIndexName = ENTITY_REPLICATION_INDEX;
-          const targetUpdatedAt = 'updatedAt';
+          // An entity's `data` goes to its copies, and a mutual's
+          // `mutualData` to its synthetic entity (`asEntity`).
+          const targetRPK = isMutual ? 'R2PK' : 'R1PK';
+          const data = isMutual ? modifiedItem.mutualData : modifiedItem.data;
+          const updatedAt = isMutual
+            ? modifiedItem.mutualUpdatedAt
+            : modifiedItem.updatedAt;
 
-          let queryExpression: {
-            FilterExpression?: string;
-            ExpressionAttributeNames: Record<string, string>;
-            ExpressionAttributeValues: Record<string, AttributeValue>;
-          } = {
-            FilterExpression: `#${targetUpdatedAt} < :${targetUpdatedAt}`,
+          // The index holds only keys, so this lists every copy, and each
+          // write's condition decides whether the copy is older.
+          const queryExpression = {
+            KeyConditionExpression: '#RPK = :RPK',
+            ...(isMutual && { FilterExpression: '#SK = :metadata' }),
             ExpressionAttributeNames: {
-              [`#${targetRPK}`]: targetRPK,
-              [`#${targetUpdatedAt}`]: targetUpdatedAt,
+              '#RPK': targetRPK,
+              ...(isMutual && { '#SK': 'SK' }),
             },
             ExpressionAttributeValues: {
-              [`:${targetRPK}`]: modifiedItem.PK,
-              [`:${targetUpdatedAt}`]: modifiedItem.updatedAt,
+              ':RPK': modifiedItem.PK,
+              ...(isMutual && { ':metadata': { S: '#METADATA#' } }),
             },
           };
 
-          const updateExpession: {
-            ConditionExpression: string;
-            UpdateExpression: string;
-            ExpressionAttributeNames: Record<string, string>;
-            ExpressionAttributeValues: Record<string, AttributeValue>;
-          } = {
+          const updateExpession = {
             // A relationship row written by an older version has R2SK, which
             // keeps it in MUTUAL_REPLICATION_INDEX for nothing. No entity
             // copy needs it, so it goes with the next refresh.
-            UpdateExpression: `SET #${targetUpdatedAt} = :${targetUpdatedAt}, #${targetData} = :${targetData}${isEntity ? ' REMOVE R2SK' : ''}`,
-            ConditionExpression: `#${targetUpdatedAt} < :${targetUpdatedAt}`,
+            UpdateExpression: `SET #updatedAt = :updatedAt, #data = :data${isEntity ? ' REMOVE R2SK' : ''}`,
+            // Only a copy that is still this item's: a UNIQUE# row found by
+            // key can be another entity's.
+            ConditionExpression: '#updatedAt < :updatedAt AND #RPK = :RPK',
             ExpressionAttributeNames: {
-              [`#${targetData}`]: targetData,
-              [`#${targetUpdatedAt}`]: targetUpdatedAt,
+              '#data': 'data',
+              '#updatedAt': 'updatedAt',
+              '#RPK': targetRPK,
             },
             ExpressionAttributeValues: {
-              [`:${targetData}`]: modifiedItem.data,
-              [`:${targetUpdatedAt}`]: modifiedItem.updatedAt,
+              ':data': data,
+              ':updatedAt': updatedAt,
+              ':RPK': modifiedItem.PK,
             },
           };
-
-          if (isMutual) {
-            targetRPK = 'R2PK';
-            targetIndexName = MUTUAL_REPLICATION_INDEX;
-
-            // condition to only replicate to mutualAsEntity
-            queryExpression = {
-              FilterExpression: `${queryExpression.FilterExpression} AND #SK = :metadata`, // to replicate to mutualAsEntity only
-              ExpressionAttributeNames: {
-                '#SK': 'SK',
-                [`#${targetRPK}`]: targetRPK,
-                [`#${targetUpdatedAt}`]: targetUpdatedAt,
-              },
-              ExpressionAttributeValues: {
-                ':metadata': { S: '#METADATA#' },
-                [`:${targetRPK}`]: modifiedItem.PK,
-                [`:${targetUpdatedAt}`]: modifiedItem.mutualUpdatedAt,
-              },
-            };
-
-            updateExpession.ExpressionAttributeValues = {
-              [`:${targetData}`]: modifiedItem.mutualData,
-              [`:${targetUpdatedAt}`]: modifiedItem.mutualUpdatedAt,
-            };
-          }
 
           errorContext.queryExpression = queryExpression;
           errorContext.updateExpession = updateExpession;
@@ -184,14 +193,17 @@ export const handler =
           // retrieve all to be replicated items
           const listedItems = await queryAll(dynamodbClient, {
             TableName,
-            IndexName: targetIndexName,
-            KeyConditionExpression: `#${targetRPK} = :${targetRPK}`,
+            IndexName: isMutual
+              ? MUTUAL_REPLICATION_INDEX
+              : ENTITY_REPLICATION_INDEX,
             ...queryExpression,
           });
-          const toBeReplicatedItems = withMissing(
-            listedItems,
-            searchRowsToReplicate(container, record),
-          );
+          const toBeReplicatedItems = withMissing(listedItems, [
+            ...searchRowsToReplicate(container, record),
+            ...(isEntity
+              ? entityCopyKeys(container, record, modifiedItem.PK.S as string)
+              : []),
+          ]);
           errorContext.toBeReplicatedItems = toBeReplicatedItems;
 
           const updatePromises = toBeReplicatedItems.map((item) => {
@@ -248,37 +260,63 @@ export const handler =
           const listedItems = await queryAll(dynamodbClient, {
             TableName,
             IndexName: targetIndexName,
-            KeyConditionExpression: `#${targetRPK} = :${targetRPK}`,
-            ExpressionAttributeNames: {
-              [`#${targetRPK}`]: targetRPK,
-            },
-            ExpressionAttributeValues: {
-              [`:${targetRPK}`]: removedKeys.PK,
-            },
+            KeyConditionExpression: '#RPK = :RPK',
+            ExpressionAttributeNames: { '#RPK': targetRPK },
+            ExpressionAttributeValues: { ':RPK': removedKeys.PK },
           });
 
           const linkKeys = isMutual
             ? mutualLinkKeys(record.dynamodb?.OldImage)
             : [];
           // Not a failure: a retry gets the same record.
-          if (isMutual && !linkKeys.length) {
+          if (isMutual ? !linkKeys.length : !record.dynamodb?.OldImage) {
             console.warn(
-              `Replication: ${removedKeys.PK.S} was removed, but its stream record has no old image naming its entities, so its rows under them may be left behind. The table's stream must be NEW_AND_OLD_IMAGES.`,
+              `Replication: ${removedKeys.PK.S} was removed, but its stream record has no old image, so ${isMutual ? 'its rows under its entities' : 'rows of its unique values'} may be left behind. The table's stream must be NEW_AND_OLD_IMAGES.`,
             );
           }
 
           const itemsToDelete = withMissing(listedItems, [
             ...searchRowsToReplicate(container, record),
             ...linkKeys,
+            ...(isEntity
+              ? entityCopyKeys(container, record, removedKeys.PK.S as string)
+              : []),
           ]);
 
-          const mutualsToDelete = Array.from(
-            new Set(
-              itemsToDelete
-                .filter((item) => item.R2PK?.S?.startsWith('MUTUAL#'))
-                .map((filteredItem) => filteredItem.R2PK?.S),
-            ),
+          // The relationships of a removed entity go with it. The index
+          // doesn't say which they are, so that's read from the entity's row
+          // under each related entity.
+          const linkRows = isEntity
+            ? itemsToDelete.filter(
+                ({ PK, SK }) =>
+                  SK.S === removedKeys.PK.S && !PK.S?.startsWith('LIST#'),
+              )
+            : [];
+          const mutualPks = await Promise.all(
+            linkRows.map(async ({ PK, SK }) => {
+              const { Item } = await dynamodbClient.getItem({
+                TableName,
+                Key: { PK, SK },
+                ConsistentRead: true,
+                ProjectionExpression: 'R1PK, R2PK',
+              });
+              return Item?.R1PK?.S === removedKeys.PK.S
+                ? Item?.R2PK?.S
+                : undefined;
+            }),
           );
+          // Before the rows, which a retry needs to find them again.
+          await Promise.all(
+            [...new Set(mutualPks)]
+              .filter((pk) => pk?.startsWith('MUTUAL#'))
+              .map((pk) =>
+                dynamodbClient.deleteItem({
+                  TableName,
+                  Key: { PK: { S: pk as string }, SK: { S: '#METADATA#' } },
+                }),
+              ),
+          );
+
           // Found through the index, which can lag: a row only while it still
           // belongs to the removed item. A UNIQUE# row freed by the delete
           // may already be another entity's, and must stay theirs.
@@ -294,21 +332,7 @@ export const handler =
               ExpressionAttributeValues: { ':RPK': removedKeys.PK },
             }),
           );
-          const mutualDeletes = mutualsToDelete.flatMap((mutual) =>
-            mutual
-              ? [
-                  dynamodbClient.deleteItem({
-                    TableName,
-                    Key: { PK: { S: mutual }, SK: { S: '#METADATA#' } },
-                  }),
-                ]
-              : [],
-          );
-
-          const deleteResults = await Promise.allSettled([
-            ...replicaDeletes,
-            ...mutualDeletes,
-          ]);
+          const deleteResults = await Promise.allSettled(replicaDeletes);
           errorContext.deleteResults = deleteResults;
 
           if (

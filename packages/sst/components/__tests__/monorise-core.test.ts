@@ -257,3 +257,21 @@ describe("MonoriseCore's function handlers", () => {
     }
   });
 });
+
+describe('MonoriseCore table', () => {
+  // An index is written whenever an attribute it projects changes. With only
+  // keys, refreshing a copy's data doesn't write it.
+  it('projects only keys into the replication indexes', () => {
+    new MonoriseCore('core');
+
+    const table = made.find((m) => m.kind === 'sst.aws.Dynamo');
+    const indexes = table?.args.globalIndexes;
+    expect(Object.keys(indexes)).toEqual([
+      'ENTITY_REPLICATION_INDEX',
+      'MUTUAL_REPLICATION_INDEX',
+    ]);
+    for (const index of Object.values<any>(indexes)) {
+      expect(index.projection).toBe('keys-only');
+    }
+  });
+});

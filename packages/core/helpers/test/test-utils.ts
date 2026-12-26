@@ -18,6 +18,7 @@ import {
   ENTITY_REPLICATION_INDEX,
   MUTUAL_REPLICATION_INDEX,
 } from '../../constants/table';
+import { EntityRepository } from '../../data/Entity';
 import type { SearchRepository } from '../../data/Search';
 import { handler as replicationHandlerFunction } from '../../processors/replication-processor';
 import type { DependencyContainer } from '../../services/DependencyContainer';
@@ -222,7 +223,7 @@ export const createTestTable = async (
           { AttributeName: 'R1PK', KeyType: 'HASH' },
           { AttributeName: 'R1SK', KeyType: 'RANGE' },
         ],
-        Projection: { ProjectionType: 'ALL' },
+        Projection: { ProjectionType: 'KEYS_ONLY' },
       },
       {
         IndexName: MUTUAL_REPLICATION_INDEX,
@@ -230,7 +231,7 @@ export const createTestTable = async (
           { AttributeName: 'R2PK', KeyType: 'HASH' },
           { AttributeName: 'R2SK', KeyType: 'RANGE' },
         ],
-        Projection: { ProjectionType: 'ALL' },
+        Projection: { ProjectionType: 'KEYS_ONLY' },
       },
     ],
     ...(opts.enableStream && {
@@ -372,6 +373,12 @@ export const createReplicationHandler = (
     dynamodbClient,
     coreTable: TABLE_NAME,
     searchRepository,
+    entityRepository: new EntityRepository(
+      createMockEntityConfig() as never,
+      TABLE_NAME,
+      dynamodbClient,
+      [],
+    ),
   } as unknown as DependencyContainer);
 
 export const replicateData = async (
