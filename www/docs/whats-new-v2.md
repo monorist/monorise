@@ -48,6 +48,8 @@ These compare v2 builds before and after each change, on a real AWS stage runnin
 
 The first two rows cover only the move to keys-only indexes. That change has a price: read units rose 7%, and the slowest 1% of replication runs went from 370 to 522 ms. Your own numbers depend on how many copies your entities have.
 
+For the time each kind of read and write takes, see [How long requests take](/architecture#how-long-requests-take).
+
 ## More secure
 
 - **Scoped API keys.** Give each app, service or agent a key that reaches only what it needs. Fields a key can't read are left out of its responses. See [API Keys](/api-keys).
