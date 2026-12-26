@@ -1,5 +1,34 @@
 # @monorise/proxy
 
+## 3.2.0-dev.6
+
+### Minor Changes
+
+- 44b80fa: A WebSocket ticket can name an API key policy, and its connection receives only what that policy can read.
+
+  Live updates carry every field of a record, even those a policy hides over HTTP. Pass `policy` to `generateWebSocketTicket` to leave out the fields, entity types and relationships the policy can't read. Without `feedTypes`, such a feed also follows only the types it can read. `generateWebSocketTicket` throws if Core doesn't apply the policy, so deploy this version of Core before you pass one. Tickets without a `policy` work as before.
+
+### Patch Changes
+
+- ccd2e10: Chain queries and transactions do no more reads than they need.
+
+  - **Chain queries** read each entity of a hop once, however many paths lead to it. A chain that went back and forth between two types multiplied its reads at every hop. The result no longer repeats a relationship found by several paths. For an entity linked to several parents in a chain, `monorise/react` keeps one of those links, as before, but it may now be another one. A `chainEntityQuery` of more than 10 types answers 400.
+  - **Transactions** of more than 100 operations, which DynamoDB can't commit, are refused before anything is read.
+  - **`createProxyHandler`** refuses both with `400 BAD_REQUEST` before it runs any rule.
+
+- 5a16ed7: The proxy refuses writes another site could make with a visitor's cookies, and paths a deployed Core would read differently from its rules.
+
+  - **Cross-site writes.** `createProxyHandler` answers `403 CROSS_SITE_REQUEST` to a `POST` to Core's own routes from another origin, unless it's sent as `application/json`. A browser sends JSON, and any `PUT`, `PATCH` or `DELETE`, only after a CORS preflight, so those are still taken. An app on another origin that sends a `POST` with no body, such as linking two entities with no data, must send `{}` as JSON instead. Servers, the same origin and custom routes (`/app/*`) are unaffected.
+  - **Ticket requests.** `generateWebSocketTicket` encodes `entityType` and `entityId`, so an ID can't change which Core route is called. It and `closeWebSocketConnections` throw on an ID that would, or on an empty one.
+  - **Paths.** API Gateway decodes a path before Core reads it, so some encoded IDs reached Core as another ID or route than the rules had checked. `createProxyHandler` now answers 400 to a path segment, a custom route's included, that contains `/`, `\`, `?`, `#`, a control character or `%` with two hex digits, ends in a space, or is `.` or `..`. It refuses the same in an operation's `entityId` or `byEntityId` when the ID comes from the body, since a rule may look it up by path.
+
+- ac36190: Safer defaults around dependencies, analytics permissions and new projects.
+
+  - **Dependencies.** `hono` 4.13.26, `nanoid` 5.1.16 and `axios` 1.22.0 are now the lowest versions accepted, for their security fixes. `hono` is a peer dependency: if your app pins an older 4.x, update it.
+  - **Analytics permissions.** The analytics functions may use only their own Athena workgroup and Glue database, instead of every one in the account. **If a query, view or model reads another Glue database**, name it in `analytics.readableGlueDatabases` before you deploy, or it fails with `AccessDenied`.
+  - **Open proxy warning.** In production, `createProxyHandler` logs a warning when it has no `authenticate` and its rules are `{ '*': allow }`, as in a generated project. It still forwards.
+  - **New projects.** `monorise init` ends by naming the two generated routes that need your sign-in before real users arrive.
+
 ## 3.2.0-dev.5
 
 ### Patch Changes
