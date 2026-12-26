@@ -108,6 +108,8 @@ npx sst deploy --stage staging    # staging environment
 npx sst deploy --stage production # production environment
 ```
 
+Each stage has its own data and backend, so you can run one per developer, branch or agent at the same time. See [Building with agents](/building-with-agents) for a script that deploys a stage, tests it and removes it.
+
 Each stage has its own `API_KEYS` allow-list and `X_API_KEY` proxy secret, so keys you set for one stage don't work on another. Stages where you haven't set them share the [fallback values](#automatically-created-stages) if you set any, otherwise the public [default keys](#set-api-keys-required).
 
 ## Debug logging
