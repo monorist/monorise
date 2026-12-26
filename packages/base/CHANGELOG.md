@@ -1,5 +1,11 @@
 # @monorise/base
 
+## 4.9.0-dev.4
+
+### Patch Changes
+
+- 9c02577: The doc comment of `createMutualSchema` uses a clearer example.
+
 ## 4.9.0-dev.3
 
 ### Patch Changes

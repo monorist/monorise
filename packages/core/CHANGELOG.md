@@ -1,5 +1,39 @@
 # @monorise/core
 
+## 5.0.0-dev.17
+
+### Minor Changes
+
+- 8ec12ac: Replication writes its indexes far less.
+
+  - **Refreshing copies:** the two replication indexes now project only keys, so refreshing a copy's data no longer writes an index. That saves one index write per copy: an entity with a list row, a unique value, a tag and 10 relationships saves 13 on each change.
+  - **List and unique-value rows** are no longer in an index. The replicator finds them by key, which saves an index write each when they're created and deleted, and reaches a row the index doesn't list yet.
+  - **WebSocket connections:** the two records written on connect are no longer in an index either.
+
+  ### Upgrading
+
+  **The deploy replaces both indexes.** DynamoDB can't change what an index projects, so there are two new ones, `ENTITY_REPLICATION_KEYS_INDEX` and `MUTUAL_REPLICATION_KEYS_INDEX`. The deploy deletes the old two, then builds these. The table and its data stay. This applies to any upgrade from an earlier version, stable 4.x included.
+
+  - **Deploy while the app is quiet.** Until the indexes are built, which takes minutes, or longer for a large table, changes aren't copied to lists, tags and relationships, and a removed entity's copies stay. Each failed change is retried, up to 10 times, then goes to the replicator's dead-letter queue. The replicator in 4.x doesn't retry, so it misses every change made in between.
+  - **After the deploy,** a copy that missed a change is corrected the next time its entity changes. A removed entity's leftover copies need deleting by hand.
+  - **Don't roll back Core, alone or with SST.** An earlier replicator can't find the list and unique-value rows written since the upgrade, so their data goes stale, and after an entity is removed it can stay listed and its unique values stay taken. An earlier Core alone also doesn't know the new indexes, so replication fails.
+  - **Removing a field from `uniqueFields`:** rows written for that field since the upgrade are no longer found, by the replicator or when an entity is deleted. Delete its `UNIQUE#<field>#<value>` rows when you remove the field, or their values are still taken if you make it unique again.
+
+  Tables with the old indexes keep working, through the old names: one imported with `fromTableName`, or one made by an earlier `@monorise/sst`. Add the new indexes to an imported table to get the first saving.
+
+### Patch Changes
+
+- a80c712: A transaction's errors say which operation they refuse.
+
+  - **`operationIndex`.** When Core refuses one operation of `POST /transaction`, such as for an invalid condition, ID, payload or adjustment, or a unique value that's taken, the answer names it, counted from 0. In-process callers find it on the error. If several are refused, it names one of them.
+  - **An operation that isn't an object,** such as `null`, answers `400 TRANSACTION_INVALID_OPERATION`. It answered 500.
+  - **Analytics models.** A model whose `schedule` isn't `rate(...)`, `cron(...)` or `at(...)`, which is all AWS takes, now fails before anything is deployed, with an error that names the model.
+  - **Devtool.** It reads fields through Zod 4 wrappers such as `lazy`.
+  - **Proxy.** The examples in its doc comments use neutral names.
+
+- fb1d253: An upsert (`PUT /entity/:entityType/:entityId`) that sends `$condition` or `$where` now answers `400 API_VALIDATION_ERROR`. An upsert takes no condition, and before, it ignored the key and wrote anyway. To write conditionally, update the entity with `PATCH`.
+- 0da1e44: Core's logs no longer show the full message of a validation error from `zod/v4-mini` or `zod/v4/core`, which can quote the values it refused. They name the field and the kind of problem, as they already do for other Zod errors.
+
 ## 5.0.0-dev.16
 
 ### Minor Changes
