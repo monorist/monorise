@@ -19,6 +19,7 @@ import { initCoreActions } from '../core.action';
 const TEAM = 'team' as unknown as Entity;
 const T0 = '2026-12-23T00:00:00.000Z';
 const T1 = '2026-12-23T01:00:00.000Z';
+const T2 = '2026-12-23T02:00:00.000Z';
 
 const team = (slug: string, updatedAt = T0, entityId = 't1') => ({
   entityType: TEAM,
@@ -49,7 +50,8 @@ const makeHarness = () => {
     const slug = config.url?.split('/').pop() ?? '';
     if (config.method === 'get') lookups(slug, config.url);
     return {
-      data: config.method === 'get' ? rows[slug] : JSON.parse(config.data),
+      data:
+        config.method === 'get' ? rows[slug] : JSON.parse(config.data ?? '{}'),
       status: 200,
       statusText: 'OK',
       headers: {},
@@ -111,6 +113,70 @@ describe('useEntityByUniqueField when the answer no longer holds the value', () 
 
     expect(view.result.current.entity).toBeUndefined();
     expect(h.lookups).toHaveBeenCalledTimes(2);
+  });
+
+  // The options every render shares, and those written inline.
+  const shared = {};
+  it.each([
+    ['inline', undefined],
+    ['memoised', shared],
+  ])(
+    'shows the entity once it holds the value again, with %s options',
+    async (_name, opts) => {
+      const h = makeHarness();
+      h.rows.old = team('old');
+      const view = renderHook(() =>
+        h.actions.useEntityByUniqueField(TEAM, 'slug', 'old', opts),
+      );
+      await settle();
+      const edit = async (slug: string, updatedAt: string) => {
+        await act(async () => {
+          await h.actions.editEntity(
+            TEAM,
+            't1',
+            team(slug, updatedAt) as never,
+          );
+        });
+        await settle();
+      };
+      await edit('new', T1);
+      expect(view.result.current.entity).toBeUndefined();
+      await edit('old', T2);
+
+      expect(view.result.current.entity?.updatedAt).toBe(T2);
+    },
+    10_000,
+  );
+
+  it('shows an entity whose lagging lookup came before its live update', async () => {
+    const h = makeHarness();
+    h.rows.old = team('new');
+    const view = renderHook(() =>
+      h.actions.useEntityByUniqueField(TEAM, 'slug', 'old'),
+    );
+    await settle();
+    await act(async () => {
+      await h.actions.editEntity(TEAM, 't1', team('old', T1) as never);
+    });
+
+    expect(view.result.current.entity?.entityId).toBe('t1');
+  });
+
+  it("doesn't ask, or bring a deleted entity back, with memoised options", async () => {
+    const h = makeHarness();
+    h.rows.old = team('old');
+    const view = renderHook(() =>
+      h.actions.useEntityByUniqueField(TEAM, 'slug', 'old', shared),
+    );
+    await settle();
+    // Its row lags the delete.
+    await act(async () => {
+      await h.actions.deleteEntity(TEAM, 't1');
+    });
+    await settle();
+
+    expect(view.result.current.entity).toBeUndefined();
+    expect(h.lookups).toHaveBeenCalledTimes(1);
   });
 
   it('still asks for another value, on refetch and on a new mount', async () => {
