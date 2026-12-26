@@ -279,7 +279,7 @@ export interface MonoriseEntityConfig<
     /**
      * @description (Optional) Stricter schema applied ONLY when the entity is created — falls back to `mutualSchema` if not provided, so existing configs are unaffected. When provided, its shape is merged over `mutualSchema` for create; fields only `mutualSchema` declares (and `createMutualSchema` doesn't mention) are still validated and wired, not dropped.
      *
-     * Use this when a mutual relationship must always be wired at creation time (e.g. every Competition must have an owning Organisation from the start). It does not affect updates either way — the update path derives a partial from `mutualSchema` itself, so a required-at-create relationship never has to be resent on an unrelated patch.
+     * Use this when a mutual relationship must always be wired at creation time (e.g. every comment must belong to a post from the start). It does not affect updates either way — the update path derives a partial from `mutualSchema` itself, so a required-at-create relationship never has to be resent on an unrelated patch.
      *
      * Without this, a create silently succeeds even if a required mutual link is omitted from the payload — the entity is created but never gets wired to the relationship, with no error anywhere.
      *
@@ -289,8 +289,8 @@ export interface MonoriseEntityConfig<
      *
      * @example
      * ```ts
-     * const mutualSchema = z.object({ organisationIds: z.string().array() }).partial();
-     * const createMutualSchema = z.object({ organisationIds: z.string().array() }); // required on create
+     * const mutualSchema = z.object({ postIds: z.string().array() }).partial();
+     * const createMutualSchema = z.object({ postIds: z.string().array() }); // required on create
      * ```
      */
     createMutualSchema?: CMO;

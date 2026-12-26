@@ -34,6 +34,8 @@ webSocket: {
 
 A relationship is broadcast when both its entity types are listed, since its record carries the other entity's data. Without `entityTypes`, every entity type is broadcast and every write in the table invokes the Lambda.
 
+A change to `entityTypes` can take a few minutes to apply after the deploy finishes, because Lambda updates the stream's filter in the background. Until then, live events of a type you added don't arrive.
+
 ## Connecting
 
 A client connects with a **ticket**: issued by your server, used once, and valid for 30 minutes. The ticket names:
@@ -170,6 +172,8 @@ The feed hook:
 ::: tip
 `useEntityFeed` doesn't replace `useEntities` or `useMutuals` — it supplements them. Your existing hooks continue to work exactly as before. The feed just keeps their stores updated in real-time.
 :::
+
+A list that live updates reach can hold its entries in any order: a read returns them in the server's order, while a live event adds a new entry at the end. Sort the list before you show it, by `createdAt` or a field of your own.
 
 ## Entity Feed
 
