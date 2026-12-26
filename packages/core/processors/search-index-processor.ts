@@ -34,6 +34,12 @@ const CONCURRENCY = 25;
 const MAX_FAILURES = 3;
 const RETRY_WAIT_MS = 5000;
 
+// How long after a start its first page waits. A replicator from before the
+// deploy, with the previous config, can still be running a batch, for up to
+// its 60 second timeout, and write rows by that config. An earlier reindex
+// can be halfway a page. Shorter than HANDOVER_MS, so there's time to wait.
+const SETTLE_MS = 90 * 1000;
+
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 let lambdaClient: LambdaClient | undefined;
@@ -72,15 +78,15 @@ export const handler =
     if (event.action === 'start') {
       const indexed = searchRepository.indexedEntityTypes();
 
+      const states = await searchRepository.listIndexStates();
+
       // The rows of a type without `search` are no longer kept current, or
       // removed with their entity. So they go, and if the type is indexed
-      // again later, its index is rebuilt in full.
-      const entityTypes = Object.keys(
-        container.config.EntityConfig,
-      ) as unknown as EntityType[];
-      for (const entityType of entityTypes) {
+      // again later, its index is rebuilt in full. Found by their markers: the
+      // type itself may be gone from the config.
+      for (const name of states.keys()) {
+        const entityType = name as unknown as EntityType;
         if (indexed.includes(entityType)) continue;
-        if (!(await searchRepository.getIndexState(entityType))) continue;
 
         await searchRepository.markIndexBuilding(entityType, NOT_INDEXED);
         await invoke({
@@ -96,7 +102,7 @@ export const handler =
         if (!config) continue;
 
         const configHash = searchConfigHash(config);
-        const state = await searchRepository.getIndexState(entityType);
+        const state = states.get(`${entityType}`);
         if (
           !event.force &&
           state?.state === 'ready' &&
@@ -132,7 +138,13 @@ export const handler =
         // Another deploy can change the config while this one's reindex runs,
         // whose config is that of its own deploy. It would delete rows the
         // new config needs.
-        const state = await searchRepository.getIndexState(entityType);
+        let state = await searchRepository.getIndexState(entityType);
+        const unsettled =
+          Date.parse(state?.updatedAt ?? '') + SETTLE_MS - Date.now();
+        if (unsettled > 0) {
+          await pause(unsettled);
+          state = await searchRepository.getIndexState(entityType);
+        }
         if (configHash !== ownHash || state?.configHash !== configHash) {
           console.log('[SEARCH_REINDEX] superseded, stopping', { entityType });
           return;
@@ -143,6 +155,9 @@ export const handler =
             entityType,
             config,
             lastKey,
+            async () =>
+              (await searchRepository.getIndexState(entityType))?.configHash ===
+              configHash,
           );
           done = !lastKey;
         } else if (config) {

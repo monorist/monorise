@@ -282,17 +282,44 @@ describe('MonoriseCore table', () => {
 });
 
 describe('MonoriseCore search reindex', () => {
-  it('starts only once the replicator is updated', () => {
+  const coreWithManifest = (entities?: Record<string, string>) => {
     const configRoot = mkdtempSync(join(tmpdir(), 'monorise-core-'));
-    mkdirSync(join(configRoot, '.monorise'));
-    writeFileSync(
-      join(configRoot, '.monorise', 'search-manifest.json'),
-      JSON.stringify({ version: 1, entities: { member: 'hash' } }),
-    );
-    const core = new MonoriseCore('core', { configRoot });
-    rmSync(configRoot, { recursive: true });
+    try {
+      mkdirSync(join(configRoot, '.monorise'));
+      if (entities) {
+        writeFileSync(
+          join(configRoot, '.monorise', 'search-manifest.json'),
+          JSON.stringify({ version: 1, entities }),
+        );
+      }
+      return new MonoriseCore('core', { configRoot });
+    } finally {
+      rmSync(configRoot, { recursive: true });
+    }
+  };
+  const launch = () =>
+    made.find((m) => m.name === 'core-search-reindex-launch');
+  const alarm = 'core-search-reindex-errors';
 
-    const launch = made.find((m) => m.name === 'core-search-reindex-launch');
-    expect(launch?.opts.dependsOn).toContain(core.table.replicator);
+  it('starts only once the replicator is updated', () => {
+    const core = coreWithManifest({ member: 'hash' });
+
+    expect(launch()?.opts.dependsOn).toContain(core.table.replicator);
+    expect(madeNamed('aws.cloudwatch.MetricAlarm')).toContain(alarm);
+  });
+
+  it('stays when no entity uses search, to delete an earlier index', () => {
+    coreWithManifest({});
+
+    expect(JSON.parse(launch()?.args.input)).toEqual({
+      action: 'start',
+      entities: {},
+    });
+    expect(madeNamed('aws.cloudwatch.MetricAlarm')).not.toContain(alarm);
+  });
+
+  it('is left out without a manifest', () => {
+    coreWithManifest();
+    expect(launch()).toBeUndefined();
   });
 });

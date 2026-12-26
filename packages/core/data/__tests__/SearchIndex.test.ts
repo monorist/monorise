@@ -148,7 +148,11 @@ describe('search index', () => {
       searchRepository,
       entityRepository,
     } as unknown as DependencyContainer;
-    const run = searchReindexHandler(container, async (event) => run(event));
+    const run = searchReindexHandler(
+      container,
+      async (event) => run(event),
+      async () => {},
+    );
 
     await run({ action: 'start' });
 
@@ -219,7 +223,11 @@ describe('search rows after the search config changed', () => {
       searchRepository: rows,
       entityRepository: entities,
     } as unknown as DependencyContainer;
-    const run = searchReindexHandler(container, async (event) => run(event));
+    const run = searchReindexHandler(
+      container,
+      async (event) => run(event),
+      async () => {},
+    );
     return { entities, rows, run };
   };
   const byName = repositories({ fields: [{ field: 'name' }] });
@@ -332,6 +340,17 @@ describe('search rows after the search config changed', () => {
     expect(await keys()).toEqual(before);
   });
 
+  it('leaves its page alone if a newer config took over meanwhile', async () => {
+    const before = await keys();
+    await unindexed.rows.sweepRows(
+      MEMBER,
+      undefined,
+      undefined,
+      async () => false,
+    );
+    expect(await keys()).toEqual(before);
+  });
+
   it('goes through every page', async () => {
     const cat = await byEmail.entities.getEntity(MEMBER, 'c2');
     const words = Array.from({ length: 230 }, (_, i) => `old${i}`);
@@ -340,6 +359,24 @@ describe('search rows after the search config changed', () => {
     await byEmail.run({ action: 'start', force: true });
     expect(await keys()).toEqual(['ann#a1', 'x1#a1', 'x2#c2', 'zed#c2']);
   }, 20000);
+
+  // What the docs say to do after the replicator lost a change.
+  it("removes a deleted entity's rows a lost change left, on a forced rebuild", async () => {
+    await create('f4', 'Fanny Bob', 'fanny@x4');
+    await byName.run({ action: 'start' });
+    // Neither change reaches the replicator.
+    await byName.entities.updateEntity(MEMBER, 'f4', {
+      data: { name: 'Bob' } as never,
+    });
+    await byName.entities.deleteEntity(MEMBER, 'f4');
+    const found = async () =>
+      (await byName.rows.searchEntities(MEMBER, 'fan')).items.length;
+    expect(await found()).toBe(1);
+
+    await byName.run({ action: 'start', force: true });
+    expect(await found()).toBe(0);
+    await byEmail.run({ action: 'start' });
+  });
 
   it('deletes every row, and the marker, once the type has no search', async () => {
     await unindexed.run({ action: 'start' });

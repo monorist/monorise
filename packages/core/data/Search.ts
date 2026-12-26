@@ -35,6 +35,14 @@ const backOff = (attempt: number) =>
     setTimeout(resolve, Math.min(1000, 50 * 2 ** attempt)),
   );
 
+type IndexState = { state?: string; configHash?: string; updatedAt?: string };
+
+const toIndexState = (item: Record<string, AttributeValue>): IndexState => ({
+  state: item.state?.S,
+  configHash: item.configHash?.S,
+  updatedAt: item.updatedAt?.S,
+});
+
 const ignoreConditionFailed = (err: unknown) => {
   if (!(err instanceof ConditionalCheckFailedException)) throw err;
 };
@@ -164,21 +172,30 @@ export class SearchRepository {
     return items;
   }
 
-  async getIndexState(
-    entityType: EntityType,
-  ): Promise<{ state?: string; configHash?: string } | undefined> {
+  async getIndexState(entityType: EntityType): Promise<IndexState | undefined> {
     const resp = await this.dynamodbClient.getItem({
       TableName: this.TABLE_NAME,
       Key: { PK: { S: INDEX_STATE_PK }, SK: { S: `${entityType}` } },
       // A reindex stops if this isn't what it was started with.
       ConsistentRead: true,
     });
-    if (!resp.Item) return undefined;
+    return resp.Item && toIndexState(resp.Item);
+  }
 
-    return {
-      state: resp.Item.state?.S,
-      configHash: resp.Item.configHash?.S,
-    };
+  /** Every type with a marker, those no longer in the config included. */
+  async listIndexStates(): Promise<Map<string, IndexState>> {
+    const resp = await this.dynamodbClient.query({
+      TableName: this.TABLE_NAME,
+      KeyConditionExpression: 'PK = :PK',
+      ExpressionAttributeValues: { ':PK': { S: INDEX_STATE_PK } },
+      ConsistentRead: true,
+    });
+    return new Map(
+      (resp.Items ?? []).map((item) => [
+        item.SK.S as string,
+        toIndexState(item),
+      ]),
+    );
   }
 
   async markIndexBuilding(
@@ -324,11 +341,15 @@ export class SearchRepository {
    * The replication processor finds rows by the words of the config it runs
    * with, so it can't reach those of an earlier one. Nothing about a row says
    * so either, hence the check against its entity.
+   *
+   * `isCurrent` is asked right before deleting: a page read for a config that
+   * has been replaced since is left alone.
    */
   async sweepRows(
     entityType: EntityType,
     config: ResolvedSearchConfig | undefined,
     lastKey?: string,
+    isCurrent: () => Promise<boolean> = async () => true,
   ): Promise<string | undefined> {
     const PK = { S: `SEARCH#${entityType}` };
     const page = await this.dynamodbClient.query({
@@ -373,25 +394,29 @@ export class SearchRepository {
         : [],
     );
 
-    await Promise.all(
-      rows.map(async ({ SK, updatedAt, word, entityId }) => {
-        const entity = entities.get(`${entityType}#${entityId}`);
-        if (entity?.words.includes(word)) return;
-
-        await this.dynamodbClient
-          .deleteItem({
-            TableName: this.TABLE_NAME,
-            Key: { PK, SK },
-            // The stream may have written it again since, for a newer change.
-            ConditionExpression: '#updatedAt <= :updatedAt',
-            ExpressionAttributeNames: { '#updatedAt': 'updatedAt' },
-            ExpressionAttributeValues: {
-              ':updatedAt': entity?.updatedAt ?? updatedAt,
-            },
-          })
-          .catch(ignoreConditionFailed);
-      }),
+    const entityOf = (entityId: string) =>
+      entities.get(`${entityType}#${entityId}`);
+    const unwanted = rows.filter(
+      ({ word, entityId }) => !entityOf(entityId)?.words.includes(word),
     );
+    if (unwanted.length && (await isCurrent())) {
+      await Promise.all(
+        unwanted.map(({ SK, updatedAt, entityId }) =>
+          this.dynamodbClient
+            .deleteItem({
+              TableName: this.TABLE_NAME,
+              Key: { PK, SK },
+              // The stream may have written it again since, for a newer change.
+              ConditionExpression: '#updatedAt <= :updatedAt',
+              ExpressionAttributeNames: { '#updatedAt': 'updatedAt' },
+              ExpressionAttributeValues: {
+                ':updatedAt': entityOf(entityId)?.updatedAt ?? updatedAt,
+              },
+            })
+            .catch(ignoreConditionFailed),
+        ),
+      );
+    }
 
     return page.LastEvaluatedKey?.SK.S;
   }
