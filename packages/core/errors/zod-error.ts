@@ -29,7 +29,8 @@ export const flattenZodError = ({ issues }: Pick<ZodErrorLike, 'issues'>) => {
       continue;
     }
     const field = String(path[0]);
-    fieldErrors[field] = [...(fieldErrors[field] ?? []), message];
+    fieldErrors[field] ??= [];
+    fieldErrors[field].push(message);
   }
   return { formErrors, fieldErrors };
 };

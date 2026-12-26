@@ -7,6 +7,7 @@ import * as core from 'zod/v4/core';
 import { createEntityConfig } from '../../../base';
 import { flattenZodError } from '../../errors/zod-error';
 import { TransactionService } from '../../services/transaction.service';
+import { AdjustEntityController } from '../entity/adjust-entity.controller';
 import { CreateEntityController } from '../entity/create-entity.controller';
 import { UpdateEntityController } from '../entity/update-entity.controller';
 import { UpsertEntityController } from '../entity/upsert-entity.controller';
@@ -46,6 +47,10 @@ const routes = {
     new UpdateEntityController({
       updateEntity: vi.fn().mockRejectedValue(error),
     } as never),
+  'adjust entity': (error: unknown) =>
+    new AdjustEntityController({
+      adjustEntity: vi.fn().mockRejectedValue(error),
+    } as never),
   'upsert entity': (error: unknown) =>
     new UpsertEntityController(
       config,
@@ -66,7 +71,7 @@ const routes = {
     } as never),
 };
 
-describe.each(Object.entries(routes))('%s', (_route, build) => {
+describe.each(Object.entries(routes))('%s', (route, build) => {
   it.each(Object.entries(refusedBy))(
     'answers 400 with the fields a %s error refused',
     async (_name, error) => {
@@ -79,7 +84,9 @@ describe.each(Object.entries(routes))('%s', (_route, build) => {
       const res = await app.request('/item/i1', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ operations: [{}] }),
+        body: JSON.stringify(
+          route === 'adjust entity' ? { age: 1 } : { operations: [{}] },
+        ),
       });
       vi.restoreAllMocks();
 
@@ -102,6 +109,17 @@ it('answers a zod 3 error as its own flatten() does', () => {
     .refine(() => false, 'whole')
     .safeParse({ a: 'x', b: { c: 1 }, d: 1 });
   expect(flattenZodError(error as z3.ZodError)).toEqual(error?.flatten());
+});
+
+it('stays quick however many issues a field has', () => {
+  const issues = Array.from({ length: 100_000 }, (_, i) => ({
+    path: ['ids', i],
+    message: 'Expected string',
+  }));
+  const started = Date.now();
+  const { fieldErrors } = flattenZodError({ issues });
+  expect(Date.now() - started).toBeLessThan(1_000);
+  expect(fieldErrors.ids).toHaveLength(100_000);
 });
 
 it('takes a refused field of any name', () => {
