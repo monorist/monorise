@@ -49,6 +49,7 @@
     "guards-read-the-same-request",
     "hook-error-matches-request-error",
     "kept-link-mutualdata-merge",
+    "keys-only-replication-indexes",
     "links-to-deleted-entities",
     "local-copies-not-versions",
     "local-entity-devtool",
@@ -64,6 +65,7 @@
     "mutual-update-keeps-link-data",
     "name-bus-and-apis",
     "nested-config-dirs",
+    "neutral-create-mutual-schema-example",
     "per-function-entries",
     "proxy-cross-site-writes",
     "proxy-entity-listing-range",
@@ -92,6 +94,7 @@
     "soft-deleted-link-broadcast",
     "sst-alarms-option-and-names",
     "sst-floor-and-ws-warning",
+    "sst-ships-only-its-files",
     "stale-unique-lookups-and-tag-events",
     "tag-events-only-for-tagged-types",
     "tag-lock-expiry",
@@ -103,10 +106,13 @@
     "transaction-mutate-operations",
     "transaction-mutual-created-entities",
     "transaction-unique-clash",
+    "transactions-name-the-operation",
     "unique-field-cache-follows-edits",
     "unique-lookup-latest",
     "unique-read-latest-react",
+    "upsert-refuses-conditions",
     "use-entities-refetch-keeps-limit",
-    "websocket-ticket-scope"
+    "websocket-ticket-scope",
+    "zod-variants-in-logs"
   ]
 }
