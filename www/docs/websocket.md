@@ -378,7 +378,7 @@ All WebSocket records live in the same single table as entities and mutuals, usi
 | Subscriber closed | `SUB#SUBSCRIBER#{subscriberId}` | `#CLOSED#` |
 | Feed note | `SUB#FEEDTYPE#{followedEntityType}` | `{feedEntityType}` |
 
-All subscription records set `R1PK = CONN#{connectionId}` for reverse lookup on disconnect. Tickets use DynamoDB TTL (`expiresAt`) for automatic cleanup.
+Entity, mutual and ephemeral subscriptions set `R1PK = CONN#{connectionId}` for reverse lookup on disconnect. The feed and subscriber records are found by key, from the connection record. Tickets use DynamoDB TTL (`expiresAt`) for automatic cleanup.
 
 A feed note says that a live feed of `{feedEntityType}` follows `{followedEntityType}`. Each connect renews it for 2 hours and 5 minutes, longer than API Gateway keeps a connection open. A change to a type no live feed follows skips the feed fan-out. Otherwise the broadcast reads only the changed entity's relationships with the noted feed entity types, so a channel with thousands of messages costs one small query, not one per message.
 
@@ -386,7 +386,7 @@ A feed note says that a live feed of `{feedEntityType}` follows `{followedEntity
 
 Three-layer strategy:
 
-1. **`$disconnect` handler** — queries R1 GSI by connectionId, deletes all subscription records in parallel
+1. **`$disconnect` handler** — reads the connection record and queries R1 GSI by connectionId, then deletes all subscription records in parallel
 2. **GoneException handling** — when broadcasting to a dead connection, the stale subscription record is deleted immediately
 3. **DynamoDB TTL** — connection and ticket records have `expiresAt` as a safety net for orphaned records
 

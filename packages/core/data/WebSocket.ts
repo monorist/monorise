@@ -7,6 +7,7 @@ import {
   QueryCommand,
 } from '@aws-sdk/lib-dynamodb';
 import { Repository } from './abstract/Repository.base';
+import { withReplicationIndex } from './utils/with-replication-index';
 
 /** 24h; API Gateway caps a WebSocket connection at 2h, so this only ever
  *  reaps rows a failed `$disconnect` left behind. */
@@ -69,6 +70,7 @@ export interface TicketData {
 }
 
 export const SUBSCRIBER_PREFIX = 'SUB#SUBSCRIBER#'; // SUB#SUBSCRIBER#{subscriberId}
+const FEED_PREFIX = 'SUB#FEED#'; // SUB#FEED#{entityType}#{entityId}
 const FEED_TYPE_PREFIX = 'SUB#FEEDTYPE#'; // SUB#FEEDTYPE#{changedEntityType}
 const CLOSED_SK = '#CLOSED#';
 
@@ -131,26 +133,33 @@ export class WebSocketRepository extends Repository {
   }
 
   /**
-   * Remove a connection's records: its subscriptions (found through R1) and
-   * the connection itself. `$disconnect` runs this, and so does closing a
+   * Remove a connection's records: its subscriptions and the connection
+   * itself. `$disconnect` runs this, and so does closing a
    * subscriber's connections, so a closed connection gets no broadcast while
    * its `$disconnect` is still on the way.
    */
   async removeConnection(connectionId: string): Promise<void> {
     const [connection, subscriptions] = await Promise.all([
       this.getConnection(connectionId),
-      this.querySubscriptionsByConnectionId(connectionId),
+      // Not a reason to keep the connection. Once its record is deleted, the
+      // replication processor looks these up too, and retries if it can't.
+      this.querySubscriptionsByConnectionId(connectionId).catch((e) => {
+        console.warn('Failed to look up subscriptions:', e);
+        return [] as SubscriptionRecord[];
+      }),
     ]);
     const subKeys = new Set(
       subscriptions.filter((item) => item.PK && item.SK).map((item) => item.PK),
     );
-    // The R1 index can lag a row written moments ago, as by a connect still
-    // in progress, so the rows every connection has are deleted by key too.
+    // The rows written on connect aren't in the R1 index. By key, they're
+    // found even while the connect is still in progress.
     if (connection?.subscriberId) {
       subKeys.add(`${SUBSCRIBER_PREFIX}${connection.subscriberId}`);
     }
     if (connection?.entityType && connection.entityId) {
-      subKeys.add(`SUB#FEED#${connection.entityType}#${connection.entityId}`);
+      subKeys.add(
+        `${FEED_PREFIX}${connection.entityType}#${connection.entityId}`,
+      );
     }
     await Promise.all([
       ...[...subKeys].map((subKey) =>
@@ -179,14 +188,20 @@ export class WebSocketRepository extends Repository {
     connectionId: string,
     data: Record<string, unknown>,
   ): Promise<void> {
+    // Every connection has these two rows at most, and `removeConnection`
+    // knows their keys, so they needn't be in the R1 index.
+    const removedByKey =
+      subKey.startsWith(SUBSCRIBER_PREFIX) || subKey.startsWith(FEED_PREFIX);
     await this.docClient.send(
       new PutCommand({
         TableName: this.tableName,
         Item: {
           PK: subKey,
           SK: `CONN#${connectionId}`,
-          R1PK: `CONN#${connectionId}`,
-          R1SK: subKey,
+          ...(!removedByKey && {
+            R1PK: `CONN#${connectionId}`,
+            R1SK: subKey,
+          }),
           connectionId,
           // Backstop only. $disconnect is what normally removes these, but it
           // is not guaranteed to run or to see every row, and without a TTL a
@@ -260,14 +275,18 @@ export class WebSocketRepository extends Repository {
     const { ENTITY_REPLICATION_INDEX } = await import(
       '../configs/service.config'
     );
-    const items = await this.queryAllPages({
-      TableName: this.tableName,
-      IndexName: ENTITY_REPLICATION_INDEX,
-      KeyConditionExpression: 'R1PK = :r1pk',
-      ExpressionAttributeValues: {
-        ':r1pk': `CONN#${connectionId}`,
-      },
-    });
+    const items = await withReplicationIndex(
+      ENTITY_REPLICATION_INDEX,
+      (IndexName) =>
+        this.queryAllPages({
+          TableName: this.tableName,
+          IndexName,
+          KeyConditionExpression: 'R1PK = :r1pk',
+          ExpressionAttributeValues: {
+            ':r1pk': `CONN#${connectionId}`,
+          },
+        }),
+    );
     return items as SubscriptionRecord[];
   }
 

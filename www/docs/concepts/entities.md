@@ -191,6 +191,8 @@ const config = createEntityConfig({
 });
 ```
 
+If you remove a field from `uniqueFields`, the `UNIQUE#<field>#<value>` rows of existing entities stay, even after an entity is deleted, because Monorise finds them from the config. Delete them when you remove the field, or their values are still taken if you make it unique again.
+
 You can also query entities by unique field:
 
 ```

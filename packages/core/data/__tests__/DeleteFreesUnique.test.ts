@@ -296,10 +296,10 @@ describe('deleting an entity frees its unique values', () => {
     const prefixes = (items: Record<string, { S?: string }>[]) =>
       items.map((item) => item.PK.S?.split('#')[0]).sort();
     // `product`: the mutual's row under the product. `user`: the tag's row
-    // under the entity.
+    // under the entity. The list and unique rows are found by key.
     expect(
       prefixes(await replicas(ENTITY_REPLICATION_INDEX, 'R1PK', removedPk)),
-    ).toEqual(['EMAIL', 'LIST', 'SEARCH', 'TAG', 'UNIQUE', 'product', 'user']);
+    ).toEqual(['EMAIL', 'SEARCH', 'TAG', 'product', 'user']);
 
     await repo.deleteEntity(USER, first);
     const second = await createUser('gus');
@@ -314,7 +314,7 @@ describe('deleting an entity frees its unique values', () => {
     });
     // The entity's removal, then that of the mutual it takes with it.
     for (const event of [
-      removal(removedPk),
+      removal(removedPk, entity.toItem()),
       removal(mutual.mainPk, mutual.toItem()),
     ]) {
       const result = await replicationHandler(container)({
@@ -326,8 +326,9 @@ describe('deleting an entity frees its unique values', () => {
     expect(await replicas(ENTITY_REPLICATION_INDEX, 'R1PK', removedPk)).toEqual(
       [],
     );
-    // The mutual's rows aren't in the mutual index, so look by key.
+    // The list row and the mutual's rows aren't in an index: look by key.
     for (const [PK, SK] of [
+      [`LIST#${MockEntityType.USER}`, removedPk],
       [mutual.mainPk, '#METADATA#'],
       [mutual.byFullEntityId, mutual.fullEntityId],
       [mutual.fullEntityId, mutual.byFullEntityId],

@@ -1,8 +1,17 @@
 import { TransactionConflictException } from '@aws-sdk/client-dynamodb';
 import { resolveSearchConfig } from '@monorise/base';
 import { describe, expect, it, vi } from 'vitest';
+import { EntityRepository } from '../data/Entity';
 import type { DependencyContainer } from '../services/DependencyContainer';
 import { handler } from './replication-processor';
+
+const entityRepository = new EntityRepository(
+  { user: { uniqueFields: ['username'] } } as never,
+  'table',
+  {} as never,
+  [],
+);
+const LIST_ROW = 'LIST#user';
 
 // When an entity is removed, replication deletes its replicas, found through
 // an index that can lag. A UNIQUE# row the delete freed may already belong to
@@ -27,6 +36,7 @@ describe('replication processor — removing an entity', () => {
     const container = {
       coreTable: 'table',
       dynamodbClient,
+      entityRepository,
     } as unknown as DependencyContainer;
 
     const result = await handler(container)({
@@ -81,8 +91,12 @@ describe('replication processor — batches', () => {
   const run = (dynamodbClient: object, Records: unknown[]) =>
     handler({
       coreTable: 'table',
-      dynamodbClient,
+      dynamodbClient: {
+        getItem: vi.fn().mockResolvedValue({}),
+        ...dynamodbClient,
+      },
       searchRepository: { searchConfig: () => undefined },
+      entityRepository,
     } as unknown as DependencyContainer)({ Records } as never);
 
   // Two pages of replicas. Fails rather than looping if page one is asked
@@ -102,8 +116,12 @@ describe('replication processor — batches', () => {
       };
     });
   };
+  // The copies found through the index. Each change or removal also reaches
+  // the entity's list row, by key.
   const keysOf = (mock: ReturnType<typeof vi.fn>) =>
-    mock.mock.calls.map(([input]) => input.Key.PK.S);
+    mock.mock.calls
+      .map(([input]) => input.Key.PK.S)
+      .filter((pk) => pk !== LIST_ROW);
 
   it('updates the replicas on every page of the index', async () => {
     const updateItem = vi.fn().mockResolvedValue({});
@@ -123,11 +141,65 @@ describe('replication processor — batches', () => {
     expect(keysOf(deleteItem)).toEqual(['post#p1', 'post#p2']);
   });
 
+  it.each(['CONN#c1', 'TICKET#t1'])(
+    "looks for no entity copies of a WebSocket record's: %s",
+    async (pk) => {
+      const Keys = { PK: { S: pk }, SK: { S: '#METADATA#' } };
+      const getItem = vi.fn();
+      const deleteItem = vi.fn().mockResolvedValue({});
+      const updateItem = vi.fn();
+      const query = vi
+        .fn()
+        .mockResolvedValueOnce({ Items: [] })
+        .mockResolvedValue({
+          Items: [{ PK: { S: 'SUB#EPHEMERAL#x' }, SK: { S: pk } }],
+        });
+      const image = { ...Keys, updatedAt: { S: T1 } };
+      const client = { query, getItem, deleteItem, updateItem };
+      // Apart: in one batch, the removal supersedes the change.
+      for (const record of [
+        { eventName: 'MODIFY', dynamodb: { Keys, NewImage: image } },
+        { eventName: 'REMOVE', dynamodb: { Keys, OldImage: image } },
+      ]) {
+        const result = await run(client, [record]);
+        expect(result.batchItemFailures).toEqual([]);
+      }
+
+      expect(updateItem).not.toHaveBeenCalled();
+      expect(getItem).not.toHaveBeenCalled();
+      // Its subscriptions, found through the index, and nothing else.
+      expect(deleteItem.mock.calls.map(([input]) => input.Key.PK.S)).toEqual([
+        'SUB#EPHEMERAL#x',
+      ]);
+    },
+  );
+
+  // The rows are how a retry finds the relationships again.
+  it("keeps a removed entity's rows when its relationship can't be removed yet", async () => {
+    const deleteItem = vi.fn(async (input: { Key: any }) => {
+      if (input.Key.PK.S === 'MUTUAL#m1') throw new Error('throttled');
+      return {};
+    });
+    const dynamodbClient = {
+      query: vi.fn().mockResolvedValue({
+        Items: [{ PK: { S: 'post#p1' }, SK: { S: 'user#u1' } }],
+      }),
+      getItem: vi.fn().mockResolvedValue({
+        Item: { R1PK: { S: 'user#u1' }, R2PK: { S: 'MUTUAL#m1' } },
+      }),
+      deleteItem,
+    };
+    const result = await run(dynamodbClient, [removed]);
+
+    expect(result.batchItemFailures).toEqual([{ itemIdentifier: '1' }]);
+    expect(keysOf(deleteItem)).toEqual(['MUTUAL#m1']);
+  });
+
   it('reports a failed record and still replicates the ones after it', async () => {
     const query = vi.fn(async (input: { ExpressionAttributeValues: any }) => ({
       Items: [
         {
-          PK: { S: `copy-of-${input.ExpressionAttributeValues[':R1PK'].S}` },
+          PK: { S: `copy-of-${input.ExpressionAttributeValues[':RPK'].S}` },
           SK: { S: 'x' },
         },
       ],
@@ -192,16 +264,18 @@ describe('replication processor — batches', () => {
       vi.fn(async (input: { ExpressionAttributeValues: any }) => ({
         Items: [
           {
-            PK: { S: `copy-of-${input.ExpressionAttributeValues[':R1PK'].S}` },
+            PK: { S: `copy-of-${input.ExpressionAttributeValues[':RPK'].S}` },
             SK: { S: 'x' },
           },
         ],
       }));
     const written = (mock: ReturnType<typeof vi.fn>) =>
-      mock.mock.calls.map(([input]) => [
-        input.Key.PK.S,
-        input.ExpressionAttributeValues[':data'].M.title.S,
-      ]);
+      mock.mock.calls
+        .filter(([input]) => input.Key.PK.S !== LIST_ROW)
+        .map(([input]) => [
+          input.Key.PK.S,
+          input.ExpressionAttributeValues[':data'].M.title.S,
+        ]);
 
     it('copies only the last, and each other item its own', async () => {
       const query = oneCopyEach();
@@ -281,7 +355,12 @@ describe('replication processor — batches', () => {
           searchConfig: () =>
             resolveSearchConfig({ fields: [{ field: 'title' }] }),
           writeRows,
+          rowKeys: (type: string, id: string, word: string) => ({
+            PK: { S: `SEARCH#${type}` },
+            SK: { S: `${word}#${id}` },
+          }),
         },
+        entityRepository,
       } as unknown as DependencyContainer)({
         Records: [
           rename('apple', 'banana', '1'),

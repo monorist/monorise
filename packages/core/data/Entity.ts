@@ -445,6 +445,14 @@ export class EntityRepository extends Repository {
     return;
   }
 
+  /**
+   * The rows of a new entity: its own, and its copies.
+   *
+   * The list and unique-value copies carry R1PK, which says whose they are,
+   * but not R1SK, so they stay out of ENTITY_REPLICATION_INDEX: the
+   * replication processor finds them by key (`copyKeys`). An email copy is in
+   * the index, as it keeps its key when the entity's email changes.
+   */
   createEntityTransactItems<T extends EntityType>(
     entity: Entity<T>,
     opts: {
@@ -477,7 +485,6 @@ export class EntityRepository extends Repository {
             PK: { S: entity.listActionKey },
             SK: entity.keys().PK,
             R1PK: entity.keys().PK,
-            R1SK: { S: entity.listActionKey },
           },
         },
       },
@@ -514,7 +521,6 @@ export class EntityRepository extends Repository {
             },
             SK: { S: entity.entityType as unknown as string },
             R1PK: entity.keys().PK,
-            R1SK: entity.keys().SK,
             createdAt: { S: entity.createdAt || new Date().toISOString() },
             updatedAt: { S: entity.updatedAt || new Date().toISOString() },
           },
@@ -776,7 +782,6 @@ export class EntityRepository extends Repository {
             },
             SK: { S: entity.entityType as unknown as string },
             R1PK: entity.keys().PK,
-            R1SK: entity.keys().SK,
             createdAt: {
               S:
                 previousEntity.createdAt ||
@@ -1285,6 +1290,29 @@ export class EntityRepository extends Repository {
         typeof data[field] === 'string' ? [[field, data[field] as string]] : [],
       ),
     );
+  }
+
+  /**
+   * The keys of an entity's list row and of the UNIQUE# rows of the values in
+   * `data`. The entity may not own such a row: check R1PK when writing it.
+   */
+  copyKeys(
+    entityType: EntityType,
+    entityId: string,
+    data: Record<string, unknown> = {},
+  ): Record<string, AttributeValue>[] {
+    const entity = new Entity(entityType, entityId);
+    const uniqueFields = (this.EntityConfig[entityType]?.uniqueFields ||
+      []) as string[];
+    return [
+      { PK: { S: entity.listActionKey }, SK: entity.keys().PK },
+      ...uniqueFields
+        .filter((field) => typeof data[field] === 'string')
+        .map((field) => ({
+          PK: { S: `UNIQUE#${field}#${data[field]}` },
+          SK: { S: entityType as unknown as string },
+        })),
+    ];
   }
 
   /**
