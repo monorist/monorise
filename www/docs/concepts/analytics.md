@@ -132,8 +132,10 @@ export const queries = {
     },
     resultReuse: { maxAgeMinutes: 60 },
   },
-};
+} as const;
 ```
+
+The `as const` keeps each parameter's `type` as written. Without it, TypeScript reads it as any `string`, which `queries` doesn't take.
 
 The query API supports execution, status, paginated results, and cancellation:
 

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { databaseArns, tableArns, workgroupArn } from './analytics-permissions';
+import { modelSchedule } from './analytics-schedule';
 
 type ManifestColumn = {
   name: string;
@@ -70,7 +71,7 @@ export type AnalyticsArgs = {
   models?: Record<string, {
     sql: string;
     /** As EventBridge Scheduler takes it, e.g. `cron(0 1 * * ? *)`. */
-    schedule: `rate(${string})` | `cron(${string})` | `at(${string})`;
+    schedule: string;
     partitionColumn: string;
     lookbackDays?: number;
   }>;
@@ -302,7 +303,7 @@ export class Analytics {
         if (!model.partitionColumn || !/^[a-z][a-z0-9_]*$/.test(model.partitionColumn)) throw new Error(`Analytics model ${name} requires a snake_case partitionColumn.`);
         if (model.lookbackDays !== undefined && (!Number.isInteger(model.lookbackDays) || model.lookbackDays < 1)) throw new Error(`Analytics model ${name} lookbackDays must be a positive integer.`);
         new sst.aws.CronV2(`${id}-${name}-analytics-model`, {
-          schedule: model.schedule,
+          schedule: modelSchedule(name, model.schedule),
           function: {
             handler: path.join(configRoot ?? '', '.monorise/handlers/analytics-model.handler'),
             runtime: 'nodejs22.x', timeout: '15 minutes', memory: '1024 MB', logging,
