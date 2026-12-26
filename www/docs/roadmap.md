@@ -204,27 +204,9 @@ export default async function MembersPage() {
 
 ---
 
-## 5. Module Augmentation Cleanup
+## 5. Module Augmentation Cleanup ✅ Done
 
-**Problem:** The generated `.monorise/config.ts` includes `declare module '@monorise/base'` which references the old `@monorise/base` import path. Since imports have moved to `monorise/base`, this creates confusion and could cause type resolution issues.
-
-**Proposal:** Update the code generator to use the current import path:
-
-```typescript
-// Before (generated)
-declare module '@monorise/base' {
-  export enum Entity { ... }
-  export interface EntitySchemaMap { ... }
-}
-
-// After (generated)
-declare module 'monorise/base' {
-  export enum Entity { ... }
-  export interface EntitySchemaMap { ... }
-}
-```
-
-This is a small change but prevents confusion for new developers reading the generated code.
+**Shipped.** The generated `.monorise/config.ts` declares `monorise/base` in projects that use the `monorise` package, and `@monorise/base` in those that use the scoped packages.
 
 ---
 
@@ -266,19 +248,14 @@ This keeps business logic co-located with entity definitions without requiring s
 
 ---
 
-## 7. Admin/Debug Dashboard
+## 7. Admin/Debug Dashboard ✅ Done
 
-**Problem:** During development, understanding what's in DynamoDB requires either AWS Console or custom scripts. A built-in dashboard would speed up development.
+**Shipped** as the local devtool, `npx monorise devtool`. See [Devtool](/devtool).
 
-**Proposal:** A dev-only dashboard page that monorise auto-generates:
+It lists, searches and edits entities, queries tags, and manages mutual relationships in either direction, on a local or deployed stage. What shipped differs from the original proposal:
 
-- Lists all entity types with counts
-- Browse/search entities per type
-- View tag indices
-- View mutual relationships
-- Raw DynamoDB record view for debugging
-
-Could be a standalone route (`/core/admin/*`) protected behind a dev-only flag, or a separate Next.js page.
+- **A local app, not a route in your API:** nothing is deployed, and it reads through the API with the key you pick.
+- **Not included:** a view of the raw DynamoDB records, and a list of all entity types with their counts.
 
 ---
 
@@ -336,7 +313,7 @@ app.post('/custom-action', typedRoute({
 
 ## 10. Field-Level Selection (Projection)
 
-**Problem:** Monorise always returns the full entity on every read. For entities with many fields or large text/array fields, this wastes DynamoDB read capacity units and network bandwidth — especially on list pages where only a few columns are displayed. GraphQL solves this with field selection; monorise should too.
+**Problem:** Monorise always returns the full entity on every read. For entities with many fields or large text/array fields, this wastes network bandwidth and parsing time — especially on list pages where only a few columns are displayed. GraphQL solves this with field selection; monorise should too.
 
 **Proposal:** A `fields` query parameter on all read endpoints. When omitted, all fields are returned (current behavior). When specified, only the requested fields are projected.
 
@@ -349,7 +326,7 @@ GET /core/tag/order/status?group=pending&fields=amount,description
 GET /core/mutual/organisation/org-123/member?fields=name
 ```
 
-This maps directly to DynamoDB's `ProjectionExpression`, which reduces both read capacity consumption and response payload size.
+This maps directly to DynamoDB's `ProjectionExpression`, which makes the response smaller. It doesn't reduce read capacity: DynamoDB charges a read by the full size of the item, whatever it projects.
 
 Frontend hooks:
 
@@ -378,27 +355,20 @@ const { entities } = useEntities(Entity.MEMBER, {
 });
 ```
 
-**Cost impact:** A member entity with 20 fields read 10,000 times per day — projecting down to 5 fields could cut DynamoDB read costs significantly, especially for list pages that only show a summary.
+**Impact:** Smaller responses, so faster list pages that only show a summary, and less data transferred. DynamoDB read costs stay the same. Cutting those would need smaller stored copies, such as list and tag records that hold only some fields.
 
 **Caching consideration:** The local zustand cache would need to handle partial entities. A projected entity should not overwrite a previously cached full entity. Merge strategy: partial reads fill missing fields but never erase existing cached fields.
 
 ---
 
-## 11. Real-Time Subscriptions
+## 11. Real-Time Subscriptions ✅ Done
 
-**Problem:** The current architecture is request-response only. No way to push updates to the frontend when entities change.
+**Shipped** as WebSocket support. See [WebSocket](/websocket).
 
-**Proposal:** WebSocket or SSE support for entity change subscriptions:
+`useEntityFeed` keeps the stores behind your existing hooks up to date with every change relevant to an entity. `useEntitySocket`, `useMutualSocket` and `useEphemeralSocket` follow one entity type, one relationship list or one channel. What shipped differs from the original proposal:
 
-```typescript
-// Frontend
-import { useEntitySubscription } from 'monorise/react';
-
-const { entity } = useEntitySubscription(Entity.ORDER, orderId);
-// Automatically updates when the order changes on the backend
-```
-
-This would leverage the existing EventBridge bus — a Lambda subscribes to entity events and pushes to connected WebSocket clients via API Gateway WebSocket.
+- **DynamoDB Streams, not the EventBridge bus:** the broadcast Lambda reads the table's stream.
+- **Access by ticket:** a connection sees only what its ticket grants.
 
 ---
 
@@ -432,15 +402,15 @@ monorise/solid    — Solid signals (createEntities, createMutuals, etc.)
 
 | Enhancement | Impact | Effort | Priority |
 |-------------|--------|--------|----------|
-| Config-based API proxy | High | Low | P1 |
+| Config-based API proxy | High | Low | ✅ Done |
 | Migration tooling (tag reprocessing) | High | Medium | P1 |
 | Auto-generated .http files | Medium | Low | P1 |
-| Module augmentation cleanup | Low | Low | P1 |
-| Field-level selection (projection) | High | Medium | P2 |
+| Module augmentation cleanup | Low | Low | ✅ Done |
+| Field-level selection (projection) | Medium | Medium | P2 |
 | Server component support | High | High | P2 |
 | Entity lifecycle hooks | High | Medium | P2 |
 | Typed custom routes | Medium | Medium | P2 |
 | Batch operations | Medium | Medium | P3 |
-| Admin/debug dashboard | Medium | High | P3 |
-| Real-time subscriptions | High | High | P3 |
+| Admin/debug dashboard | Medium | High | ✅ Done |
+| Real-time subscriptions | High | High | ✅ Done |
 | Multi-framework support | High | High | P3 |

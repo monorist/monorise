@@ -10,7 +10,7 @@ import type {
 
 /** Calls Monorise Core with the request's key, for checks such as "is this record in my organization?". */
 export type CoreClient = {
-  /** A path under `/core`, e.g. `/mutual/hirer-organization/h1/project/p1`. */
+  /** A path under `/core`, e.g. `/mutual/shop/h1/project/p1`. */
   get(path: string): Promise<Response>;
   fetch(path: string, init?: RequestInit): Promise<Response>;
 };
@@ -266,7 +266,7 @@ export const findRule = (
   return found(asRule(own(routes, '*')) ?? asRule(tableFallback));
 };
 
-/** How a refusal names an operation, e.g. `delete on 'hirer-schedule'`. */
+/** How a refusal names an operation, e.g. `delete on 'opening-hours'`. */
 export const describeOperation = (operation: ProxyOperation) =>
   operation.kind === 'entity'
     ? `${operation.action} on '${operation.entityType}'`

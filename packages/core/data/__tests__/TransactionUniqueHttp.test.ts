@@ -113,6 +113,7 @@ describe('a unique value taken inside a transaction', () => {
     expect(data).toEqual({
       code: 'UNIQUE_VALUE_EXISTS',
       message: "username 'taken-1' already exists",
+      operationIndex: 1,
     });
     expect(publishEvent).not.toHaveBeenCalled();
   });

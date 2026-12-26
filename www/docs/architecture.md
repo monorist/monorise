@@ -66,6 +66,7 @@ The default Hono API exposes the following routes under `/core`. Every route tha
 Every error answers JSON with a `code`, so a client can branch on it:
 
 - `400 API_VALIDATION_ERROR`: the body isn't a JSON object, or it or a query parameter fails validation
+- An error about one operation of a transaction also has its `operationIndex`, counted from 0. If several are refused, it names one of them
 - `400 INVALID_ENTITY_ID`: a create, upsert or transaction chose an `entityId` that no route could read: one that contains `/`, `\`, `?`, `#`, `%` or a control character, ends in a space, or is `.` or `..`
 - `401 UNAUTHORIZED`: the `x-api-key` header is missing or the key is unknown
 - `403 FORBIDDEN`: the key's policy doesn't grant the request (see [API keys](/api-keys))
@@ -83,7 +84,7 @@ When a write is saved but an event that follows it can't be sent, even after Cor
 | `POST` | `/entity/:entityType` | Create entity |
 | `GET` | `/entity/:entityType/unique/:field/:value` | Get entity by unique field. This reads the unique value's copy of the entity, which can lag a write by a moment. `?latest=true` reads the entity that holds the value now, strongly consistently (about four times the read capacity) |
 | `GET` | `/entity/:entityType/:entityId` | Get entity by ID. `?latest=true` reads the latest write (a strongly consistent read, at twice the read capacity) |
-| `PUT` | `/entity/:entityType/:entityId` | Upsert entity: sets the given fields, creating the entity if it doesn't exist |
+| `PUT` | `/entity/:entityType/:entityId` | Upsert entity: sets the given fields, creating the entity if it doesn't exist. Always unconditional: `$condition` or `$where` answers `400 API_VALIDATION_ERROR` |
 | `PATCH` | `/entity/:entityType/:entityId` | Update entity (partial); supports optional named `$condition` |
 | `DELETE` | `/entity/:entityType/:entityId` | Delete entity |
 | `POST` | `/entity/:entityType/:entityId/adjust` | Atomic numeric adjustment (body: `{ field: delta }`) |
