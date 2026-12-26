@@ -17,7 +17,7 @@ import { resolveAsEntity } from '../services/mutual.service';
 import { refreshNewLinks } from '../services/refresh-new-links';
 import type { DependencyContainer } from '../services/DependencyContainer';
 import { EVENT } from '../types/event';
-import { forLog } from '../helpers/debug';
+import { forLog, jsonForLog } from '../helpers/debug';
 
 export type EventDetailBody = {
   mutualIds: string[];
@@ -531,19 +531,14 @@ export const handler =
                 ),
             )
           ) {
-            // Logged itself: the error thrown here takes its place, and
-            // errors in errorContext lose their message as JSON.
+            // The error thrown here takes its place.
             if (refreshed.status === 'rejected') {
-              console.error(
-                '[monorise] Could not check new relationships for changes to their entities:',
-                refreshed.reason,
-              );
+              errorContext.refreshError = refreshed.reason;
             }
+            // errorContext is logged below.
             throw new StandardError(
               StandardErrorCode.MUTUAL_PROCESSOR_ERROR,
               'Mutual processor error',
-              null,
-              errorContext,
             );
           }
 
@@ -574,7 +569,7 @@ export const handler =
           console.error(
             '=====MUTUAL_PROCESSOR_ERROR=====',
             forLog(err),
-            JSON.stringify(forLog({ errorContext }), null, 2),
+            jsonForLog({ errorContext }),
           );
 
           // Give up the lock, only if this run took it, or it would affect

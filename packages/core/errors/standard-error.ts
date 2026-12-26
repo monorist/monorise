@@ -1,3 +1,67 @@
+// What's kept of an error stored in JSON: enough of its stack to find where it
+// was thrown, and of a chain of causes. A log line holds many of these.
+const STORED_FRAMES = 3;
+const STORED_CAUSES = 3;
+
+// How V8 starts each frame, and so an error stored here starts its stack.
+export const FRAME_START = '    at ';
+
+const framesOf = ({ stack }: Error) =>
+  stack
+    ?.split('\n')
+    .filter((line) => line.startsWith(FRAME_START))
+    .slice(0, STORED_FRAMES)
+    .join('\n');
+
+// The fields of an error that JSON leaves out, since they aren't enumerable.
+// Only these are taken of its causes: one can hold anything, itself included.
+const hiddenFields = (error: Error, depth = 0): Record<string, unknown> => {
+  const { name, message, code, issues, cause, errors } = error as Error &
+    Record<string, unknown>;
+  const nested = (value: unknown) =>
+    value instanceof Error && depth < STORED_CAUSES
+      ? hiddenFields(value, depth + 1)
+      : undefined;
+  return {
+    name,
+    message,
+    ...(typeof code === 'string' && { code }),
+    // A ZodError's, which say what it refused without quoting it.
+    ...(Array.isArray(issues) && {
+      issues: issues.map((issue) => ({
+        path: issue?.path,
+        code: issue?.code,
+        message: issue?.message,
+      })),
+    }),
+    stack: framesOf(error),
+    cause: nested(cause),
+    // An AggregateError's.
+    ...(Array.isArray(errors) && !issues && { errors: errors.map(nested) }),
+  };
+};
+
+/**
+ * A `JSON.stringify` replacer that keeps an error's name, message, first stack
+ * frames and causes. JSON would leave them out: `{}` for a plain error.
+ */
+export function keepErrors(this: unknown, key: string, value: unknown) {
+  if (value instanceof Error) return { ...value, ...hiddenFields(value) };
+  // One of Core's own is its toJSON's result by now: its code and message.
+  const original = (this as Record<string, unknown>)[key];
+  if (original instanceof StandardError) {
+    const { lastError, cause } = original as StandardError & {
+      cause?: unknown;
+    };
+    return {
+      ...(value as object),
+      ...(lastError instanceof Error && { lastError: hiddenFields(lastError) }),
+      ...(cause instanceof Error && { cause: hiddenFields(cause) }),
+    };
+  }
+  return value;
+}
+
 export class StandardError extends Error {
   public code: string;
   public lastError?: object | null;
@@ -17,7 +81,7 @@ export class StandardError extends Error {
     this.name = this.constructor.name;
     this.code = errorCode;
     this.lastError = lastError;
-    this.context = JSON.stringify(context, null, 2);
+    this.context = JSON.stringify(context, keepErrors, 2);
   }
 
   public toJSON() {

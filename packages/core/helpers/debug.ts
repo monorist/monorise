@@ -1,4 +1,8 @@
-import { StandardErrorCode } from '../errors/standard-error';
+import {
+  FRAME_START,
+  StandardErrorCode,
+  keepErrors,
+} from '../errors/standard-error';
 
 // Values that leave tracing off, compared case-insensitively.
 const OFF = new Set(['', '0', 'false', 'off', 'no']);
@@ -108,14 +112,18 @@ const isRecordKeys = (
 };
 
 // An error that went through JSON, as those in a StandardError's context have:
-// Core's own keep a code and message, and an AWS one its other fields.
+// Core's own keep a code and message, and any other its first stack frames, with
+// no message before them, which tells it from a record with a `stack` field.
 const isStoredError = (value: object) => {
-  const { code, message, name, issues, $fault } = value as Record<
+  const { code, message, name, stack, issues, $fault } = value as Record<
     string,
     unknown
   >;
   return (
     (typeof code === 'string' && typeof message === 'string') ||
+    (typeof message === 'string' &&
+      typeof stack === 'string' &&
+      stack.startsWith(FRAME_START)) ||
     (name === 'ZodError' && Array.isArray(issues)) ||
     typeof $fault === 'string'
   );
@@ -219,6 +227,10 @@ const errorForLog = (error: Error, seen: object[]): object => {
  */
 export const forLog = (value: unknown): unknown =>
   isDebugOn() ? value : shapeOf(value, []);
+
+/** `value` as it may be logged, as JSON that keeps the errors in it. */
+export const jsonForLog = (value: unknown) =>
+  JSON.stringify(forLog(value), keepErrors, 2);
 
 /**
  * A request's path as it may be logged: its route, with the parameters that
