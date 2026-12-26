@@ -2,6 +2,7 @@ import {
   type AttributeValue,
   ConditionalCheckFailedException,
   type DynamoDB,
+  type QueryCommandOutput,
   type WriteRequest,
 } from '@aws-sdk/client-dynamodb';
 import {
@@ -17,6 +18,7 @@ import {
 } from '@monorise/base';
 import { ENTITY_REPLICATION_INDEX } from '../configs/service.config';
 import { Entity, type EntityRepository } from './Entity';
+import { withReplicationIndex } from './utils/with-replication-index';
 
 // One marker row per entity type records which config its index was built
 // for. Its SK isn't #METADATA#, so stream processors skip it.
@@ -124,17 +126,22 @@ export class SearchRepository {
     const words: string[] = [];
     let lastKey: Record<string, AttributeValue> | undefined;
     do {
-      const resp = await this.dynamodbClient.query({
-        TableName: this.TABLE_NAME,
-        IndexName: ENTITY_REPLICATION_INDEX,
-        KeyConditionExpression: '#R1PK = :R1PK and begins_with(#R1SK, :R1SK)',
-        ExpressionAttributeNames: { '#R1PK': 'R1PK', '#R1SK': 'R1SK' },
-        ExpressionAttributeValues: {
-          ':R1PK': { S: `${entityType}#${entityId}` },
-          ':R1SK': { S: 'SEARCH#' },
-        },
-        ExclusiveStartKey: lastKey,
-      });
+      const resp: QueryCommandOutput = await withReplicationIndex(
+        ENTITY_REPLICATION_INDEX,
+        (IndexName) =>
+          this.dynamodbClient.query({
+            TableName: this.TABLE_NAME,
+            IndexName,
+            KeyConditionExpression:
+              '#R1PK = :R1PK and begins_with(#R1SK, :R1SK)',
+            ExpressionAttributeNames: { '#R1PK': 'R1PK', '#R1SK': 'R1SK' },
+            ExpressionAttributeValues: {
+              ':R1PK': { S: `${entityType}#${entityId}` },
+              ':R1SK': { S: 'SEARCH#' },
+            },
+            ExclusiveStartKey: lastKey,
+          }),
+      );
       for (const item of resp.Items ?? []) {
         const r1sk = item.R1SK?.S;
         if (r1sk) words.push(r1sk.slice('SEARCH#'.length));

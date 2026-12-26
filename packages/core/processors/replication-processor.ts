@@ -14,13 +14,25 @@ import {
   ENTITY_REPLICATION_INDEX,
   MUTUAL_REPLICATION_INDEX,
 } from '../configs/service.config';
+import { withReplicationIndex } from '../data/utils/with-replication-index';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
 import type { DependencyContainer } from '../services/DependencyContainer';
 import { forLog, jsonForLog } from '../helpers/debug';
 import { searchRowsToReplicate, syncSearchIndex } from './search-index-sync';
 
-/** Every item the query matches, from all of its pages. */
-const queryAll = async (dynamodbClient: DynamoDB, query: QueryCommandInput) => {
+/** Every item of the index that the query matches, from all of its pages. */
+const queryAll = (
+  dynamodbClient: DynamoDB,
+  { IndexName, ...query }: QueryCommandInput & { IndexName: string },
+) =>
+  withReplicationIndex(IndexName, (indexName) =>
+    queryPages(dynamodbClient, { ...query, IndexName: indexName }),
+  );
+
+const queryPages = async (
+  dynamodbClient: DynamoDB,
+  query: QueryCommandInput,
+) => {
   const items: Record<string, AttributeValue>[] = [];
   let lastKey: Record<string, AttributeValue> | undefined;
 

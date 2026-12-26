@@ -2,6 +2,7 @@ import {
   CreateTableCommand,
   DeleteTableCommand,
   DynamoDB,
+  type Projection,
   waitUntilTableExists,
   waitUntilTableNotExists,
 } from '@aws-sdk/client-dynamodb';
@@ -15,6 +16,7 @@ import { ulid } from 'ulid';
 import { z } from 'zod';
 import { createEntityConfig } from '../../../base';
 import {
+  EARLIER_INDEX_NAMES,
   ENTITY_REPLICATION_INDEX,
   MUTUAL_REPLICATION_INDEX,
 } from '../../constants/table';
@@ -199,8 +201,23 @@ export const createMockEntityConfig = () => ({
 export const createTestTable = async (
   tableName: string,
   dynamodbClient: DynamoDB,
-  opts: { enableStream?: boolean } = {},
+  opts: {
+    enableStream?: boolean;
+    // `earlier`: as before the indexes held only keys. `none`: as while a
+    // deploy is replacing them.
+    indexes?: 'keys-only' | 'earlier' | 'none';
+  } = {},
 ) => {
+  const { indexes = 'keys-only' } = opts;
+  const indexName = (name: string) =>
+    indexes === 'earlier' ? EARLIER_INDEX_NAMES[name] : name;
+  const Projection: Projection =
+    indexes === 'earlier'
+      ? {
+          ProjectionType: 'INCLUDE',
+          NonKeyAttributes: ['updatedAt', 'mutualUpdatedAt'],
+        }
+      : { ProjectionType: 'KEYS_ONLY' };
   const command = new CreateTableCommand({
     TableName: tableName,
     KeySchema: [
@@ -210,30 +227,35 @@ export const createTestTable = async (
     AttributeDefinitions: [
       { AttributeName: 'PK', AttributeType: 'S' },
       { AttributeName: 'SK', AttributeType: 'S' },
-      { AttributeName: 'R1PK', AttributeType: 'S' },
-      { AttributeName: 'R1SK', AttributeType: 'S' },
-      { AttributeName: 'R2PK', AttributeType: 'S' },
-      { AttributeName: 'R2SK', AttributeType: 'S' },
+      ...(indexes === 'none'
+        ? []
+        : ['R1PK', 'R1SK', 'R2PK', 'R2SK'].map((AttributeName) => ({
+            AttributeName,
+            AttributeType: 'S' as const,
+          }))),
     ],
     BillingMode: 'PAY_PER_REQUEST',
-    GlobalSecondaryIndexes: [
-      {
-        IndexName: ENTITY_REPLICATION_INDEX,
-        KeySchema: [
-          { AttributeName: 'R1PK', KeyType: 'HASH' },
-          { AttributeName: 'R1SK', KeyType: 'RANGE' },
-        ],
-        Projection: { ProjectionType: 'KEYS_ONLY' },
-      },
-      {
-        IndexName: MUTUAL_REPLICATION_INDEX,
-        KeySchema: [
-          { AttributeName: 'R2PK', KeyType: 'HASH' },
-          { AttributeName: 'R2SK', KeyType: 'RANGE' },
-        ],
-        Projection: { ProjectionType: 'KEYS_ONLY' },
-      },
-    ],
+    GlobalSecondaryIndexes:
+      indexes === 'none'
+        ? undefined
+        : [
+            {
+              IndexName: indexName(ENTITY_REPLICATION_INDEX),
+              KeySchema: [
+                { AttributeName: 'R1PK', KeyType: 'HASH' },
+                { AttributeName: 'R1SK', KeyType: 'RANGE' },
+              ],
+              Projection,
+            },
+            {
+              IndexName: indexName(MUTUAL_REPLICATION_INDEX),
+              KeySchema: [
+                { AttributeName: 'R2PK', KeyType: 'HASH' },
+                { AttributeName: 'R2SK', KeyType: 'RANGE' },
+              ],
+              Projection,
+            },
+          ],
     ...(opts.enableStream && {
       StreamSpecification: {
         StreamEnabled: true,

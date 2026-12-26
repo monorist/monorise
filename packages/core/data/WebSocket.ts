@@ -7,6 +7,7 @@ import {
   QueryCommand,
 } from '@aws-sdk/lib-dynamodb';
 import { Repository } from './abstract/Repository.base';
+import { withReplicationIndex } from './utils/with-replication-index';
 
 /** 24h; API Gateway caps a WebSocket connection at 2h, so this only ever
  *  reaps rows a failed `$disconnect` left behind. */
@@ -269,14 +270,18 @@ export class WebSocketRepository extends Repository {
     const { ENTITY_REPLICATION_INDEX } = await import(
       '../configs/service.config'
     );
-    const items = await this.queryAllPages({
-      TableName: this.tableName,
-      IndexName: ENTITY_REPLICATION_INDEX,
-      KeyConditionExpression: 'R1PK = :r1pk',
-      ExpressionAttributeValues: {
-        ':r1pk': `CONN#${connectionId}`,
-      },
-    });
+    const items = await withReplicationIndex(
+      ENTITY_REPLICATION_INDEX,
+      (IndexName) =>
+        this.queryAllPages({
+          TableName: this.tableName,
+          IndexName,
+          KeyConditionExpression: 'R1PK = :r1pk',
+          ExpressionAttributeValues: {
+            ':r1pk': `CONN#${connectionId}`,
+          },
+        }),
+    );
     return items as SubscriptionRecord[];
   }
 

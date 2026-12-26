@@ -266,9 +266,11 @@ describe('MonoriseCore table', () => {
 
     const table = made.find((m) => m.kind === 'sst.aws.Dynamo');
     const indexes = table?.args.globalIndexes;
+    // Not the names of the indexes these replaced: an older replicator must
+    // fail on them, not find nothing to refresh.
     expect(Object.keys(indexes)).toEqual([
-      'ENTITY_REPLICATION_INDEX',
-      'MUTUAL_REPLICATION_INDEX',
+      'ENTITY_REPLICATION_KEYS_INDEX',
+      'MUTUAL_REPLICATION_KEYS_INDEX',
     ]);
     for (const index of Object.values<any>(indexes)) {
       expect(index.projection).toBe('keys-only');

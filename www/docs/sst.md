@@ -178,7 +178,7 @@ By default, Monorise creates an encrypted, retained S3 bucket, Glue database, an
 
 The first deployment backfills existing canonical state through a DynamoDB point-in-time export and writes `SNAPSHOT` baseline history events. Point-in-time recovery is enabled for Monorise-created tables. A table imported with `fromTableName` must already have point-in-time recovery enabled.
 
-When using `fromTableName`, the table must also already enable DynamoDB Streams with `NEW_AND_OLD_IMAGES`, provide Monorise's `R1` and `R2` GSIs, and enable TTL on `expiresAt`. The GSIs need to project only keys. Projecting more works too, but costs an index write for every copy refreshed.
+When using `fromTableName`, the table must also already enable DynamoDB Streams with `NEW_AND_OLD_IMAGES`, provide Monorise's `R1` and `R2` GSIs, and enable TTL on `expiresAt`. Name the GSIs `ENTITY_REPLICATION_KEYS_INDEX` and `MUTUAL_REPLICATION_KEYS_INDEX`, projecting only keys. The earlier names, `ENTITY_REPLICATION_INDEX` and `MUTUAL_REPLICATION_INDEX`, still work, and so does projecting more, but then refreshing a copy also writes the index.
 
 See [Concepts: Analytics](/concepts/analytics) for table naming, columns, and Athena query examples.
 
