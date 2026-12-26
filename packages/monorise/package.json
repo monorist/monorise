@@ -38,6 +38,11 @@
       "types": "./dist/react/index.d.ts",
       "require": "./dist/react/index.js"
     },
+    "./react/server": {
+      "import": "./dist/react/server.js",
+      "types": "./dist/react/server.d.ts",
+      "require": "./dist/react/server.js"
+    },
     "./sst": {
       "import": "./dist/sst/index.js",
       "types": "./dist/sst/index.d.ts",
@@ -73,6 +78,9 @@
       ],
       "react": [
         "./dist/react/index.d.ts"
+      ],
+      "react/server": [
+        "./dist/react/server.d.ts"
       ],
       "sst": [
         "./dist/sst/index.d.ts"

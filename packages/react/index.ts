@@ -193,6 +193,7 @@ const {
   useMutualSocket,
   useEphemeralSocket,
   useEntityFeed,
+  ServerDataProvider,
 } = Monorise;
 
 export {
@@ -258,6 +259,7 @@ export {
   useMutualSocket,
   useEphemeralSocket,
   useEntityFeed,
+  ServerDataProvider,
   initializeWebSocketManager,
   getWebSocketManager,
   WebSocketManager,
@@ -286,3 +288,4 @@ export type {
   TransactionResultEntry,
 } from './helpers/transactional';
 export type { RequestError } from './types/api.type';
+export type { ServerData } from './types/server-data.type';
