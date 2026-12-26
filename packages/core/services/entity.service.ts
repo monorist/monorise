@@ -397,13 +397,15 @@ export class EntityService {
     entityType: T;
     entityId: string;
   }) => {
-    await this.entityRepository.deleteEntity(entityType, entityId);
+    const data = await this.entityRepository.deleteEntity(entityType, entityId);
 
     await this.publishEvent({
       event: EVENT.CORE.ENTITY_DELETED,
       payload: {
         entityType,
         entityId,
+        // As it was deleted, for a consumer that can no longer read it.
+        data,
       },
     }).catch(ignoreEventNotSent);
   };

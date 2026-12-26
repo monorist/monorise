@@ -5,19 +5,19 @@ import type { Entity as EntityType } from '../../../base';
 import { EntityServiceLifeCycle } from '../entity-service-lifecycle';
 
 enum TestEntity {
-  COMPETITION = 'competition',
+  PROJECT = 'project',
   ORGANISATION = 'organisation',
   LEGACY_ENTITY = 'legacy-entity',
   MULTI_MUTUAL_ENTITY = 'multi-mutual-entity',
-  ROUTABLE = 'routable',
+  PAGE = 'page',
 }
 
 // Built via the real createEntityConfig factory (not a hand-rolled mock) so
 // this also exercises makeSchema's finalSchema construction — confirming
 // createMutualSchema is honored there too, not just in the lifecycle hook.
-const competitionConfig = createEntityConfig({
-  name: TestEntity.COMPETITION,
-  displayName: 'Competition',
+const projectConfig = createEntityConfig({
+  name: TestEntity.PROJECT,
+  displayName: 'Project',
   baseSchema: z.object({ name: z.string(), organisationId: z.string() }).partial(),
   createSchema: z.object({ name: z.string(), organisationId: z.string() }),
   mutual: {
@@ -41,11 +41,11 @@ const legacyConfig = createEntityConfig({
   },
 });
 
-// Mirrors competition.ts's real shape: mutualSchema declares TWO mutual
+// mutualSchema declares TWO mutual
 // fields, but createMutualSchema (authored as `mutualSchema.required({...})`
 // convention — here spelled out explicitly for clarity) only tightens ONE
 // of them. Regression coverage for the bug where a plain `createMutualSchema
-// || mutualSchema` fallback would drop routableIds entirely from create-time
+// || mutualSchema` fallback would drop pageIds entirely from create-time
 // parsing, silently never wiring it even when supplied.
 const multiMutualConfig = createEntityConfig({
   name: TestEntity.MULTI_MUTUAL_ENTITY,
@@ -56,19 +56,19 @@ const multiMutualConfig = createEntityConfig({
     mutualSchema: z
       .object({
         organisationIds: z.string().array(),
-        routableIds: z.string().array(),
+        pageIds: z.string().array(),
       })
       .partial(),
     createMutualSchema: z.object({ organisationIds: z.string().array() }),
     mutualFields: {
       organisationIds: { entityType: TestEntity.ORGANISATION as unknown as EntityType },
-      routableIds: { entityType: TestEntity.ROUTABLE as unknown as EntityType },
+      pageIds: { entityType: TestEntity.PAGE as unknown as EntityType },
     },
   },
 });
 
 const EntityConfig: any = {
-  [TestEntity.COMPETITION]: competitionConfig,
+  [TestEntity.PROJECT]: projectConfig,
   [TestEntity.LEGACY_ENTITY]: legacyConfig,
   [TestEntity.MULTI_MUTUAL_ENTITY]: multiMutualConfig,
 };
@@ -76,12 +76,12 @@ const EntityConfig: any = {
 describe('createEntityConfig — finalSchema respects createMutualSchema (create-only path)', () => {
   it('requires the mutual field on finalSchema when createMutualSchema is defined', () => {
     expect(() =>
-      competitionConfig.finalSchema.parse({ name: 'Winter League', organisationId: 'org-1' }),
+      projectConfig.finalSchema.parse({ name: 'New Website', organisationId: 'org-1' }),
     ).toThrow();
 
     expect(() =>
-      competitionConfig.finalSchema.parse({
-        name: 'Winter League',
+      projectConfig.finalSchema.parse({
+        name: 'New Website',
         organisationId: 'org-1',
         organisationIds: ['org-1'],
       }),
@@ -95,23 +95,23 @@ describe('createEntityConfig — finalSchema respects createMutualSchema (create
   });
 
   it('merges createMutualSchema into mutualSchema rather than replacing it — a mutual field only mutualSchema declares survives on finalSchema', () => {
-    // organisationIds required (via createMutualSchema), routableIds still
+    // organisationIds required (via createMutualSchema), pageIds still
     // accepted (from mutualSchema) even though createMutualSchema never
     // mentions it.
     expect(() =>
       multiMutualConfig.finalSchema.parse({
-        name: 'Winter League',
+        name: 'New Website',
         organisationIds: ['org-1'],
-        routableIds: ['routable-1'],
+        pageIds: ['page-1'],
       }),
     ).not.toThrow();
 
     const parsed = multiMutualConfig.finalSchema.parse({
-      name: 'Winter League',
+      name: 'New Website',
       organisationIds: ['org-1'],
-      routableIds: ['routable-1'],
+      pageIds: ['page-1'],
     });
-    expect(parsed).toMatchObject({ routableIds: ['routable-1'] });
+    expect(parsed).toMatchObject({ pageIds: ['page-1'] });
   });
 });
 
@@ -128,12 +128,12 @@ describe('EntityServiceLifeCycle.afterCreateEntityHook — createMutualSchema', 
     await expect(
       lifecycle.afterCreateEntityHook(
         {
-          entityType: TestEntity.COMPETITION,
-          entityId: 'comp-1',
+          entityType: TestEntity.PROJECT,
+          entityId: 'project-1',
           data: {},
           updatedAt: '2026-01-01T00:00:00.000Z',
         } as any,
-        { name: 'Winter League' }, // no organisationIds
+        { name: 'New Website' }, // no organisationIds
       ),
     ).rejects.toThrow();
 
@@ -153,12 +153,12 @@ describe('EntityServiceLifeCycle.afterCreateEntityHook — createMutualSchema', 
 
     await lifecycle.afterCreateEntityHook(
       {
-        entityType: TestEntity.COMPETITION,
-        entityId: 'comp-1',
+        entityType: TestEntity.PROJECT,
+        entityId: 'project-1',
         data: {},
         updatedAt: '2026-01-01T00:00:00.000Z',
       } as any,
-      { name: 'Winter League', organisationIds: ['org-1'] },
+      { name: 'New Website', organisationIds: ['org-1'] },
     );
 
     expect(eventUtils.publishCreateMutualsEvent).toHaveBeenCalledWith(
@@ -187,21 +187,21 @@ describe('EntityServiceLifeCycle.afterCreateEntityHook — createMutualSchema', 
         updatedAt: '2026-01-01T00:00:00.000Z',
       } as any,
       {
-        name: 'Winter League',
+        name: 'New Website',
         organisationIds: ['org-1'],
-        routableIds: ['routable-1'],
+        pageIds: ['page-1'],
       },
     );
 
     // Both fields must reach the wiring event — a plain `createMutualSchema
     // || mutualSchema` fallback would parse only against createMutualSchema
-    // (which doesn't declare routableIds at all), stripping it before this
+    // (which doesn't declare pageIds at all), stripping it before this
     // point and silently never wiring it.
     expect(eventUtils.publishCreateMutualsEvent).toHaveBeenCalledWith(
       expect.objectContaining({
         mutualPayload: expect.objectContaining({
           organisationIds: ['org-1'],
-          routableIds: ['routable-1'],
+          pageIds: ['page-1'],
         }),
       }),
     );
@@ -239,7 +239,7 @@ describe('EntityServiceLifeCycle.afterCreateEntityHook — createMutualSchema', 
     // fallback in afterCreateEntityHook — the exact branch this regression
     // guards.
     const legacyShapedConfig: any = {
-      [TestEntity.COMPETITION]: {
+      [TestEntity.PROJECT]: {
         mutual: {
           mutualSchema: z.object({ organisationIds: z.string().array() }).partial(),
           mutualFields: {
@@ -262,12 +262,12 @@ describe('EntityServiceLifeCycle.afterCreateEntityHook — createMutualSchema', 
 
     await lifecycle.afterCreateEntityHook(
       {
-        entityType: TestEntity.COMPETITION,
-        entityId: 'comp-1',
+        entityType: TestEntity.PROJECT,
+        entityId: 'project-1',
         data: {},
         updatedAt: '2026-01-01T00:00:00.000Z',
       } as any,
-      { name: 'Winter League', organisationIds: ['org-1'] },
+      { name: 'New Website', organisationIds: ['org-1'] },
     );
 
     expect(eventUtils.publishCreateMutualsEvent).toHaveBeenCalledWith(

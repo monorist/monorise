@@ -193,6 +193,9 @@ export class MutualRepository extends Repository {
     opts: {
       lastKey?: string;
       ProjectionExpression?: ProjectionExpressionValues | (string & {});
+      // Names used in ProjectionExpression, for one DynamoDB reserves, such as
+      // `data`: '#data.title' with { '#data': 'data' }.
+      ExpressionAttributeNames?: Record<string, string>;
       limit?: number; // if this is not set, retrieve all items
       // Read the latest committed copies, at twice the read capacity: for a
       // read that writes per-link values back, or follows a write.
@@ -218,6 +221,7 @@ export class MutualRepository extends Repository {
       FilterExpression:
         'attribute_not_exists(#expiresAt) or attribute_type(#expiresAt, :nullType)',
       ExpressionAttributeNames: {
+        ...opts.ExpressionAttributeNames,
         '#PK': 'PK',
         '#SK': 'SK',
         '#expiresAt': 'expiresAt',

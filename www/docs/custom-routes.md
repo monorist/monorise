@@ -118,6 +118,20 @@ const order = await container.entityRepository.getEntity('order', orderId, {
 });
 ```
 
+`mutualRepository.listEntitiesByEntity` can return part of each relationship, for a smaller answer from DynamoDB at the same read cost. DynamoDB reserves some names, `data` among them, so give those a `#` name:
+
+```ts
+const { items } = await container.mutualRepository.listEntitiesByEntity(
+  'tenant',
+  tenantId,
+  'member',
+  {
+    ProjectionExpression: 'entityId, #data.displayName',
+    ExpressionAttributeNames: { '#data': 'data' },
+  },
+);
+```
+
 ## API key permissions
 
 With [scoped API keys](/api-keys), a custom route is a capability: you grant a key the operation, not the CRUD the route does inside. `container` services stay trusted. So a key with no direct access to `payment` can still call `/checkout`, which creates the payment under your business rules.

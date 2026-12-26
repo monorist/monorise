@@ -189,6 +189,17 @@ describe("MonoriseCore's dead-letter queue alarms", () => {
     expect(args.threshold).toBe(1);
   });
 
+  it('say when they clear, and not when their metric pauses', () => {
+    new MonoriseCore('core');
+
+    const alarms = made.filter((m) => m.kind === 'aws.cloudwatch.MetricAlarm');
+    expect(alarms.length).toBeGreaterThan(4);
+    for (const { args } of alarms) {
+      expect(args.okActions.map(String)).toEqual(args.alarmActions.map(String));
+      expect(args.treatMissingData).toBe('notBreaching');
+    }
+  });
+
   it('are left out with `alarms: false`', () => {
     new MonoriseCore('core', { alarms: false });
     expect(alarmNames()).toEqual([]);

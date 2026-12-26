@@ -222,6 +222,7 @@ export class MonoriseCore {
         comparisonOperator: 'GreaterThanOrEqualToThreshold',
         treatMissingData: 'notBreaching',
         alarmActions: [this.alarmTopic.arn],
+        okActions: [this.alarmTopic.arn],
       });
     }
 
@@ -238,9 +239,11 @@ export class MonoriseCore {
         evaluationPeriods: 1,
         threshold: 1,
         comparisonOperator: 'GreaterThanOrEqualToThreshold',
+        treatMissingData: 'notBreaching',
         alarmDescription:
           'Alarm when the replicator could not copy a change after retrying it.',
         alarmActions: [this.alarmTopic.arn],
+        okActions: [this.alarmTopic.arn],
       });
     }
 
@@ -417,6 +420,7 @@ export class MonoriseCore {
         comparisonOperator: 'GreaterThanOrEqualToThreshold',
         treatMissingData: 'notBreaching',
         alarmActions: [this.alarmTopic.arn],
+        okActions: [this.alarmTopic.arn],
         dimensions: { FunctionName: searchReindexName },
       });
       new aws.lambda.Invocation(

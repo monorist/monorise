@@ -75,6 +75,8 @@ new monorise.module.Core('core', {
 
 The alarm topic is created either way, so processors of your own can still use it.
 
+Each alarm tells the topic when it fires and again when it clears. A new alarm also says it's OK once, when it first gets going.
+
 ### Event delivery
 
 `eventDelivery` decides how the bus's events reach Core's mutual, tag and tree processors.

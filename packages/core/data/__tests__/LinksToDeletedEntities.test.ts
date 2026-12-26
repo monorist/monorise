@@ -195,6 +195,93 @@ describe('a relationship event naming an entity that no longer exists', () => {
     expect(await linkedItems(BOX, boxId)).toEqual([]);
   });
 
+  // The entity is deleted after Core read it, just before the link is saved.
+  const deleteBeforeWrite = (itemId: string) => {
+    const write = client.transactWriteItems.bind(client);
+    vi.spyOn(client, 'transactWriteItems').mockImplementationOnce((async (
+      input: never,
+    ) => {
+      await entityRepository.deleteEntity(ITEM, itemId);
+      return write(input);
+    }) as never);
+  };
+  const linkBy = {
+    'the API': (shelfId: string, itemId: string) =>
+      container.mutualService.createMutual({
+        byEntityType: SHELF,
+        byEntityId: shelfId,
+        entityType: ITEM,
+        entityId: itemId,
+        mutualPayload: { title: 'x' },
+      } as never),
+    'a transaction': (shelfId: string, itemId: string) =>
+      container.transactionService.executeTransaction([
+        {
+          operation: 'createMutual',
+          byEntityType: SHELF,
+          byEntityId: shelfId,
+          entityType: ITEM,
+          entityId: itemId,
+          payload: { title: 'x' },
+        },
+      ] as never),
+  };
+  const types = () => sent.map((e) => e.event.DetailType).sort();
+
+  describe.each(Object.entries(linkBy))('a link made by %s', (_name, link) => {
+    it("isn't announced when it was removed at once", async () => {
+      const [shelfId, itemId] = await Promise.all([
+        create(SHELF),
+        create(ITEM),
+      ]);
+      deleteBeforeWrite(itemId);
+
+      await link(shelfId, itemId);
+
+      expect(await linkedItems(SHELF, shelfId)).toEqual([]);
+      expect(types()).toEqual([]);
+    });
+
+    it('is announced when it stays, or could not be checked', async () => {
+      const [shelfId, first, second] = await Promise.all([
+        create(SHELF),
+        create(ITEM),
+        create(ITEM),
+      ]);
+      await link(shelfId, first);
+      const announced = types();
+      expect(announced).toHaveLength(2);
+      expect(announced).toContain('entity-created');
+
+      sent = [];
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      vi.spyOn(container.mutualService, 'refreshNewLinks').mockRejectedValue(
+        new Error('throttled'),
+      );
+      await link(shelfId, second);
+      expect(types()).toEqual(announced);
+    });
+  });
+
+  it('reads only the fields a listing asks for, by any name', async () => {
+    const [boxId, itemId] = await Promise.all([create(BOX), create(ITEM)]);
+    await run(event(BOX, boxId, [itemId]));
+
+    const { items } = await mutualRepository.listEntitiesByEntity(
+      BOX,
+      boxId,
+      ITEM,
+      {
+        ProjectionExpression: 'entityId, #data.title',
+        ExpressionAttributeNames: { '#data': 'data' },
+      },
+    );
+
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ entityId: itemId, data: { title: 'x' } });
+    expect(items[0].byData).toBeUndefined();
+  });
+
   it('logs which relationship was skipped', async () => {
     const [boxId, itemId] = await Promise.all([create(BOX), create(ITEM)]);
     await entityRepository.deleteEntity(ITEM, itemId);

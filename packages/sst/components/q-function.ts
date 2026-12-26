@@ -167,6 +167,8 @@ export class QFunction {
           period: 60,
           statistic: 'Sum',
           threshold: 1,
+          // An idle queue reports nothing, which isn't a change to announce.
+          treatMissingData: 'notBreaching',
           dimensions: {
             QueueName: this.dlq.nodes.queue.name,
           },
@@ -175,7 +177,7 @@ export class QFunction {
           // Actions to take when the alarm changes to ALARM state.
           alarmActions: [alarmTopic.arn],
           // Actions to take when the alarm changes to OK state.
-          // okActions: [alarmSnsTopic.arn],
+          okActions: [alarmTopic.arn],
         },
       );
     }
