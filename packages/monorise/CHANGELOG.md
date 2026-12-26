@@ -1,5 +1,103 @@
 # monorise
 
+## 2.0.0-dev.20
+
+### Minor Changes
+
+- 259e867: Each Lambda function now bundles only what it runs. Before, every function's bundle carried every handler: the API's routes, every processor, and the analytics SDK clients (S3, Lambda, Athena, Firehose), even with analytics off.
+
+  - **Core** has an entry point per function, `@monorise/core/handlers/*` (`monorise/core/handlers/*`), built with code splitting. Each builds the same handler as `CoreFactory`, from the same config. The replication processor no longer imports the search reindex's Lambda client.
+  - **The CLI** generates `.monorise/handlers/<function>.ts`, one per function, each importing only its own Core entry. `.monorise/handle.ts` is generated as before, for code that points at it.
+  - **`MonoriseCore`** points each function at its own entry.
+
+  Measured on an example project, minified as SST bundles it: the API, processor and WebSocket functions went from 1,030 KB each to 700–770 KB, and analytics functions to 285–600 KB. Module load time on Node 22 dropped from 50 ms to 34–38 ms (measured on a Mac, not on Lambda).
+
+  Core is marked side-effect free (`"sideEffects": false`), so this holds even when your custom routes import values such as `requires` or `StandardError` from Core's root: the bundler drops the processors only the root re-exports. Core's `exports` keep `require('@monorise/core')` and `@monorise/core/dist/*` working.
+
+  **Upgrading:**
+
+  - Upgrade `@monorise/core`, `@monorise/cli` and `@monorise/sst` together (the combined `monorise` package does): the new `MonoriseCore` points at files only the new CLI writes, and those import entries only the new Core has.
+  - Run `monorise build` (or `monorise dev`) before deploying, so `.monorise/handlers/` exists.
+
+- 44b80fa: A WebSocket ticket can name an API key policy, and its connection receives only what that policy can read.
+
+  Live updates carry every field of a record, even those a policy hides over HTTP. Pass `policy` to `generateWebSocketTicket` to leave out the fields, entity types and relationships the policy can't read. Without `feedTypes`, such a feed also follows only the types it can read. `generateWebSocketTicket` throws if Core doesn't apply the policy, so deploy this version of Core before you pass one. Tickets without a `policy` work as before.
+
+### Patch Changes
+
+- e7d3682: `adjustEntity` follows the entity's schema, on its own and in a transaction.
+
+  - An adjustment of a field the schema doesn't declare, of a field that isn't a number, or by a fraction of an `.int()` field is refused with `400 INVALID_ADJUSTMENT`. A schema with `.passthrough()` still takes undeclared fields.
+  - An adjustment that would take a field past its `.min()` or `.max()` is refused with `409`, checked atomically with the write. Only the limit it moves towards counts, so a value already outside can be brought back.
+  - For a union, the result must be within one of its number types, wherever the value was before. `.int()` is checked on the adjustment, not on the value already stored. Other rules, such as `.multipleOf()`, `.refine()` and `finalSchema`, aren't checked.
+  - Adjusting a field named `zero`, `stampType` or `updatedAt` works. The names clashed with the update's own values, so it changed nothing or failed.
+
+  Before, neither was checked. If you adjust a field your entity config doesn't declare, declare it as a `z.number()`.
+
+- eeaf5a3: Three small Core fixes.
+
+  - **A malformed body answers 400, not 500.** Every route that reads a body answers `API_VALIDATION_ERROR` to one that is empty, isn't valid JSON, or isn't a JSON object, as `POST /transaction` did for malformed JSON. The ticket route still takes a request without a body.
+  - **A condition compares each field with its own value.** Fields whose names overlap, such as `status` with `$eq` and a field called `status_eq`, shared one value, so the write was checked against the wrong one. Field names with a character that DynamoDB placeholders can't carry, such as `due-date`, now work in updates, conditions and `adjustmentConstraints`; they answered 500.
+  - **A lock conflict's log says whose lock it was.** It keeps the lock row's key and version, which are made of types, an ID and a time.
+
+  The placeholders in the expressions that `toUpdate` and `buildConditionExpression` return are now numbered (`#mr_f0`, `#where0`) instead of named after the field. Code that adds to those expressions should read the names and values they return.
+
+  If you mount Core's routes with your own `onError`, return `err.getResponse()` for Hono's `HTTPException`: a bad body now arrives as one, from `POST /transaction` too.
+
+- ccd2e10: Chain queries and transactions do no more reads than they need.
+
+  - **Chain queries** read each entity of a hop once, however many paths lead to it. A chain that went back and forth between two types multiplied its reads at every hop. The result no longer repeats a relationship found by several paths. For an entity linked to several parents in a chain, `monorise/react` keeps one of those links, as before, but it may now be another one. A `chainEntityQuery` of more than 10 types answers 400.
+  - **Transactions** of more than 100 operations, which DynamoDB can't commit, are refused before anything is read.
+  - **`createProxyHandler`** refuses both with `400 BAD_REQUEST` before it runs any rule.
+
+- 3549a87: A new tag row or relationship no longer keeps old data when an entity it copies changes while it's being written. The entity is read again after the write, and the copy is refreshed if the data moved on. If the entity was deleted meanwhile, the new tag row or relationship is removed. This costs one strongly consistent read when tags are added, and one for each entity of a new relationship.
+- 400974d: Core checks the entity type on every route, and a scoped API key on every relationship a write makes.
+
+  - **Entity types.** Every route that names an entity type answers 404 to one the project doesn't define. Before, only listings and creates did, so a route by ID could reach the table's internal items. Tag listings, WebSocket tickets, the hops of a `chainEntityQuery` and `?asEntity=` are checked too.
+  - **Relationship fields of an `asEntity` entity.** When creating a relationship also creates an entity, and the `mutualData` sets that entity's own relationship fields, the key now needs create on those relationships. Without it, the request answers 403, or 404 if the policy doesn't list the related type.
+  - **Two fields to the same type.** A relationship field is checked against its own `asEntity`, not that of another field to the same entity type.
+  - **Hidden types.** `?asEntity=` naming a type the key's policy doesn't list answers 404, as an undefined type does, instead of a 403 that confirmed it exists. That holds for a policy with a `'*'` entry too, on every route and in transactions, and a 403 no longer names a hidden type.
+
+  `full` keys, and policies that grant every relationship of the types they write, are affected only by the 404s.
+
+- c8d97d6: Core's error logs no longer show an underlying error as `{}` or without its message. This affected errors kept in another error's `context`, and the processors' logs with `MONORISE_DEBUG` set. Both now include its name, message, first stack frames and causes. A failed replication or relationship event logs its context once instead of twice. Values that may be a user's data are still left out unless `MONORISE_DEBUG` is set.
+- 997468c: A relationship event that names an entity which doesn't exist now finishes, instead of retrying into the mutual dead-letter queue and setting off its alarm. The event's other relationships are still made. An entity counts as missing only once a strongly consistent read misses it.
+
+  Two things change with this:
+
+  - A relationship to an entity that doesn't exist yet is skipped for good. Before, it was made if the entity was created before the event's retries ran out. Create the entity first, or both in one transaction.
+  - A wrong ID in a relationship field no longer reaches the dead-letter queue. Look for the warning `Skipped relationships of an entity that does not exist` in the mutual processor's logs, which names the missing entity and the relationship field.
+
+- f0e6e26: Core's error logs leave out the values of records and requests.
+
+  They keep the IDs, field names, error messages, codes and stack frames that trace a failure, and show every other value as its type, such as `"email": "[string]"`. A failed request is logged by its route, such as `/core/entity/user/unique/email/:uniqueFieldValue`, and a unique clash without the value. A failed stream record is logged with its keys, except where a key is itself a value, as `UNIQUE#email#...` is. Set `MONORISE_DEBUG` to log the values, as for mutual traces. `[monorise] EVENT_NOT_SENT` still carries the event's payload, so a lost event can be sent again, but it's now logged once.
+
+- 5655230: Relationships cost fewer index writes. Each relationship has a row under both of its entities, and every write to one also wrote the mutual replication index, where only a relationship's synthetic entity (`asEntity`) needs to be found. Those rows now stay out of that index: creating or updating a relationship writes two fewer index entries, and refreshing an entity's data under each related entity writes one fewer per relationship.
+
+  There's no index migration, and nothing to run. Relationships written before the upgrade keep working, and leave the index as the entities they show next change.
+
+  If you roll back to an earlier version after upgrading, deleting an entity can leave behind a relationship's row under that deleted entity, for relationships written or refreshed by this version. If that entity is then created again with the same ID, its relationships still list the old one, and linking the two again fails with `MUTUAL_EXISTS` until that row is deleted.
+
+- 5a16ed7: The proxy refuses writes another site could make with a visitor's cookies, and paths a deployed Core would read differently from its rules.
+
+  - **Cross-site writes.** `createProxyHandler` answers `403 CROSS_SITE_REQUEST` to a `POST` to Core's own routes from another origin, unless it's sent as `application/json`. A browser sends JSON, and any `PUT`, `PATCH` or `DELETE`, only after a CORS preflight, so those are still taken. An app on another origin that sends a `POST` with no body, such as linking two entities with no data, must send `{}` as JSON instead. Servers, the same origin and custom routes (`/app/*`) are unaffected.
+  - **Ticket requests.** `generateWebSocketTicket` encodes `entityType` and `entityId`, so an ID can't change which Core route is called. It and `closeWebSocketConnections` throw on an ID that would, or on an empty one.
+  - **Paths.** API Gateway decodes a path before Core reads it, so some encoded IDs reached Core as another ID or route than the rules had checked. `createProxyHandler` now answers 400 to a path segment, a custom route's included, that contains `/`, `\`, `?`, `#`, a control character or `%` with two hex digits, ends in a space, or is `.` or `..`. It refuses the same in an operation's `entityId` or `byEntityId` when the ID comes from the body, since a rule may look it up by path.
+
+- 042632d: A create refuses an `entityId` that no route could read. An ID with a `/`, for example, could be created, but once deployed every request for it answered 404, and one with a `?` or `#` read another entity.
+
+  `POST /entity/:entityType`, an upsert that creates and a transaction's `createEntity` now answer `400 INVALID_ENTITY_ID` to an ID that contains `/`, `\`, `?`, `#`, `%` or a control character, ends in a space, or is `.` or `..`. In-process callers get a `StandardError` with that code.
+
+  **Upgrading:** if your app builds IDs from other values, such as URLs or file paths, encode them without these characters, for example with base64url. Entities that already have such an ID aren't changed, and in-process code can still read, update and delete them.
+
+- b53c831: The replication processor's dead-letter queue has a CloudWatch alarm, like Core's other dead-letter queues. It goes off when a change couldn't be copied after every retry, and is sent to `alarmTopic`. AWS bills it as one more alarm per stage; `alarms: false` leaves it out with the rest.
+- ac36190: Safer defaults around dependencies, analytics permissions and new projects.
+
+  - **Dependencies.** `hono` 4.13.26, `nanoid` 5.1.16 and `axios` 1.22.0 are now the lowest versions accepted, for their security fixes. `hono` is a peer dependency: if your app pins an older 4.x, update it.
+  - **Analytics permissions.** The analytics functions may use only their own Athena workgroup and Glue database, instead of every one in the account. **If a query, view or model reads another Glue database**, name it in `analytics.readableGlueDatabases` before you deploy, or it fails with `AccessDenied`.
+  - **Open proxy warning.** In production, `createProxyHandler` logs a warning when it has no `authenticate` and its rules are `{ '*': allow }`, as in a generated project. It still forwards.
+  - **New projects.** `monorise init` ends by naming the two generated routes that need your sign-in before real users arrive.
+
 ## 2.0.0-dev.19
 
 ### Minor Changes
