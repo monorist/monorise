@@ -1,0 +1,5 @@
+{
+  "extends": "./tsconfig.json",
+  // What the package publishes: its entry, with the SST types it's written in.
+  "include": ["index.ts", ".sst/platform/config.d.ts"]
+}
