@@ -96,3 +96,6 @@ jobs:
       # @monorise/sst needs the types that `sst install` generates.
       - name: Check types
         run: npm run typecheck
+
+      - name: Check published files
+        run: node scripts/check-package-files.mjs

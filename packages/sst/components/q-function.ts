@@ -224,7 +224,9 @@ export class QFunction {
     bus: sst.aws.Bus,
     name: string,
     args?: sst.aws.BusSubscriberArgs,
-  ) {
+  ):
+    | ReturnType<sst.aws.Bus['subscribeQueue']>
+    | ReturnType<sst.aws.Bus['subscribe']> {
     return this.mainQueue
       ? bus.subscribeQueue(name, this.mainQueue, args)
       : bus.subscribe(name, this.function.arn, args);

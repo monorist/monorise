@@ -12,7 +12,7 @@
   "types": "dist/index.d.ts",
   "scripts": {
     "sst:install": "npx sst install",
-    "build": "tsup && (tsc --emitDeclarationOnly --outDir dist || true)",
+    "build": "tsup && (tsc -p tsconfig.build.json --emitDeclarationOnly || true) && rm -rf dist/.sst",
     "dev": "tsup --watch",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
