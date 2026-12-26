@@ -1,10 +1,13 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { MonoriseCore } from '../monorise-core';
 
 // Stand-ins for SST's and Pulumi's globals. Every resource records how it
 // was made; its properties are placeholders and its method calls are
 // recorded, so Core can run without Pulumi.
-type Made = { kind: string; name: string; args: any };
+type Made = { kind: string; name: string; args: any; opts?: any };
 type Call = { kind: string; name: string; method: string; args: any[] };
 let made: Made[] = [];
 let calls: Call[] = [];
@@ -29,8 +32,8 @@ const namespace = (prefix: string): any =>
       get: (_target, prop) => {
         const path = `${prefix}.${String(prop)}`;
         if (typeof prop === 'string' && /^[A-Z]/.test(prop)) {
-          return function Resource(name: string, args: any) {
-            made.push({ kind: path, name, args });
+          return function Resource(name: string, args: any, opts?: any) {
+            made.push({ kind: path, name, args, opts });
             return placeholder(path, name, `${path}:${name}`);
           };
         }
@@ -275,5 +278,21 @@ describe('MonoriseCore table', () => {
     for (const index of Object.values<any>(indexes)) {
       expect(index.projection).toBe('keys-only');
     }
+  });
+});
+
+describe('MonoriseCore search reindex', () => {
+  it('starts only once the replicator is updated', () => {
+    const configRoot = mkdtempSync(join(tmpdir(), 'monorise-core-'));
+    mkdirSync(join(configRoot, '.monorise'));
+    writeFileSync(
+      join(configRoot, '.monorise', 'search-manifest.json'),
+      JSON.stringify({ version: 1, entities: { member: 'hash' } }),
+    );
+    const core = new MonoriseCore('core', { configRoot });
+    rmSync(configRoot, { recursive: true });
+
+    const launch = made.find((m) => m.name === 'core-search-reindex-launch');
+    expect(launch?.opts.dependsOn).toContain(core.table.replicator);
   });
 });

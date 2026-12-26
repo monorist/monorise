@@ -2,9 +2,9 @@ import {
   type AttributeValue,
   ConditionalCheckFailedException,
   type DynamoDB,
-  type QueryCommandOutput,
   type WriteRequest,
 } from '@aws-sdk/client-dynamodb';
+import { unmarshall } from '@aws-sdk/util-dynamodb';
 import {
   type Entity as EntityType,
   type ResolvedSearchConfig,
@@ -16,21 +16,36 @@ import {
   resolveSearchConfig,
   searchConfigHash,
 } from '@monorise/base';
-import { ENTITY_REPLICATION_INDEX } from '../configs/service.config';
 import { Entity, type EntityRepository } from './Entity';
-import { withReplicationIndex } from './utils/with-replication-index';
 
 // One marker row per entity type records which config its index was built
 // for. Its SK isn't #METADATA#, so stream processors skip it.
 const INDEX_STATE_PK = '#SEARCH#';
 
+// Stands in for a config hash in the marker of a type that no longer has a
+// `search` config, while its rows are being deleted.
+export const NOT_INDEXED = 'not-indexed';
+
 const BATCH_WRITE_LIMIT = 25;
+const BATCH_GET_LIMIT = 100;
+const MAX_BATCH_RETRIES = 8;
+
+const backOff = (attempt: number) =>
+  new Promise((resolve) =>
+    setTimeout(resolve, Math.min(1000, 50 * 2 ** attempt)),
+  );
+
+const ignoreConditionFailed = (err: unknown) => {
+  if (!(err instanceof ConditionalCheckFailedException)) throw err;
+};
 
 /**
  * Word index for entities configured with `search`. Each word an entity is
  * indexed by is a copy of the entity at PK `SEARCH#<type>`, SK
- * `<word>#<entityId>`, with R1PK set to the entity so the replication
- * processor keeps its data current and removes it with the entity.
+ * `<word>#<entityId>`. The replication processor works out an entity's rows
+ * from its words, to keep their data current and remove them with the entity.
+ * So they have no R1SK, which keeps them out of the replication index. R1PK
+ * names the entity they belong to.
  */
 export class SearchRepository {
   // Entity types whose index matched the config, once seen. The config is
@@ -75,7 +90,6 @@ export class SearchRepository {
       ...entity.toItem(),
       ...this.rowKeys(entity.entityType, entity.entityId as string, word),
       R1PK: entity.keys().PK,
-      R1SK: { S: `SEARCH#${word}` },
     };
   }
 
@@ -100,16 +114,12 @@ export class SearchRepository {
     for (let i = 0; i < requests.length; i += BATCH_WRITE_LIMIT) {
       let batch = requests.slice(i, i + BATCH_WRITE_LIMIT);
       for (let attempt = 0; batch.length; attempt++) {
-        if (attempt > 0) {
-          await new Promise((resolve) =>
-            setTimeout(resolve, Math.min(1000, 50 * 2 ** attempt)),
-          );
-        }
+        if (attempt > 0) await backOff(attempt);
         const resp = await this.dynamodbClient.batchWriteItem({
           RequestItems: { [this.TABLE_NAME]: batch },
         });
         batch = resp.UnprocessedItems?.[this.TABLE_NAME] ?? [];
-        if (batch.length && attempt === 8) {
+        if (batch.length && attempt === MAX_BATCH_RETRIES) {
           throw new Error(
             `Search index: ${batch.length} writes still unprocessed for ${entity.entityType}#${entityId}`,
           );
@@ -118,38 +128,40 @@ export class SearchRepository {
     }
   }
 
-  /** The words an entity currently has rows for, read from the GSI. */
-  async existingWords(
-    entityType: EntityType,
-    entityId: string,
-  ): Promise<string[]> {
-    const words: string[] = [];
-    let lastKey: Record<string, AttributeValue> | undefined;
-    do {
-      const resp: QueryCommandOutput = await withReplicationIndex(
-        ENTITY_REPLICATION_INDEX,
-        (IndexName) =>
-          this.dynamodbClient.query({
-            TableName: this.TABLE_NAME,
-            IndexName,
-            KeyConditionExpression:
-              '#R1PK = :R1PK and begins_with(#R1SK, :R1SK)',
-            ExpressionAttributeNames: { '#R1PK': 'R1PK', '#R1SK': 'R1SK' },
-            ExpressionAttributeValues: {
-              ':R1PK': { S: `${entityType}#${entityId}` },
-              ':R1SK': { S: 'SEARCH#' },
+  /** Reads `attributes` of the items at `keys`, leaving out any not there. */
+  private async batchGet(
+    keys: Record<string, AttributeValue>[],
+    attributes: string[],
+    ConsistentRead = false,
+  ): Promise<Record<string, AttributeValue>[]> {
+    const items: Record<string, AttributeValue>[] = [];
+    for (let i = 0; i < keys.length; i += BATCH_GET_LIMIT) {
+      let batch = keys.slice(i, i + BATCH_GET_LIMIT);
+      for (let attempt = 0; batch.length; attempt++) {
+        if (attempt > 0) await backOff(attempt);
+        const resp = await this.dynamodbClient.batchGetItem({
+          RequestItems: {
+            [this.TABLE_NAME]: {
+              Keys: batch,
+              ConsistentRead,
+              ProjectionExpression: attributes.map((_, n) => `#a${n}`).join(),
+              ExpressionAttributeNames: Object.fromEntries(
+                attributes.map((name, n) => [`#a${n}`, name]),
+              ),
             },
-            ExclusiveStartKey: lastKey,
-          }),
-      );
-      for (const item of resp.Items ?? []) {
-        const r1sk = item.R1SK?.S;
-        if (r1sk) words.push(r1sk.slice('SEARCH#'.length));
+          },
+        });
+        items.push(...(resp.Responses?.[this.TABLE_NAME] ?? []));
+        batch = resp.UnprocessedKeys?.[this.TABLE_NAME]?.Keys ?? [];
+        // Never taken for missing: the sweep deletes the rows of those.
+        if (batch.length && attempt === MAX_BATCH_RETRIES) {
+          throw new Error(
+            `Search index: ${batch.length} reads still unprocessed`,
+          );
+        }
       }
-      lastKey = resp.LastEvaluatedKey;
-    } while (lastKey);
-
-    return words;
+    }
+    return items;
   }
 
   async getIndexState(
@@ -158,6 +170,8 @@ export class SearchRepository {
     const resp = await this.dynamodbClient.getItem({
       TableName: this.TABLE_NAME,
       Key: { PK: { S: INDEX_STATE_PK }, SK: { S: `${entityType}` } },
+      // A reindex stops if this isn't what it was started with.
+      ConsistentRead: true,
     });
     if (!resp.Item) return undefined;
 
@@ -230,18 +244,28 @@ export class SearchRepository {
     return ready;
   }
 
-  /** Deletes the marker, so the next reindex rebuilds the type in full. */
+  /**
+   * Deletes the marker of a type that's no longer indexed, unless it is again:
+   * a reindex has then replaced it.
+   */
   async clearIndexState(entityType: EntityType): Promise<void> {
-    await this.dynamodbClient.deleteItem({
-      TableName: this.TABLE_NAME,
-      Key: { PK: { S: INDEX_STATE_PK }, SK: { S: `${entityType}` } },
-    });
+    await this.dynamodbClient
+      .deleteItem({
+        TableName: this.TABLE_NAME,
+        Key: { PK: { S: INDEX_STATE_PK }, SK: { S: `${entityType}` } },
+        ConditionExpression: '#configHash = :configHash',
+        ExpressionAttributeNames: { '#configHash': 'configHash' },
+        ExpressionAttributeValues: { ':configHash': { S: NOT_INDEXED } },
+      })
+      .catch(ignoreConditionFailed);
   }
 
   /**
-   * Brings one entity's rows in line with its current data and config. It
-   * runs alongside the stream, which may write a newer version of the same
-   * rows, so each write only goes through over an older copy.
+   * Writes the rows an entity should have by its current data and config, and
+   * doesn't. It runs alongside the stream, which may write a newer version of
+   * the same rows, so each write only goes through over an older copy.
+   *
+   * Rows it shouldn't have are left for `sweepRows`.
    */
   async reindexEntity(
     entityType: EntityType,
@@ -253,49 +277,123 @@ export class SearchRepository {
       Key: new Entity(entityType, entityId).keys(),
       ConsistentRead: true,
     });
-    // Deleted since it was listed: removing it removes its rows.
     if (!resp.Item) return;
 
     const entity = Entity.fromItem(resp.Item);
-    const existing = await this.existingWords(entityType, entityId);
-    const words = indexedWords(entity.data as Record<string, unknown>, config);
-    const notNewer = {
-      ExpressionAttributeNames: { '#updatedAt': 'updatedAt' },
-      ExpressionAttributeValues: {
-        ':updatedAt': { S: entity.updatedAt as string },
-      },
-    };
-    const ignoreNewer = (err: unknown) => {
-      if (!(err instanceof ConditionalCheckFailedException)) throw err;
-    };
+    const updatedAt = entity.updatedAt as string;
+    const rows = indexedWords(
+      entity.data as Record<string, unknown>,
+      config,
+    ).map((word) => this.searchRow(entity, word));
+    // A write that isn't needed costs far more than this read.
+    const current = new Set(
+      (
+        await this.batchGet(
+          rows.map(({ PK, SK }) => ({ PK, SK })),
+          ['SK', 'updatedAt'],
+        )
+      )
+        .filter((row) => (row.updatedAt?.S ?? '') >= updatedAt)
+        .map((row) => row.SK.S),
+    );
 
-    await Promise.all([
-      ...words
-        .filter((word) => !existing.includes(word))
-        .map((word) =>
+    await Promise.all(
+      rows
+        .filter((row) => !current.has(row.SK.S))
+        .map((Item) =>
           this.dynamodbClient
             .putItem({
               TableName: this.TABLE_NAME,
-              Item: this.searchRow(entity, word),
+              Item,
               ConditionExpression:
                 'attribute_not_exists(PK) OR #updatedAt < :updatedAt',
-              ...notNewer,
+              ExpressionAttributeNames: { '#updatedAt': 'updatedAt' },
+              ExpressionAttributeValues: { ':updatedAt': { S: updatedAt } },
             })
-            .catch(ignoreNewer),
+            .catch(ignoreConditionFailed),
         ),
-      ...existing
-        .filter((word) => !words.includes(word))
-        .map((word) =>
-          this.dynamodbClient
-            .deleteItem({
-              TableName: this.TABLE_NAME,
-              Key: this.rowKeys(entityType, entityId, word),
-              ConditionExpression: '#updatedAt <= :updatedAt',
-              ...notNewer,
-            })
-            .catch(ignoreNewer),
-        ),
-    ]);
+    );
+  }
+
+  /**
+   * Reads one page of a type's rows and deletes those that shouldn't be there:
+   * of a word its entity isn't indexed by, or of an entity that's gone.
+   * Without a `config`, that's all of them. Returns where the next page
+   * starts, if there is one.
+   *
+   * The replication processor finds rows by the words of the config it runs
+   * with, so it can't reach those of an earlier one. Nothing about a row says
+   * so either, hence the check against its entity.
+   */
+  async sweepRows(
+    entityType: EntityType,
+    config: ResolvedSearchConfig | undefined,
+    lastKey?: string,
+  ): Promise<string | undefined> {
+    const PK = { S: `SEARCH#${entityType}` };
+    const page = await this.dynamodbClient.query({
+      TableName: this.TABLE_NAME,
+      KeyConditionExpression: '#PK = :PK',
+      ProjectionExpression: '#SK, #updatedAt',
+      ExpressionAttributeNames: {
+        '#PK': 'PK',
+        '#SK': 'SK',
+        '#updatedAt': 'updatedAt',
+      },
+      ExpressionAttributeValues: { ':PK': PK },
+      ConsistentRead: true,
+      Limit: BATCH_GET_LIMIT,
+      ...(lastKey && { ExclusiveStartKey: { PK, SK: { S: lastKey } } }),
+    });
+    const rows = (page.Items ?? []).map(({ SK, updatedAt }) => {
+      // Words are only letters and digits. An ID from before IDs were checked
+      // may hold a `#`.
+      const [word, ...id] = (SK.S as string).split('#');
+      return { SK, updatedAt, word, entityId: id.join('#') };
+    });
+
+    // Read after the rows, so an entity these rows were written for is there.
+    const entities = new Map(
+      config
+        ? (
+            await this.batchGet(
+              [...new Set(rows.map((row) => row.entityId))].map((entityId) =>
+                new Entity(entityType, entityId).keys(),
+              ),
+              ['PK', 'data', 'updatedAt'],
+              true,
+            )
+          ).map((item) => [
+            item.PK.S,
+            {
+              updatedAt: item.updatedAt,
+              words: indexedWords(unmarshall({ data: item.data }).data, config),
+            },
+          ])
+        : [],
+    );
+
+    await Promise.all(
+      rows.map(async ({ SK, updatedAt, word, entityId }) => {
+        const entity = entities.get(`${entityType}#${entityId}`);
+        if (entity?.words.includes(word)) return;
+
+        await this.dynamodbClient
+          .deleteItem({
+            TableName: this.TABLE_NAME,
+            Key: { PK, SK },
+            // The stream may have written it again since, for a newer change.
+            ConditionExpression: '#updatedAt <= :updatedAt',
+            ExpressionAttributeNames: { '#updatedAt': 'updatedAt' },
+            ExpressionAttributeValues: {
+              ':updatedAt': entity?.updatedAt ?? updatedAt,
+            },
+          })
+          .catch(ignoreConditionFailed);
+      }),
+    );
+
+    return page.LastEvaluatedKey?.SK.S;
   }
 
   private async lookUp<T extends EntityType>(

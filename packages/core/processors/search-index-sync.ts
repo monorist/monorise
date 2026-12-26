@@ -52,9 +52,9 @@ export async function syncSearchIndex(
 
 /**
  * The keys of the search rows a change to an entity has to update, those of
- * the words it kept, or that its removal has to delete. The replication
- * processor finds copies through an index that lags, so a row written just
- * before the change can be missing from it.
+ * the words it kept, or that its removal has to delete. They aren't in the
+ * replication index. A row of a word from an earlier search config isn't
+ * among them: the reindex for the current one deletes it.
  */
 export function searchRowsToReplicate(
   container: DependencyContainer,

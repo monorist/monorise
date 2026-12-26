@@ -426,7 +426,9 @@ export class MonoriseCore {
             entities: searchManifest.entities,
           }),
         },
-        { dependsOn: [searchReindexRetries] },
+        // The replicator first: an older one still running could write rows by
+        // the previous config after the reindex has checked for them.
+        { dependsOn: [searchReindexRetries, this.table.replicator] },
       );
     }
 

@@ -13,7 +13,7 @@ import {
 } from '../../base';
 import type { Entity as EntityType } from '../../base';
 import { Entity, type EntityRepository } from '../data/Entity';
-import { SearchRepository } from '../data/Search';
+import { NOT_INDEXED, SearchRepository } from '../data/Search';
 import type { DependencyContainer } from '../services/DependencyContainer';
 import {
   type SearchReindexEvent,
@@ -98,10 +98,11 @@ describe('syncSearchIndex', () => {
       'mail#01A',
       'com#01A',
     ]);
+    // Without R1SK, so they aren't in the replication index.
+    expect(puts[0]).not.toHaveProperty('R1SK');
     expect(puts[0]).toMatchObject({
       PK: { S: 'SEARCH#user' },
       R1PK: { S: 'user#01A' },
-      R1SK: { S: 'SEARCH#john' },
       entityId: { S: '01A' },
       updatedAt: { S: '2026-11-08T00:00:00.000Z' },
       data: { M: { name: { S: 'John Doe' } } },
@@ -210,6 +211,7 @@ describe('search reindex handler', () => {
 
   const setUp = (
     pages: { items: Entity<EntityType>[]; lastKey?: string }[] = [],
+    given: Record<string, { state: string; configHash: string }> = {},
   ) => {
     const repository = new SearchRepository(
       entityConfig,
@@ -219,6 +221,8 @@ describe('search reindex handler', () => {
     );
     const states: Record<string, { state: string; configHash: string }> = {
       user: { state: 'ready', configHash: userHash },
+      product: { state: 'building', configHash: productHash },
+      ...given,
     };
     vi.spyOn(repository, 'getIndexState').mockImplementation(
       async (entityType) => states[`${entityType}`],
@@ -234,6 +238,9 @@ describe('search reindex handler', () => {
       .mockResolvedValue(undefined);
     const clearIndexState = vi
       .spyOn(repository, 'clearIndexState')
+      .mockResolvedValue(undefined);
+    const sweepRows = vi
+      .spyOn(repository, 'sweepRows')
       .mockResolvedValue(undefined);
     const listEntities = vi.fn();
     for (const page of pages) listEntities.mockResolvedValueOnce(page);
@@ -256,6 +263,7 @@ describe('search reindex handler', () => {
       markIndexReady,
       reindexEntity,
       clearIndexState,
+      sweepRows,
       listEntities,
     };
   };
@@ -290,19 +298,54 @@ describe('search reindex handler', () => {
     ]);
   });
 
-  it('clears the marker of types without search, so re-adding it rebuilds', async () => {
-    const { run, clearIndexState } = setUp();
+  it('leaves a type without search alone if it has no index', async () => {
+    const { run, invoke } = setUp();
 
     await run({ action: 'start' });
 
-    expect(clearIndexState).toHaveBeenCalledExactlyOnceWith('admin');
+    expect(invoke.mock.calls.map(([event]) => event)).not.toContainEqual(
+      expect.objectContaining({ entityType: 'admin' }),
+    );
   });
 
-  it('reindexes every page, then marks the type ready', async () => {
-    const { run, reindexEntity, markIndexReady, listEntities } = setUp([
-      { items: [entity('01'), entity('02')], lastKey: 'k1' },
-      { items: [entity('03')] },
+  it("deletes the rows of a type that's no longer indexed, then its marker", async () => {
+    const states = { admin: { state: 'ready', configHash: 'old' } };
+    const { run, invoke, markIndexBuilding } = setUp([], states);
+
+    await run({ action: 'start' });
+
+    // Not `ready` from here on, so adding `search` back rebuilds the index
+    // even if this never finishes.
+    expect(markIndexBuilding).toHaveBeenCalledWith('admin', NOT_INDEXED);
+    const [event] = invoke.mock.calls[0];
+    expect(event).toEqual({
+      action: 'reindex',
+      entityType: 'admin',
+      configHash: NOT_INDEXED,
+      sweep: true,
+    });
+
+    const sweeping = setUp([], {
+      admin: { state: 'building', configHash: NOT_INDEXED },
+    });
+    sweeping.sweepRows.mockResolvedValueOnce('k1');
+    await sweeping.run(event);
+
+    expect(sweeping.sweepRows.mock.calls).toEqual([
+      ['admin', undefined, undefined],
+      ['admin', undefined, 'k1'],
     ]);
+    expect(sweeping.listEntities).not.toHaveBeenCalled();
+    expect(sweeping.clearIndexState).toHaveBeenCalledExactlyOnceWith('admin');
+    expect(sweeping.markIndexReady).not.toHaveBeenCalled();
+  });
+
+  it('reindexes every page, sweeps the rows, then marks the type ready', async () => {
+    const { run, reindexEntity, sweepRows, markIndexReady, listEntities } =
+      setUp([
+        { items: [entity('01'), entity('02')], lastKey: 'k1' },
+        { items: [entity('03')] },
+      ]);
 
     await run({
       action: 'reindex',
@@ -318,6 +361,13 @@ describe('search reindex handler', () => {
     expect(
       reindexEntity.mock.calls.map(([type, id]) => `${type}#${id}`),
     ).toEqual(['product#01', 'product#02', 'product#03']);
+    expect(sweepRows).toHaveBeenCalledOnce();
+    expect(sweepRows.mock.invocationCallOrder[0]).toBeGreaterThan(
+      reindexEntity.mock.invocationCallOrder[2],
+    );
+    expect(markIndexReady.mock.invocationCallOrder[0]).toBeGreaterThan(
+      sweepRows.mock.invocationCallOrder[0],
+    );
     expect(markIndexReady).toHaveBeenCalledExactlyOnceWith(
       PRODUCT,
       productHash,
@@ -340,6 +390,38 @@ describe('search reindex handler', () => {
       configHash: productHash,
       lastKey: 'k1',
     });
+    expect(markIndexReady).not.toHaveBeenCalled();
+  });
+
+  it('hands over and retries the sweep where it was', async () => {
+    const { run, invoke, sweepRows, listEntities, markIndexReady } = setUp([
+      { items: [entity('01')] },
+    ]);
+    const event = {
+      action: 'reindex',
+      entityType: PRODUCT,
+      configHash: productHash,
+    } as const;
+    const low = { getRemainingTimeInMillis: () => 30_000 };
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await run(event, low);
+    expect(invoke).toHaveBeenLastCalledWith({ ...event, sweep: true });
+
+    sweepRows.mockResolvedValueOnce('k1');
+    await run({ ...event, sweep: true }, low);
+    const atK1 = { ...event, sweep: true, lastKey: 'k1' };
+    expect(invoke).toHaveBeenLastCalledWith(atK1);
+
+    sweepRows.mockRejectedValueOnce(new Error('ThrottlingException'));
+    await run(atK1, low);
+    expect(sweepRows).toHaveBeenLastCalledWith(
+      PRODUCT,
+      expect.anything(),
+      'k1',
+    );
+    expect(invoke).toHaveBeenLastCalledWith({ ...atK1, failures: 1 });
+    expect(listEntities).toHaveBeenCalledOnce();
     expect(markIndexReady).not.toHaveBeenCalled();
   });
 
@@ -448,6 +530,25 @@ describe('search reindex handler', () => {
     await run({ action: 'reindex', entityType: PRODUCT, configHash: 'old' });
 
     expect(listEntities).not.toHaveBeenCalled();
+    expect(markIndexReady).not.toHaveBeenCalled();
+  });
+
+  it('stops before its next page once a reindex for a newer config started', async () => {
+    const states = { product: { state: 'building', configHash: productHash } };
+    const { run, listEntities, sweepRows, markIndexReady, reindexEntity } =
+      setUp([{ items: [entity('01')], lastKey: 'k1' }], states);
+    reindexEntity.mockImplementation(async () => {
+      states.product.configHash = 'newer';
+    });
+
+    await run({
+      action: 'reindex',
+      entityType: PRODUCT,
+      configHash: productHash,
+    });
+
+    expect(listEntities).toHaveBeenCalledOnce();
+    expect(sweepRows).not.toHaveBeenCalled();
     expect(markIndexReady).not.toHaveBeenCalled();
   });
 });

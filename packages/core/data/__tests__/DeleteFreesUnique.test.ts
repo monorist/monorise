@@ -273,7 +273,6 @@ describe('deleting an entity frees its unique values', () => {
       price: 1,
     } as never);
     await container.tagRepository.createTag({ tagName: 'vip', entity });
-    await container.searchRepository.writeRows(entity, ['gus'], []);
     const mutual = await container.mutualRepository.createMutual(
       PRODUCT,
       product.entityId as string,
@@ -299,7 +298,7 @@ describe('deleting an entity frees its unique values', () => {
     // under the entity. The list and unique rows are found by key.
     expect(
       prefixes(await replicas(ENTITY_REPLICATION_INDEX, 'R1PK', removedPk)),
-    ).toEqual(['EMAIL', 'SEARCH', 'TAG', 'product', 'user']);
+    ).toEqual(['EMAIL', 'TAG', 'product', 'user']);
 
     await repo.deleteEntity(USER, first);
     const second = await createUser('gus');

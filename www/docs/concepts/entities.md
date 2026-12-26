@@ -275,11 +275,13 @@ Each indexed word is a copy of the entity, kept in sync by the replication proce
 
 #### Turning it on and changing it
 
-On deploy, Monorise builds the index for existing entities whenever an entity's `search` config, or the global settings it uses, change. Until that finishes, queries on that type scan every entity, with the same results. New and updated entities are indexed as they're written.
+On deploy, Monorise builds the index for existing entities whenever an entity's `search` config, or the global settings it uses, change. Until that finishes, queries on that type scan every entity, with the same results. New and updated entities are indexed as they're written. The build ends by going through the type's index rows, deleting those the new config doesn't need. If you remove `search` from an entity, the next deploy deletes all of its rows.
 
 A part of the build that fails, for example when the table throttles, is retried twice with a growing wait. If it fails a third time, the build stops, the `<app>-<stage>-<id>-search-reindex-errors` alarm notifies the Monorise alarm topic, and the type keeps scanning. Once the cause is fixed, rebuild it with the command below.
 
-If you remove `search` from every entity and add it back later with the same settings, the reindex function was removed in between and can't tell. Rebuild by hand after deploying:
+If you remove `search` from every entity, the reindex function goes too, so nothing deletes the index rows. They stay in the table, copies of entities deleted later included. To clear them, delete the items under `PK = SEARCH#<entityType>`.
+
+If you then add `search` back with the same settings, the new reindex function can't tell that the index is out of date. Rebuild by hand after deploying:
 
 ```bash
 aws lambda invoke --function-name <stage>-<app>-<id>-search-reindex \

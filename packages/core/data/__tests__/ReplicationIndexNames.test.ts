@@ -100,22 +100,10 @@ describe('a table whose indexes have their earlier names and projection', () => 
     expect(await get('LIST#user', pk)).toBeUndefined();
   });
 
-  it("finds a connection's subscriptions and an entity's search words", async () => {
+  it("finds a connection's subscriptions", async () => {
     const ws = container.websocketRepository;
     await ws.createSubscription('SUB#EPHEMERAL#room', 'c1', {});
     expect(await ws.querySubscriptionsByConnectionId('c1')).toHaveLength(1);
-
-    const user = await container.entityRepository.createEntity(USER, {
-      name: 'Bee',
-      username: 'bee',
-    } as never);
-    await container.searchRepository.writeRows(user, ['bee'], []);
-    expect(
-      await container.searchRepository.existingWords(
-        USER,
-        user.entityId as string,
-      ),
-    ).toEqual(['bee']);
   });
 });
 
