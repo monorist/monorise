@@ -229,7 +229,7 @@ describe.each(Object.entries(hooks))('%s with refetchAfterMs', (_, hook) => {
     expect(request).toHaveBeenCalledTimes(2);
   });
 
-  it('keeps the data when the read fails, and tries again on the next mount', async () => {
+  it('keeps the data when the read fails, and waits as long before trying again', async () => {
     const { request, mount } = setUp();
     (await mount(opts)).unmount();
     pass(MINUTE);
@@ -239,6 +239,13 @@ describe.each(Object.entries(hooks))('%s with refetchAfterMs', (_, hook) => {
     expect(nameIn(failed)).toBe('v1');
     failed.unmount();
 
+    // A screen can mount its content again each time loading ends, so asking
+    // on every mount could go on without end.
+    pass(MINUTE - 1);
+    (await mount(opts)).unmount();
+    expect(request).toHaveBeenCalledTimes(2);
+
+    pass(1);
     const view = await mount(opts);
     expect(request).toHaveBeenCalledTimes(3);
     expect(nameIn(view)).toBe('v2');
@@ -414,7 +421,197 @@ describe('the age of cached data', () => {
     pass(MINUTE);
     render(page);
     await settle();
-    for (const count of requests()) expect(count).toBeGreaterThan(0);
+    // The lists answer for the entity and the relationship read on their own.
+    const [entity, unique, list, mutuals, mutual, tagged] = requests();
+    expect([entity, mutual]).toEqual([0, 0]);
+    for (const count of [unique, list, mutuals, tagged]) {
+      expect(count).toBeGreaterThan(0);
+    }
+  });
+
+  const serverRange = async () => {
+    const reader = createServerReader({
+      proxy: {
+        basePath: '/api/core',
+        handle: async () => Response.json({ data: [team('v0')] }),
+      },
+    });
+    const skRange = { start: 'a', end: 'z' };
+    await reader.listEntities(TEAM, { skRange });
+    return { skRange, data: reader.serverData() };
+  };
+  const showRange = async (
+    h: Harness,
+    { skRange, data }: Awaited<ReturnType<typeof serverRange>>,
+  ) => {
+    const Page = () => {
+      h.actions.useEntities(TEAM, { skRange }, opts);
+      return null;
+    };
+    render(
+      <h.actions.ServerDataProvider data={data}>
+        <Page />
+      </h.actions.ServerDataProvider>,
+    );
+    await settle();
+  };
+
+  it("counts a range from the server when the type's list was loaded before", async () => {
+    const h = makeHarness();
+    await mount(() => h.actions.useEntities(TEAM));
+    await showRange(h, await serverRange());
+    expect(h.listEntities).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts when the server read it, for a page cached since', async () => {
+    const h = makeHarness();
+    const server = await serverRange();
+    pass(MINUTE);
+    await showRange(h, server);
+    expect(h.listEntities).toHaveBeenCalledTimes(1);
+  });
+
+  it("isn't put off by a server clock that runs ahead", async () => {
+    const h = makeHarness();
+    const server = await serverRange();
+    server.data.readAt = Date.now() + 60 * MINUTE;
+    await showRange(h, server);
+    cleanup();
+    pass(MINUTE);
+    await showRange(h, server);
+    expect(h.listEntities).toHaveBeenCalledTimes(1);
+  });
+
+  it('is forgotten when the app resets the store', async () => {
+    const h = makeHarness();
+    await mount(() => h.actions.useEntity(TEAM, 't1'));
+    await mount(() => h.actions.useMutuals(USER, TEAM, 'u1'));
+    const { entity, mutual } = h.store.getState();
+    h.store.setState({ entity: {}, mutual: {} } as never);
+    // Put back by the app, from its own storage say.
+    h.store.setState({ entity, mutual });
+
+    await mount(() => h.actions.useEntity(TEAM, 't1', opts));
+    await mount(() => h.actions.useMutuals(USER, TEAM, 'u1', opts));
+    expect(h.getEntity).toHaveBeenCalledTimes(2);
+    expect(h.listEntitiesByEntity).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('a list and its rows, mounted together with old data', () => {
+  const opts = { refetchAfterMs: MINUTE };
+  const kinds = {
+    entities: {
+      list: 'listEntities',
+      row: 'getEntity',
+      useList: (h: Harness) =>
+        h.actions.useEntities(TEAM, { limit: 20 }, { ...opts }).entities ?? [],
+      useRow: (h: Harness, id: string) =>
+        h.actions.useEntity(TEAM, id, { ...opts }),
+    },
+    'tagged entities': {
+      list: 'listEntitiesByTag',
+      row: 'getEntity',
+      useList: (h: Harness) =>
+        h.actions.useTaggedEntities(TEAM, 'open', {
+          ...opts,
+          params: { group: 'all' },
+        }).entities,
+      useRow: (h: Harness, id: string) =>
+        h.actions.useEntity(TEAM, id, { ...opts }),
+    },
+    relationships: {
+      list: 'listEntitiesByEntity',
+      row: 'getMutual',
+      useList: (h: Harness) =>
+        h.actions.useMutuals(USER, TEAM, 'u1', { ...opts }).mutuals,
+      useRow: (h: Harness, id: string) =>
+        h.actions.useMutual(USER, TEAM, 'u1', id, { ...opts }),
+    },
+  } as const;
+
+  describe.each(Object.entries(kinds))('%s', (_, kind) => {
+    const rowIds = ['t1', 't2', 't3'];
+    const setUp = async (wrapper?: typeof StrictMode) => {
+      const h = makeHarness();
+      // biome-ignore lint/suspicious/noExplicitAny: one of several requests
+      const list = h[kind.list] as any;
+      // biome-ignore lint/suspicious/noExplicitAny: one of several requests
+      const row = h[kind.row] as any;
+      const answer = (ids: string[]) => {
+        const rows = ids.map((entityId) => ({ ...link('row'), entityId }));
+        return { data: { data: rows, entities: rows } };
+      };
+      list.mockResolvedValue(answer(rowIds));
+      const Row = ({ id }: { id: string }) => {
+        kind.useRow(h, id);
+        return null;
+      };
+      const List = () =>
+        kind
+          .useList(h)
+          .map(({ entityId }) => <Row key={entityId} id={entityId} />);
+      const open = async () => {
+        const view = render(<List />, { wrapper });
+        await settle();
+        view.unmount();
+      };
+      await open();
+      expect([list.mock.calls.length > 0, row.mock.calls.length]).toEqual([
+        true,
+        0,
+      ]);
+      pass(MINUTE);
+      list.mockClear();
+      return { open, list, row, answer };
+    };
+
+    it.each([
+      ['', undefined],
+      [' in StrictMode', StrictMode],
+    ])('reads the list only%s', async (_, wrapper) => {
+      const { open, list, row } = await setUp(wrapper);
+      await open();
+      expect(list).toHaveBeenCalled();
+      expect(row).not.toHaveBeenCalled();
+    });
+
+    it('reads a row on its own when the list no longer holds it', async () => {
+      const { open, list, row, answer } = await setUp();
+      list.mockResolvedValue(answer(['t1', 't2']));
+      await open();
+      // A list of entities keeps the row; the others drop it with the list.
+      expect(row).toHaveBeenCalledTimes(kind.row === 'getEntity' ? 1 : 0);
+    });
+
+    it("doesn't try every row when the list fails", async () => {
+      const { open, list, row } = await setUp();
+      list.mockRejectedValue(new Error('offline'));
+      await open();
+      expect(list).toHaveBeenCalledTimes(1);
+      expect(row).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe('a screen that hides its content while it loads', () => {
+  it("doesn't ask without end while the server fails", async () => {
+    const h = makeHarness();
+    const opts = { refetchAfterMs: MINUTE };
+    await h.actions.getEntity(TEAM, 't1');
+    pass(MINUTE);
+    h.getEntity.mockRejectedValue(new Error('offline'));
+    const Content = () => {
+      h.actions.useEntity(TEAM, 't1', { ...opts });
+      return null;
+    };
+    // Mounted again each time a read ends, as behind a spinner.
+    for (let mounts = 0; mounts < 5; mounts++) {
+      const view = render(<Content />);
+      await settle();
+      view.unmount();
+    }
+    expect(h.getEntity).toHaveBeenCalledTimes(2);
   });
 });
 

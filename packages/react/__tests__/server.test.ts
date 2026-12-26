@@ -57,7 +57,7 @@ describe('createServerReader', () => {
 
     expect(data).toBeUndefined();
     expect(error).toMatchObject({ status: 404, code: 'ENTITY_NOT_FOUND' });
-    expect(reader.serverData()).toEqual({ reads: [] });
+    expect(reader.serverData().reads).toEqual([]);
   });
 
   it.each(['', '.', '..', 'a/b', 'a?b', '%2e%2e', undefined])(
@@ -134,7 +134,7 @@ describe('createServerReader with a real proxy', () => {
     expect(error).toMatchObject({ status: 504, code: 'TIMEOUT' });
     expect(core.mock.calls[0][1]?.signal?.aborted).toBe(true);
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(reader.serverData()).toEqual({ reads: [] });
+    expect(reader.serverData().reads).toEqual([]);
     expect(consoleError).not.toHaveBeenCalled();
   });
 
@@ -152,7 +152,7 @@ describe('createServerReader with a real proxy', () => {
 
     expect((await reader.getEntity(TEAM, 't1')).error?.code).toBe('TIMEOUT');
     await new Promise((resolve) => setTimeout(resolve, 60));
-    expect(reader.serverData()).toEqual({ reads: [] });
+    expect(reader.serverData().reads).toEqual([]);
   });
 
   it('says so when the proxy has no basePath', () => {

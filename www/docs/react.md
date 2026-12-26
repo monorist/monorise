@@ -53,7 +53,7 @@ refetch();
 // Option 2: Pass forceFetch option — useful when you always want fresh data on mount
 const { entities } = useEntities(Entity.USER, { limit: 20 }, { forceFetch: true });
 
-// Option 3: Pass refetchAfterMs — as forceFetch, but only when the cached data is older than this
+// Option 3: Pass refetchAfterMs — as forceFetch, but only when the cached data is at least this old
 const { entities } = useEntities(Entity.USER, { limit: 20 }, { refetchAfterMs: 60_000 });
 ```
 
@@ -68,7 +68,8 @@ The `forceFetch` option works on `useEntities`, `useEntity`, `useEntityByUniqueF
 - **It isn't a timer.** Nothing is read while the component stays mounted, however old the data gets. For data that must follow changes, use [`useEntityFeed`](/websocket#entity-feed).
 - **The age is the data's, not the hook's.** Components reading the same data share it: a read by one, or a `refetch()`, makes it fresh for all, and each applies its own `refetchAfterMs`.
 - **What counts as a read:** for a list, reading its first page, not `listMore()`. For an entity, any copy the server sent: a read, a list it was in, an answer to a write or a live update. Local changes such as `updateLocalEntity` don't count.
-- **If the read fails,** the cached data stays, and the next mount tries again.
+- **A list answers for its rows.** When a list and its rows mount together, only the list is read. A row reads itself if the list no longer holds it.
+- **If the read fails,** the cached data stays, and a mount tries again once `refetchAfterMs` has passed since. `refetch()` still reads at once. Don't pass `0`, or `forceFetch`, to a component that gets unmounted while its own data loads: each load mounts it again, so it reads without end.
 - **A list is read again as `refetch()` does.** So `useMutuals` and `useTaggedEntities` go back to page one, and `useEntities` doesn't drop entities deleted elsewhere.
 
 ### Newer copies win
@@ -210,7 +211,7 @@ Each read takes the arguments of the hook it fills, and resolves with `{ data }`
 - **Never let a shared cache keep these pages.** Their HTML holds one visitor's data, so a CDN that kept it would show it to the next. Send `Cache-Control: private, no-store`, and set no `s-maxage`, unless everything on the page is the same for everyone. Next.js does this for a page that calls `headers()`.
 - **`url` tells your proxy where the page is.** `authenticate`, `caller` and rules see a request at that host and protocol, and with the visitor's headers. Without `url`, as in Next.js, they come from the `host` and `x-forwarded-proto` headers.
 - **Give a tag list the same `params`, in the same order,** as its hook: they are the list's cache key.
-- **The cache still wins.** When a visitor navigates to a page in the browser, a list already loaded stays as it is, as when a hook mounts again, and a cached entity is replaced only by a newer copy. Add `forceFetch: true` to a hook to read again on mount, showing the server's data meanwhile. For `refetchAfterMs`, the data's age starts when the page puts it in the cache.
+- **The cache still wins.** When a visitor navigates to a page in the browser, a list already loaded stays as it is, as when a hook mounts again, and a cached entity is replaced only by a newer copy. Add `forceFetch: true` to a hook to read again on mount, showing the server's data meanwhile. For `refetchAfterMs`, the data's age starts when the server read it, so a page cached for an hour counts as an hour old.
 - **Set `timeoutMs`,** or a slow Core holds up the whole page. It limits each read, including the reads your proxy's rules make. A read that takes longer gives a `TIMEOUT` error, and its hook fetches in the browser. Reads made together with `Promise.all` wait together; reads made one after another add up.
 - **Cookies aren't passed on.** If your `authenticate` renews a session by answering with `Set-Cookie`, do that in the loader or middleware too.
 - **Providers can be nested,** as when a layout and its page both read. If both read the same list, the outer one's is shown to both, so read it in one place, with the larger limit.
