@@ -29,6 +29,7 @@ export type ServerRead =
       lastKey?: string;
       entityType: Entity;
       isRange: boolean;
+      skRange?: { start: string; end: string };
     }
   | {
       type: 'mutual';

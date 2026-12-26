@@ -278,6 +278,7 @@ export const createServerReader = (options: ServerReaderOptions) => {
       type: 'entities',
       entityType,
       isRange: !!skRange,
+      ...(skRange && { skRange }),
       entities: entities as CreatedEntity<Entity>[],
       lastKey,
     });

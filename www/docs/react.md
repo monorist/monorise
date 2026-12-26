@@ -33,7 +33,7 @@ All data-fetching hooks use a Zustand-based store with an **`isFirstFetched`** p
 - On subsequent renders (re-mounts, navigation), the hook returns cached data **instantly** without another API call
 - Cache is per-key: entity type, mutual state key, or tag state key
 - Cache persists for the entire session (page refresh clears it)
-- Use `forceFetch` option or the `refetch` function to bypass cache
+- Use the `forceFetch` option or the `refetch` function to bypass the cache, or `refetchAfterMs` to read again once it's old enough
 
 ```ts
 // First render: fetches from API
@@ -43,7 +43,7 @@ const { entities } = useEntities(Entity.USER);
 const { entities } = useEntities(Entity.USER);
 ```
 
-Two ways to force a fresh fetch:
+Three ways to get fresh data:
 
 ```ts
 // Option 1: Call refetch() — useful for user-triggered refresh (e.g., pull-to-refresh)
@@ -52,11 +52,24 @@ refetch();
 
 // Option 2: Pass forceFetch option — useful when you always want fresh data on mount
 const { entities } = useEntities(Entity.USER, { limit: 20 }, { forceFetch: true });
+
+// Option 3: Pass refetchAfterMs — as forceFetch, but only when the cached data is older than this
+const { entities } = useEntities(Entity.USER, { limit: 20 }, { refetchAfterMs: 60_000 });
 ```
 
 Outside a component, `refetchMutuals(byEntityType, entityType, byEntityId)` reads a relationship list again as `useMutuals`' `refetch` does, with the `limit`, `params` and `customUrl` its first page was read with, for example from `useEntityFeed`'s `onConnected`.
 
-The `forceFetch` option works on `useEntities`, `useEntity`, `useEntityByUniqueField`, `useMutuals` and `useTaggedEntities`. It reads again once each time the component mounts, and again when what the hook reads changes, such as its ID, `params`, `limit` or `customUrl`. Meanwhile the hook keeps showing what was read before, and it stores the answer as `refetch()` does: stale-while-revalidate. Options can be written inline: a new options object with the same values doesn't read again.
+The `forceFetch` option works on `useEntities`, `useEntity`, `useEntityByUniqueField`, `useMutuals`, `useMutual` and `useTaggedEntities`. It reads again once each time the component mounts, and again when what the hook reads changes, such as its ID, `params`, `limit` or `customUrl`. Meanwhile the hook keeps showing what was read before, and it stores the answer as `refetch()` does: stale-while-revalidate. Options can be written inline: a new options object with the same values doesn't read again.
+
+### Refetching old data
+
+`refetchAfterMs` works on the same hooks. When a component mounts, or what its hook reads changes, the hook reads again if the cached data was read from the server at least that many milliseconds ago, showing the cached data meanwhile. Without it, a hook reads once and keeps the data until `refetch()`. `forceFetch: true` reads again whatever the age.
+
+- **It isn't a timer.** Nothing is read while the component stays mounted, however old the data gets. For data that must follow changes, use [`useEntityFeed`](/websocket#entity-feed).
+- **The age is the data's, not the hook's.** Components reading the same data share it: a read by one, or a `refetch()`, makes it fresh for all, and each applies its own `refetchAfterMs`.
+- **What counts as a read:** for a list, reading its first page, not `listMore()`. For an entity, any copy the server sent: a read, a list it was in, an answer to a write or a live update. Local changes such as `updateLocalEntity` don't count.
+- **If the read fails,** the cached data stays, and the next mount tries again.
+- **A list is read again as `refetch()` does.** So `useMutuals` and `useTaggedEntities` go back to page one, and `useEntities` doesn't drop entities deleted elsewhere.
 
 ### Newer copies win
 
@@ -197,7 +210,7 @@ Each read takes the arguments of the hook it fills, and resolves with `{ data }`
 - **Never let a shared cache keep these pages.** Their HTML holds one visitor's data, so a CDN that kept it would show it to the next. Send `Cache-Control: private, no-store`, and set no `s-maxage`, unless everything on the page is the same for everyone. Next.js does this for a page that calls `headers()`.
 - **`url` tells your proxy where the page is.** `authenticate`, `caller` and rules see a request at that host and protocol, and with the visitor's headers. Without `url`, as in Next.js, they come from the `host` and `x-forwarded-proto` headers.
 - **Give a tag list the same `params`, in the same order,** as its hook: they are the list's cache key.
-- **The cache still wins.** When a visitor navigates to a page in the browser, a list already loaded stays as it is, as when a hook mounts again, and a cached entity is replaced only by a newer copy. Add `forceFetch: true` to a hook to read again on mount, showing the server's data meanwhile.
+- **The cache still wins.** When a visitor navigates to a page in the browser, a list already loaded stays as it is, as when a hook mounts again, and a cached entity is replaced only by a newer copy. Add `forceFetch: true` to a hook to read again on mount, showing the server's data meanwhile. For `refetchAfterMs`, the data's age starts when the page puts it in the cache.
 - **Set `timeoutMs`,** or a slow Core holds up the whole page. It limits each read, including the reads your proxy's rules make. A read that takes longer gives a `TIMEOUT` error, and its hook fetches in the browser. Reads made together with `Promise.all` wait together; reads made one after another add up.
 - **Cookies aren't passed on.** If your `authenticate` renews a session by answering with `Set-Cookie`, do that in the loader or middleware too.
 - **Providers can be nested,** as when a layout and its page both read. If both read the same list, the outer one's is shown to both, so read it in one place, with the larger limit.
@@ -237,6 +250,7 @@ All data-fetching hooks accept an optional `opts` parameter (`CommonOptions`) an
 ```ts
 {
   forceFetch?: boolean;       // read again on each mount, showing the cache meanwhile
+  refetchAfterMs?: number;    // the same, but only if the cached data is at least this old
   isInterruptive?: boolean;   // show interruptive loading indicator
   limit?: number;             // max results per page (default: 20)
   customUrl?: string;         // override the default API URL
@@ -410,7 +424,6 @@ Fetch a single mutual relationship.
 const {
   mutual,          // Mutual<B, T> | undefined
   isLoading,
-  isFirstFetched,
   error,
   refetch,
   requestKey,

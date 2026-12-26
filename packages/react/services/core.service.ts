@@ -66,6 +66,18 @@ export type CommonOptions = Partial<AxiosRequestConfig> & {
   entityId?: string;
 };
 
+/** What the query hooks take besides `CommonOptions`. */
+export type RefetchOptions = {
+  /**
+   * When a component mounts, or what the hook reads changes, read again if
+   * the cached data was read from the server at least this many milliseconds
+   * ago, showing it until the answer comes. Without it, cached data is kept
+   * until `refetch()`. It isn't a timer: nothing is read while the component
+   * stays mounted.
+   */
+  refetchAfterMs?: number;
+};
+
 export type GetEntityOptions = CommonOptions & {
   /**
    * Read the latest write: a strongly consistent read, at twice the read
