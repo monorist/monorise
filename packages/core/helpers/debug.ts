@@ -118,6 +118,13 @@ const isRecordKeys = (
   );
 };
 
+// `$ZodError` is what `zod/v4-mini` and `zod/v4/core` name theirs.
+const isZodError = (
+  name: unknown,
+  issues: unknown,
+): issues is { path?: unknown[]; code?: string }[] =>
+  (name === 'ZodError' || name === '$ZodError') && Array.isArray(issues);
+
 // An error that went through JSON, as those in a StandardError's context have:
 // Core's own keep a code and message, and any other its first stack frames, with
 // no message before them, which tells it from a record with a `stack` field.
@@ -131,7 +138,7 @@ const isStoredError = (value: object) => {
     (typeof message === 'string' &&
       typeof stack === 'string' &&
       stack.startsWith(FRAME_START)) ||
-    (name === 'ZodError' && Array.isArray(issues)) ||
+    isZodError(name, issues) ||
     typeof $fault === 'string'
   );
 };
@@ -182,7 +189,7 @@ const messageForLog = ({
   issues,
 }: Error & Record<string, unknown>) => {
   // Its message quotes the values it refused.
-  if (name === 'ZodError' && Array.isArray(issues)) {
+  if (isZodError(name, issues)) {
     return issues
       .map((issue) => `${issue.path?.join('.')}: ${issue.code}`)
       .join('; ');
