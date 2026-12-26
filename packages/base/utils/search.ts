@@ -108,12 +108,19 @@ export function validateSearchSettings(
   }
 }
 
+// Change this whenever `indexedWords` would give different words for the same
+// config and data, so that the next deploy rebuilds every index. Otherwise
+// rows of the earlier words stay, which nothing keeps current or removes.
+// Empty for the first version: the hashes stored before this existed stay
+// valid.
+const INDEX_VERSION = '';
+
 /**
  * @description Changes whenever the words an entity is indexed by would.
  * Only used to notice that, so it doesn't need to be cryptographic (cyrb53).
  */
 export function searchConfigHash(config: ResolvedSearchConfig): string {
-  const input = JSON.stringify(config);
+  const input = JSON.stringify(config) + INDEX_VERSION;
   let h1 = 0xdeadbeef;
   let h2 = 0x41c6ce57;
   for (let i = 0; i < input.length; i++) {

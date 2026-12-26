@@ -38,7 +38,8 @@ async function loadProjectBase(projectRoot: string) {
 /**
  * Writes .monorise/search-manifest.json with a hash of each indexed entity's
  * resolved search config. The SST component reruns the reindex when it
- * changes. Removed when no entity uses `search`.
+ * changes. Written even when no entity uses `search`: the function then
+ * deletes the index of those that used to.
  */
 export async function writeSearchManifest(
   monoriseOutputDir: string,
@@ -47,9 +48,14 @@ export async function writeSearchManifest(
   defaults: unknown,
 ): Promise<void> {
   const manifestPath = path.join(monoriseOutputDir, 'search-manifest.json');
+  const write = (entities: SearchManifest['entities']) => {
+    const manifest: SearchManifest = { version: 1, entities };
+    fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+  };
+
   const indexed = configs.filter((config) => config.search);
   if (!indexed.length) {
-    fs.rmSync(manifestPath, { force: true });
+    write({});
     return;
   }
 
@@ -58,9 +64,8 @@ export async function writeSearchManifest(
     base.validateSearchSettings(defaults, 'monorise.config.ts');
   }
 
-  const manifest: SearchManifest = {
-    version: 1,
-    entities: Object.fromEntries(
+  write(
+    Object.fromEntries(
       indexed.map((config) => [
         config.name,
         base.searchConfigHash(
@@ -68,6 +73,5 @@ export async function writeSearchManifest(
         ),
       ]),
     ),
-  };
-  fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+  );
 }

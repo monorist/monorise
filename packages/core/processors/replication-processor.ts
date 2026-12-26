@@ -87,7 +87,8 @@ const isWebSocketRecord = (pk?: string) => /^(CONN|TICKET)#/.test(pk ?? '');
 
 /**
  * The keys of an entity's list and unique-value rows, which aren't in
- * ENTITY_REPLICATION_INDEX. For a change, leaves out a unique value it
+ * ENTITY_REPLICATION_INDEX (nor are its search rows, see
+ * `searchRowsToReplicate`). For a change, leaves out a unique value it
  * brought: that row was written with it, already up to date.
  */
 const entityCopyKeys = (
@@ -292,7 +293,7 @@ export const handler =
           // Not a failure: a retry gets the same record.
           if (isMutual ? !linkKeys.length : !record.dynamodb?.OldImage) {
             console.warn(
-              `Replication: ${removedKeys.PK.S} was removed, but its stream record has no old image, so ${isMutual ? 'its rows under its entities' : 'rows of its unique values'} may be left behind. The table's stream must be NEW_AND_OLD_IMAGES.`,
+              `Replication: ${removedKeys.PK.S} was removed, but its stream record has no old image, so ${isMutual ? 'its rows under its entities' : 'rows of its unique values and search words'} may be left behind. The table's stream must be NEW_AND_OLD_IMAGES.`,
             );
           }
 

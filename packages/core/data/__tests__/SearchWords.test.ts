@@ -209,6 +209,47 @@ describe('resolveSearchConfig', () => {
   });
 });
 
+// If this fails, the same data is now split into other words. Change
+// INDEX_VERSION in base's utils/search.ts, so deployed indexes are rebuilt,
+// then update both expectations.
+it('splits words as its index version did', () => {
+  const config = resolveSearchConfig({
+    fields: [{ field: 'name' }, { field: 'tags' }],
+    maxWords: 20,
+  });
+  expect([
+    indexedWords(
+      {
+        name: "José O'Neil-Smith the 3rd, ﬁne Straße x 李小龍 АННА",
+        tags: ['a1@mail.com', 42, 'snake_case', 'x2'],
+      },
+      config,
+    ),
+    searchConfigHash(config),
+  ]).toMatchInlineSnapshot(`
+    [
+      [
+        "jose",
+        "neil",
+        "smith",
+        "3rd",
+        "fine",
+        "straße",
+        "李小龍",
+        "анна",
+        "a1",
+        "mail",
+        "com",
+        "42",
+        "snake",
+        "case",
+        "x2",
+      ],
+      "141cdbfe820642",
+    ]
+  `);
+});
+
 describe('createEntityConfig with search', () => {
   const base = {
     name: 'user' as unknown as EntityType,

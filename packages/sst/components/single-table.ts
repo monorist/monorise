@@ -25,6 +25,7 @@ export class SingleTable {
   public readonly table: sst.aws.Dynamo;
   public readonly dlq: sst.aws.Queue;
   public readonly replicatorFunctionName: string;
+  public readonly replicator: ReturnType<sst.aws.Dynamo['subscribe']>;
 
   constructor(id: string, args?: SingleTableArgs) {
     this.id = id;
@@ -85,7 +86,7 @@ export class SingleTable {
       CORE_TABLE: this.table.name,
     };
 
-    this.table.subscribe(
+    this.replicator = this.table.subscribe(
       `${id}-core-replicator`,
       {
         name: this.replicatorFunctionName,

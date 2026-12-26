@@ -74,7 +74,7 @@ export type MonoriseCoreArgs = {
   webSocket?: WebSocketConfig;
 };
 
-// Written by the Monorise generator when an entity uses `search`.
+// Written by the Monorise generator, with no entities if none uses `search`.
 function loadSearchManifest(
   configRoot?: string,
 ): { entities: Record<string, string> } | undefined {
@@ -375,10 +375,11 @@ export class MonoriseCore {
     /**
      * Search index: builds the index for entities that existed before their
      * `search` config (or before it changed). The invocation's input holds the
-     * config hashes, so it reruns on deploy only when one changes.
+     * config hashes, so it reruns on deploy only when one changes. Kept when
+     * no entity uses `search`, to delete the index of those that used to.
      */
     const searchManifest = loadSearchManifest(args?.configRoot);
-    if (searchManifest && Object.keys(searchManifest.entities).length) {
+    if (searchManifest) {
       const searchReindexName = `${namePrefix}-search-reindex`;
       const searchReindex = new sst.aws.Function(`${id}-search-reindex`, {
         name: searchReindexName,
@@ -404,7 +405,8 @@ export class MonoriseCore {
         { functionName: searchReindex.name, maximumRetryAttempts: 0 },
       );
       // A reindex that gives up leaves search scanning with no other sign.
-      if (alarms) new aws.cloudwatch.MetricAlarm(`${id}-search-reindex-errors`, {
+      const searches = Object.keys(searchManifest.entities).length > 0;
+      if (alarms && searches) new aws.cloudwatch.MetricAlarm(`${id}-search-reindex-errors`, {
         name: `${searchReindexName}-errors`,
         namespace: 'AWS/Lambda',
         metricName: 'Errors',
@@ -426,7 +428,9 @@ export class MonoriseCore {
             entities: searchManifest.entities,
           }),
         },
-        { dependsOn: [searchReindexRetries] },
+        // The replicator first: an older one still running could write rows by
+        // the previous config after the reindex has checked for them.
+        { dependsOn: [searchReindexRetries, this.table.replicator] },
       );
     }
 

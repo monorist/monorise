@@ -275,14 +275,21 @@ Each indexed word is a copy of the entity, kept in sync by the replication proce
 
 #### Turning it on and changing it
 
-On deploy, Monorise builds the index for existing entities whenever an entity's `search` config, or the global settings it uses, change. Until that finishes, queries on that type scan every entity, with the same results. New and updated entities are indexed as they're written.
+On deploy, Monorise builds the index for existing entities whenever an entity's `search` config, or the global settings it uses, change. Until that finishes, which takes at least 90 seconds, queries on that type scan every entity, with the same results. New and updated entities are indexed as they're written. The build ends by going through the type's index rows, deleting those that shouldn't be there. If you remove `search` from an entity, or the entity itself, the next deploy deletes all of its index rows.
 
-A part of the build that fails, for example when the table throttles, is retried twice with a growing wait. If it fails a third time, the build stops, the `<app>-<stage>-<id>-search-reindex-errors` alarm notifies the Monorise alarm topic, and the type keeps scanning. Once the cause is fixed, rebuild it with the command below.
+A part of the build that fails, for example when the table throttles, is retried twice with a growing wait. If it fails a third time, the build stops, the `<app>-<stage>-<id>-search-reindex-errors` alarm notifies the Monorise alarm topic, and the type keeps scanning. Once the cause is fixed, rebuild it with the command below. If no entity uses `search` any more, there's no alarm, but the function's logs show the error.
 
-If you remove `search` from every entity and add it back later with the same settings, the reindex function was removed in between and can't tell. Rebuild by hand after deploying:
+#### Rebuilding by hand
+
+Rebuild the index when the replication processor may have missed changes:
+
+- **after its dead-letter queue alarm** (`<app>-<stage>-<id>-replicator-dlq-alarm`), once the cause is fixed;
+- **after anything that recreates the table's stream or the processor's subscription to it.** A new subscription starts at the latest change, so those in between are never processed.
+
+The processor finds an entity's index rows from its words before and after a change. If it misses the change that dropped a word, later changes don't reach that word's row, and neither does deleting the entity. So search can return old data, or a deleted entity, until a rebuild deletes the row:
 
 ```bash
-aws lambda invoke --function-name <stage>-<app>-<id>-search-reindex \
+aws lambda invoke --function-name <app>-<stage>-<id>-search-reindex \
   --payload '{"action":"start","force":true}' --cli-binary-format raw-in-base64-out /dev/null
 ```
 
