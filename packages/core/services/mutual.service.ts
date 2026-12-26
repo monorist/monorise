@@ -320,14 +320,19 @@ export class MutualService {
   };
 
   /** Brings links just written up to date; see refreshNewLinks. */
-  // biome-ignore lint/suspicious/noExplicitAny: a link between any two types
-  refreshNewLinks = (mutuals: Mutual<any, any, any>[]) =>
+  refreshNewLinks = (
+    // biome-ignore lint/suspicious/noExplicitAny: a link between any two types
+    mutuals: Mutual<any, any, any>[],
+    // biome-ignore lint/suspicious/noExplicitAny: a link between any two types
+    onRemoved?: (mutual: Mutual<any, any, any>) => void,
+  ) =>
     refreshNewLinks(
       {
         entityRepository: this.entityRepository,
         mutualRepository: this.mutualRepository,
       },
       mutuals,
+      onRemoved,
     );
 
   createMutual = async <
@@ -357,7 +362,9 @@ export class MutualService {
     let removed = false;
     if (!params.options?.skipMutualCreation) {
       try {
-        removed = (await this.refreshNewLinks([mutual])).length > 0;
+        await this.refreshNewLinks([mutual], () => {
+          removed = true;
+        });
       } catch (error) {
         // The link is saved, so a failure here isn't the caller's.
         console.error(

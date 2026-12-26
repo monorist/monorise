@@ -366,7 +366,7 @@ export class Analytics {
     });
 
     if (alarmTopic) new aws.cloudwatch.MetricAlarm(`${id}-analytics-dlq-alarm`, {
-      name: `${$app.name}-${$app.stage}-${id}-analytics-dlq`, namespace: 'AWS/SQS', metricName: 'ApproximateNumberOfMessagesVisible', statistic: 'Maximum', period: 300, evaluationPeriods: 1, threshold: 1, comparisonOperator: 'GreaterThanOrEqualToThreshold', treatMissingData: 'notBreaching', alarmActions: [alarmTopic.arn], okActions: [alarmTopic.arn], dimensions: { QueueName: this.dlq.nodes.queue.name },
+      name: `${$app.name}-${$app.stage}-${id}-analytics-dlq`, namespace: 'AWS/SQS', metricName: 'ApproximateNumberOfMessagesVisible', statistic: 'Maximum', period: 300, evaluationPeriods: 1, threshold: 1, comparisonOperator: 'GreaterThanOrEqualToThreshold', treatMissingData: 'ignore', alarmActions: [alarmTopic.arn], okActions: [alarmTopic.arn], dimensions: { QueueName: this.dlq.nodes.queue.name },
     });
     if (alarmTopic) new aws.cloudwatch.MetricAlarm(`${id}-analytics-iterator-age`, {
       name: `${$app.name}-${$app.stage}-${id}-analytics-iterator-age`, namespace: 'AWS/Lambda', metricName: 'IteratorAge', statistic: 'Maximum', period: 300, evaluationPeriods: 1, threshold: 300000, comparisonOperator: 'GreaterThanThreshold', treatMissingData: 'notBreaching', alarmActions: [alarmTopic.arn], okActions: [alarmTopic.arn], dimensions: { FunctionName: this.processorFunctionName },

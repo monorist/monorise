@@ -71,7 +71,7 @@ There's no signal that every copy has caught up.
 
 ### Delete events
 
-`entity-deleted` carries the entity's last `data`, beside its `entityType` and `entityId`, for a consumer that can no longer read it. It holds the whole entity, as `entity-created` does, so store and log these events accordingly. Messages to WebSocket clients don't carry it.
+`entity-deleted` carries the entity's last `data`, beside its `entityType` and `entityId`, for a consumer that can no longer read it. For a type with unique fields, and in a transaction, that's the data read just before the delete, so a change made in between can be missing. It holds the whole entity, as `entity-created` does, so store and log these events accordingly. Messages to WebSocket clients don't carry it.
 
 ## API reference
 

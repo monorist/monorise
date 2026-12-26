@@ -263,6 +263,43 @@ describe('a relationship event naming an entity that no longer exists', () => {
     });
   });
 
+  it("isn't announced in a transaction even when another link's check fails", async () => {
+    const [shelfId, gone, unread] = await Promise.all([
+      create(SHELF),
+      create(ITEM),
+      create(ITEM),
+    ]);
+    deleteBeforeWrite(gone);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const getEntity = entityRepository.getEntity.bind(entityRepository);
+    vi.spyOn(entityRepository, 'getEntity').mockImplementation((async (
+      entityType: EntityType,
+      id: string,
+      opts?: { consistentRead?: boolean },
+    ) => {
+      if (id === unread && opts?.consistentRead) throw new Error('throttled');
+      return getEntity(entityType, id, opts);
+    }) as never);
+
+    await container.transactionService.executeTransaction(
+      [gone, unread].map((entityId) => ({
+        operation: 'createMutual',
+        byEntityType: SHELF,
+        byEntityId: shelfId,
+        entityType: ITEM,
+        entityId,
+        payload: { title: 'x' },
+      })) as never,
+    );
+
+    expect(types()).toHaveLength(2);
+    expect(
+      sent.flatMap(({ payload }) =>
+        payload.entityType === ITEM ? [payload.entityId] : [],
+      ),
+    ).toEqual([unread]);
+  });
+
   it('reads only the fields a listing asks for, by any name', async () => {
     const [boxId, itemId] = await Promise.all([create(BOX), create(ITEM)]);
     await run(event(BOX, boxId, [itemId]));

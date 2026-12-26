@@ -239,7 +239,8 @@ export class MonoriseCore {
         evaluationPeriods: 1,
         threshold: 1,
         comparisonOperator: 'GreaterThanOrEqualToThreshold',
-        treatMissingData: 'notBreaching',
+        // As in QFunction: a queue that isn't reporting may still hold messages.
+        treatMissingData: 'ignore',
         alarmDescription:
           'Alarm when the replicator could not copy a change after retrying it.',
         alarmActions: [this.alarmTopic.arn],

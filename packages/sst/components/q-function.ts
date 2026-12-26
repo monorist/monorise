@@ -167,8 +167,9 @@ export class QFunction {
           period: 60,
           statistic: 'Sum',
           threshold: 1,
-          // An idle queue reports nothing, which isn't a change to announce.
-          treatMissingData: 'notBreaching',
+          // SQS stops reporting on a queue nothing has touched for hours, even
+          // with messages in it: the alarm stays as it was, rather than say OK.
+          treatMissingData: 'ignore',
           dimensions: {
             QueueName: this.dlq.nodes.queue.name,
           },

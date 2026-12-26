@@ -417,14 +417,15 @@ export class TransactionService {
     // publishing below — a failure is surfaced rather than thrown.
     // New links are checked first: one that was removed because an entity it
     // names is gone isn't announced, and its projection's hook doesn't run.
+    // biome-ignore lint/suspicious/noExplicitAny: a link between any two types
+    const removed = new Set<Mutual<any, any, any>>();
     const [refreshed] = await Promise.allSettled([
       newLinks.length > 0
-        ? this.mutualService?.refreshNewLinks(newLinks)
+        ? this.mutualService?.refreshNewLinks(newLinks, (link) =>
+            removed.add(link),
+          )
         : undefined,
     ]);
-    const removed = new Set(
-      refreshed.status === 'fulfilled' ? refreshed.value : [],
-    );
     const afterCommitResults = await Promise.allSettled(
       afterCommits
         .filter(({ link }) => !link || !removed.has(link))

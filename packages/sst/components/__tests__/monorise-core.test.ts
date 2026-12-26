@@ -189,14 +189,19 @@ describe("MonoriseCore's dead-letter queue alarms", () => {
     expect(args.threshold).toBe(1);
   });
 
-  it('say when they clear, and not when their metric pauses', () => {
+  it("say when they clear, but a queue's not when its metric pauses", () => {
     new MonoriseCore('core');
 
     const alarms = made.filter((m) => m.kind === 'aws.cloudwatch.MetricAlarm');
     expect(alarms.length).toBeGreaterThan(4);
     for (const { args } of alarms) {
       expect(args.okActions.map(String)).toEqual(args.alarmActions.map(String));
-      expect(args.treatMissingData).toBe('notBreaching');
+      // A queue nobody touches stops reporting, with its messages still in it.
+      expect(args.treatMissingData).toBe(
+        args.metricName === 'ApproximateNumberOfMessagesVisible'
+          ? 'ignore'
+          : 'notBreaching',
+      );
     }
   });
 

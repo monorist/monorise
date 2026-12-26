@@ -34,8 +34,9 @@ type Link = Mutual<any, any, any>;
  * would refresh it until the entity's next change. So each entity is read
  * again, after the write, and its copy rewritten if the data moved on. From
  * then on the replicator finds the link. A link whose entity was deleted
- * meanwhile is removed, and returned, so a caller can leave its creation
- * unannounced. Every link is tried before a failure is thrown.
+ * meanwhile is removed, and given to `onRemoved`, so a caller can leave its
+ * creation unannounced even when another link fails. Every link is tried
+ * before a failure is thrown.
  */
 export const refreshNewLinks = async (
   {
@@ -46,7 +47,8 @@ export const refreshNewLinks = async (
     mutualRepository: Pick<MutualRepository, 'refreshCopy' | 'removeLink'>;
   },
   links: Link[],
-): Promise<Link[]> => {
+  onRemoved?: (link: Link) => void,
+): Promise<void> => {
   // Links made together often share an entity, which is read once.
   const reads = new Map<string, Promise<Entity<EntityType> | undefined>>();
   const latest = (type: EntityType, id: string) => {
@@ -76,7 +78,8 @@ export const refreshNewLinks = async (
       ]);
       if (!entity || !byEntity) {
         await write(() => mutualRepository.removeLink(link));
-        return link;
+        onRemoved?.(link);
+        return;
       }
       const sides = [
         { side: 'entity', entity, copied: link.data },
@@ -92,7 +95,4 @@ export const refreshNewLinks = async (
   );
   const failed = results.find((result) => result.status === 'rejected');
   if (failed) throw failed.reason;
-  return results.flatMap((result) =>
-    result.status === 'fulfilled' && result.value ? [result.value] : [],
-  );
 };

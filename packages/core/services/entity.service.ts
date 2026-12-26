@@ -404,7 +404,7 @@ export class EntityService {
       payload: {
         entityType,
         entityId,
-        // As it was deleted, for a consumer that can no longer read it.
+        // For a consumer that can no longer read it.
         data,
       },
     }).catch(ignoreEventNotSent);

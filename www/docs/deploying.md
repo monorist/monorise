@@ -116,6 +116,7 @@ SST's docs say it minifies functions by default, but as of 4.17 it only does whe
 
 ```ts
 $transform(sst.aws.Function, (args) => {
+  if (args.python) return;
   args.nodejs = $output(args.nodejs).apply((nodejs) => ({
     minify: true,
     ...nodejs,
@@ -123,7 +124,7 @@ $transform(sst.aws.Function, (args) => {
 });
 ```
 
-If your app has functions that don't run on Node.js, leave those out. Minifying shortens class and function names, so check that your code doesn't rely on them, for example by comparing `error.constructor.name`. Stack traces are harder to read too, and logged errors lose their class names, though Core's keep their `code`.
+This follows SST's source and hasn't been tried on a deployed stage, so check a function's size after the first deploy. Leave out functions that don't run on Node.js, as the Python check does. Minifying shortens class and function names, so check that your code doesn't rely on them, for example by comparing `error.constructor.name`. Stack traces are harder to read too, and logged errors lose their class names, though Core's keep their `code`.
 
 ## Debug logging
 
