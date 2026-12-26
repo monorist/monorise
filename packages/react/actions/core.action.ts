@@ -2717,18 +2717,35 @@ const initCoreActions = (
       opts?.forceFetch,
     );
 
+    const entity = value
+      ? readUniqueSlot(dataMap, fieldName, value)
+      : undefined;
+    // The lookup that answered with an entity that no longer holds the value.
+    // Nothing is cached for it, and options written inline run the effect on
+    // every render, so without this it would be asked again without end.
+    const lookup = `${requestKey}?${opts?.customUrl ?? ''}`;
+    const unmatched = useRef<string | undefined>(undefined);
+
     useEffect(() => {
       const forceFetch = takeForce();
+      if (entity || unmatched.current !== lookup) {
+        unmatched.current = undefined;
+      } else if (!forceFetch) {
+        return;
+      }
       if (value) {
         getEntityByUniqueField(entityType, fieldName, value, {
           ...opts,
           forceFetch,
+        }).then((result) => {
+          // One still loading elsewhere has no `data` key: not an answer yet.
+          if ('data' in result && !result.data) unmatched.current = lookup;
         });
       }
-    }, [fieldName, value, entityType, opts, takeForce]);
+    }, [fieldName, value, entityType, opts, takeForce, entity, lookup]);
 
     return {
-      entity: value ? readUniqueSlot(dataMap, fieldName, value) : undefined,
+      entity,
       isLoading,
       error,
       requestKey,
