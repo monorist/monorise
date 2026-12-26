@@ -21,6 +21,13 @@
       "types": "./dist/server.d.ts"
     }
   },
+  "typesVersions": {
+    "*": {
+      "server": [
+        "./dist/server.d.ts"
+      ]
+    }
+  },
   "directories": {
     "lib": "lib"
   },

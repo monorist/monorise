@@ -29,6 +29,12 @@ export type ServerReaderOptions = {
    */
   headers?: HeadersInit;
   /**
+   * The page's URL, such as `request.url`, for an `authenticate`, `caller` or
+   * rule that reads the request's host or protocol. Without it, they come from
+   * the `host` and `x-forwarded-proto` headers.
+   */
+  url?: string | URL;
+  /**
    * The longest to wait for each read, your rules' own reads included. One
    * that takes longer resolves with a `TIMEOUT` error and is left to the
    * browser, so a slow Core can't hold up the page. No limit by default.
@@ -49,7 +55,6 @@ const DROPPED_HEADERS = [
   'content-encoding',
   'content-length',
   'content-type',
-  'host',
   'if-match',
   'if-modified-since',
   'if-none-match',
@@ -64,6 +69,24 @@ const CHANGES_ROUTE =
   // biome-ignore lint/suspicious/noControlCharactersInRegex: URL parsing drops them
   /^$|[/\\?#\u0000-\u001f]|%[0-9a-f]{2}|^\s|\s$|^\.\.?$/i;
 
+// Where the visitor asked for the page, as the proxy's own route would see it.
+const originOf = (headers: Headers, url?: string | URL) => {
+  const protocol = headers.get('x-forwarded-proto')?.split(',')[0].trim();
+  let origin = 'http://localhost';
+  try {
+    origin = new URL(
+      `${protocol || 'http'}://${headers.get('host')?.trim() || 'localhost'}`,
+    ).origin;
+  } catch {
+    // Not a host: nothing more is known.
+  }
+  return url ? new URL(url, origin).origin : origin;
+};
+
+const badGateway = (message: string): { error: ApplicationRequestError } => ({
+  error: { status: 502, code: 'BAD_GATEWAY', message },
+});
+
 /**
  * Reads entities on the server for one page request, and keeps what it read
  * for `ServerDataProvider`, so the page's hooks render with it. Its reads take
@@ -76,6 +99,7 @@ const CHANGES_ROUTE =
  * const reader = createServerReader({
  *   proxy,
  *   headers: request.headers,
+ *   url: request.url,
  *   timeoutMs: 1000,
  * });
  * const { data: team, error } = await reader.getEntity(Entity.TEAM, teamId);
@@ -95,6 +119,7 @@ export const createServerReader = (options: ServerReaderOptions) => {
   const headers = new Headers(options.headers);
   for (const name of DROPPED_HEADERS) headers.delete(name);
   headers.set('accept', 'application/json');
+  const origin = originOf(headers, options.url);
 
   const reads: ServerRead[] = [];
 
@@ -140,14 +165,21 @@ export const createServerReader = (options: ServerReaderOptions) => {
       };
     }
 
-    // The host is never contacted: the proxy reads only the path and query.
+    // The proxy is called directly: nothing is sent to this address.
     const url = new URL(
-      `http://localhost${base}/${segments.map((s) => encodeURIComponent(s as string)).join('/')}`,
+      `${origin}${base}/${segments.map((s) => encodeURIComponent(s as string)).join('/')}`,
     );
     for (const [name, value] of Object.entries(query)) {
       if (value !== undefined) url.searchParams.set(name, String(value));
     }
-    const answer = await ask(url);
+    let answer: Awaited<ReturnType<typeof ask>>;
+    try {
+      answer = await ask(url);
+    } catch (error) {
+      // The answer broke off, or a `handle` of the app's own threw.
+      console.error('[monorise/react/server] A read failed', error);
+      return badGateway('The read failed');
+    }
     if (!answer) {
       return {
         error: {
@@ -168,6 +200,7 @@ export const createServerReader = (options: ServerReaderOptions) => {
     if (response.ok && body && typeof body === 'object') {
       return { data: body as T };
     }
+    if (response.ok) return badGateway('The answer is not JSON');
     const { code, message } = (
       body && typeof body === 'object' ? body : {}
     ) as { code?: unknown; message?: unknown };

@@ -411,6 +411,7 @@ monorise/solid    — Solid signals (createEntities, createMutuals, etc.)
 | Auto-generated .http files | Medium | Low | P1 |
 | Module augmentation cleanup | Low | Low | P1 |
 | Field-level selection (projection) | High | Medium | P2 |
+| Server component support ✅ Done | High | High | P2 |
 | Entity lifecycle hooks | High | Medium | P2 |
 | Typed custom routes | Medium | Medium | P2 |
 | Batch operations | Medium | Medium | P3 |

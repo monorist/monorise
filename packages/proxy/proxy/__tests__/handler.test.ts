@@ -1057,6 +1057,17 @@ describe('a request given up by its caller', () => {
     expect(init?.signal?.aborted ?? false).toBe(stops);
   });
 
+  it('takes a request without a signal, as a polyfill may give', async () => {
+    const plain = new Request('https://app.example.com/api/core/entity/project');
+    Object.defineProperty(plain, 'signal', { value: undefined });
+    coreFetch.mockRejectedValue(new Error('down'));
+    const consoleError = vi.spyOn(console, 'error').mockReturnValue();
+
+    expect((await proxy.handle(plain)).status).toBe(502);
+    expect(consoleError).toHaveBeenCalled();
+    consoleError.mockRestore();
+  });
+
   it('exposes the prefix it serves', () => {
     expect(proxy.basePath).toBe('/api/core');
   });

@@ -403,6 +403,48 @@ describe('ServerDataProvider in the browser', () => {
     expect(calls()).toBe(0);
   });
 
+  it('shows the same list before and after hydration when nested data differs', async () => {
+    const list = async (limit: number, names: string[]) => {
+      const { reader } = makeReader({
+        [`/api/core/entity/team?limit=${limit}`]: {
+          data: names.map((name) => team(name, name)),
+          lastKey: `after-${limit}`,
+        },
+      });
+      await reader.listEntities(TEAM, { limit });
+      return reader.serverData();
+    };
+    const outer = await list(1, ['a']);
+    const inner = await list(3, ['a', 'b', 'c']);
+    const makeTree = ({ actions }: ReturnType<typeof makeApp>) => {
+      const List = () => {
+        const { entities, lastKey } = actions.useEntities(TEAM);
+        return (
+          <p>{`${entities?.map((e) => e.entityId).join('')} ${lastKey}`}</p>
+        );
+      };
+      return (
+        <actions.ServerDataProvider data={outer}>
+          <actions.ServerDataProvider data={inner}>
+            <List />
+          </actions.ServerDataProvider>
+        </actions.ServerDataProvider>
+      );
+    };
+    const html = renderToString(makeTree(makeApp()));
+    const browser = makeApp();
+    const { container, onRecoverableError } = await hydrate(
+      html,
+      makeTree(browser),
+    );
+    await settle();
+
+    expect(html).toBe('<p>a after-1</p>');
+    expect(container.innerHTML).toBe(html);
+    expect(onRecoverableError).not.toHaveBeenCalled();
+    expect(browser.calls()).toBe(0);
+  });
+
   it('fetches what the data leaves out', async () => {
     const { actions, entityService } = makeApp();
     const Name = () => (

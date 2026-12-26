@@ -3525,6 +3525,9 @@ const initCoreActions = (
       getInitialState: () =>
         fillInitial((parent ?? monoriseStore).getInitialState()),
       save: () => {
+        // Effects run from the inside out, but data is rendered from the
+        // outside in. In that order here too, the page stays as it was.
+        parent?.save();
         if (savedServerData.has(data)) return;
         savedServerData.add(data);
         for (const read of data.reads) noteServerRead(read);

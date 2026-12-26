@@ -161,3 +161,75 @@ describe('createServerReader with a real proxy', () => {
     ).toThrow('needs a proxy with a basePath');
   });
 });
+
+describe('createServerReader when an answer fails', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  const read = (handle: () => Response | Promise<Response>) =>
+    createServerReader({
+      proxy: { handle, basePath: '/api/core' },
+    }).getEntity(TEAM, 't1');
+
+  it.each([
+    [
+      'a body that breaks off',
+      () =>
+        new Response(
+          new ReadableStream({
+            start: (stream) => stream.error(new Error('reset')),
+          }),
+        ),
+    ],
+    [
+      'a handle that throws',
+      () => {
+        throw new Error('broken');
+      },
+    ],
+    ['a page instead of JSON', () => new Response('<html>')],
+  ])('resolves with an error for %s', async (_name, handle) => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { data, error } = await read(handle);
+
+    expect(data).toBeUndefined();
+    expect(error).toMatchObject({ status: 502, code: 'BAD_GATEWAY' });
+  });
+});
+
+describe('the request a proxy sees', () => {
+  const seen = async (headers: HeadersInit, url?: string) => {
+    const { handler } = makeReader(answers('Falcons'));
+    await createServerReader({
+      proxy: { handle: handler, basePath: '/api/core' },
+      headers,
+      url,
+    }).getEntity(TEAM, 't1');
+    const request = handler.mock.calls[0][0];
+    return [new URL(request.url).origin, request.headers.get('host')];
+  };
+
+  it('is at the host the visitor asked for', async () => {
+    expect(await seen({ host: 'a.example.com' })).toEqual([
+      'http://a.example.com',
+      'a.example.com',
+    ]);
+    expect(
+      await seen({ host: 'a.example.com', 'x-forwarded-proto': 'https,http' }),
+    ).toEqual(['https://a.example.com', 'a.example.com']);
+  });
+
+  it("is at the page's own URL when that is given", async () => {
+    expect(
+      await seen({ host: 'internal:3000' }, 'https://b.example.com/teams/t1?x'),
+    ).toEqual(['https://b.example.com', 'internal:3000']);
+    expect(await seen({ host: 'a.example.com' }, '/teams/t1')).toEqual([
+      'http://a.example.com',
+      'a.example.com',
+    ]);
+  });
+
+  it('is at localhost when nothing says where', async () => {
+    expect((await seen({}))[0]).toBe('http://localhost');
+    expect((await seen({ host: 'not a host' }))[0]).toBe('http://localhost');
+  });
+});

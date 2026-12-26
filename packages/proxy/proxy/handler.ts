@@ -411,7 +411,7 @@ export const createProxyHandler = <Session = unknown>(
         ...(request.method === 'GET' && { signal: request.signal }),
       });
     } catch (error) {
-      if (request.method !== 'GET' || !request.signal.aborted) {
+      if (request.method !== 'GET' || !request.signal?.aborted) {
         console.error('[monorise/proxy] Monorise Core is unreachable', error);
       }
       return json(502, {

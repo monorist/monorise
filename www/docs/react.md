@@ -150,6 +150,7 @@ export const loader = async ({ request, params }) => {
   const reader = createServerReader({
     proxy,
     headers: request.headers,
+    url: request.url,
     timeoutMs: 1000,
   });
   const [{ data: team }] = await Promise.all([
@@ -180,7 +181,7 @@ Elsewhere, such as in `getServerSideProps`, return `serverData()` as a prop: it'
 
 ### Reads
 
-Each read takes the arguments of the hook it fills, and resolves with `{ data }`, or with `{ error }` when it's refused or not found. A failed read is left out of `serverData()`, and its hook fetches in the browser as usual.
+Each read takes the arguments of the hook it fills, and resolves with `{ data }`, or with `{ error }` when it's refused, not found or fails; it doesn't throw. A failed read is left out of `serverData()`, and its hook fetches in the browser as usual.
 
 | Reader | Fills |
 |---|---|
@@ -193,10 +194,13 @@ Each read takes the arguments of the hook it fills, and resolves with `{ data }`
 
 - **Make a reader for each request.** It holds what that visitor may see, so never keep one in a module.
 - **Everything read is sent to the browser**, as it would be if the hook had fetched it. Use a narrow [API key policy](/api-keys) or a custom route for fields visitors mustn't see.
+- **Never let a shared cache keep these pages.** Their HTML holds one visitor's data, so a CDN that kept it would show it to the next. Send `Cache-Control: private, no-store`, and set no `s-maxage`, unless everything on the page is the same for everyone. Next.js does this for a page that calls `headers()`.
+- **`url` tells your proxy where the page is.** `authenticate`, `caller` and rules see a request at that host and protocol, and with the visitor's headers. Without `url`, as in Next.js, they come from the `host` and `x-forwarded-proto` headers.
 - **Give a tag list the same `params`, in the same order,** as its hook: they are the list's cache key.
 - **The cache still wins.** When a visitor navigates to a page in the browser, a list already loaded stays as it is, as when a hook mounts again, and a cached entity is replaced only by a newer copy. Add `forceFetch: true` to a hook to read again on mount, showing the server's data meanwhile.
 - **Set `timeoutMs`,** or a slow Core holds up the whole page. It limits each read, including the reads your proxy's rules make. A read that takes longer gives a `TIMEOUT` error, and its hook fetches in the browser. Reads made together with `Promise.all` wait together; reads made one after another add up.
 - **Cookies aren't passed on.** If your `authenticate` renews a session by answering with `Set-Cookie`, do that in the loader or middleware too.
+- **Providers can be nested,** as when a layout and its page both read. If both read the same list, the outer one's is shown to both, so read it in one place, with the larger limit.
 - **A `handle` of your own** around the proxy's is given as `{ ...proxy, handle }`.
 
 ### What the server can't know
