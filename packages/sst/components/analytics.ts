@@ -69,7 +69,8 @@ export type AnalyticsArgs = {
   /** Scheduled Iceberg tables refreshed over a trailing time window. */
   models?: Record<string, {
     sql: string;
-    schedule: string;
+    /** As EventBridge Scheduler takes it, e.g. `cron(0 1 * * ? *)`. */
+    schedule: `rate(${string})` | `cron(${string})` | `at(${string})`;
     partitionColumn: string;
     lookbackDays?: number;
   }>;

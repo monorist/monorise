@@ -21,9 +21,10 @@
     "lib": "lib"
   },
   "scripts": {
-    "build": "tsup && tsc --emitDeclarationOnly --outDir dist || true",
+    "build": "tsup && tsc --emitDeclarationOnly --outDir dist",
     "dev": "tsup --watch",
-    "test": "vitest run"
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
   },
   "keywords": [],
   "author": "",

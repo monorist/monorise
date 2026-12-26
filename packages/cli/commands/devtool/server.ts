@@ -237,7 +237,11 @@ export function createDevtoolServer(options: DevtoolServerOptions) {
       keys: staticKey ? [staticKey] : [],
     }),
   };
-  let active = {
+  let active: {
+    stage: DevtoolStageSummary;
+    connection: DevtoolConnections['initialConnection'];
+    keyId?: string;
+  } = {
     stage: connections.initialStage,
     connection: connections.initialConnection,
     keyId: connections.initialConnection.keys[0]?.id,

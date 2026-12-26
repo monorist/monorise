@@ -16,7 +16,8 @@
   "scripts": {
     "build": "tsup && chmod +x dist/cli.js && mkdir -p dist/templates && cp -r templates/files dist/templates/files",
     "dev": "tsup --watch",
-    "test": "tsx --test commands/**/*.test.ts"
+    "test": "tsx --test commands/**/*.test.ts",
+    "typecheck": "tsc --noEmit"
   },
   "keywords": [],
   "author": "",

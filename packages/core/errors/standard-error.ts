@@ -66,6 +66,8 @@ export class StandardError extends Error {
   public code: string;
   public lastError?: object | null;
   public context?: string | null;
+  /** Which of a transaction's operations it refused, counted from 0. */
+  public operationIndex?: number;
 
   constructor(
     errorCode: string,
@@ -88,6 +90,9 @@ export class StandardError extends Error {
     return {
       code: this.code,
       message: this.message,
+      ...(this.operationIndex !== undefined && {
+        operationIndex: this.operationIndex,
+      }),
     };
   }
 }
@@ -124,4 +129,5 @@ export const StandardErrorCode = {
   UNIQUE_VALUE_EXISTS: 'UNIQUE_VALUE_EXISTS',
 } as const;
 
-export type StandardErrorCode = typeof StandardErrorCode[keyof typeof StandardErrorCode];
+export type StandardErrorCode =
+  (typeof StandardErrorCode)[keyof typeof StandardErrorCode];

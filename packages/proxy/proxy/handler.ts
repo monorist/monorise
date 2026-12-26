@@ -183,7 +183,7 @@ type Prepared<Session> = {
  *   authenticate: (request) => readSession(request),
  *   caller: ({ session }) => session?.type ?? 'public',
  *   callers: {
- *     hirer: { apiKey: process.env.HIRER_API_KEY, rules: hirerRules },
+ *     seller: { apiKey: process.env.SELLER_API_KEY, rules: sellerRules },
  *     public: { apiKey: process.env.PUBLIC_API_KEY, rules: publicRules },
  *   },
  * });

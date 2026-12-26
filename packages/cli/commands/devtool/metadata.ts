@@ -104,7 +104,8 @@ function innerSchema(schema: ZodLike): ZodLike | undefined {
   return (
     def.innerType ??
     def.schema ??
-    def.type ??
+    // Zod 4 has the type's name here, not an inner schema.
+    (typeof def.type === 'string' ? undefined : def.type) ??
     def.out ??
     def.output ??
     def.getter?.()

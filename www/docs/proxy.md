@@ -176,7 +176,7 @@ Rules are written against operations, not URLs, so a different request shape can
 - **A relationship read can be a get.** A relationship `read` covers a single get (`GET /mutual/:by/:byId/:type/:id`) as well as a listing, and a get has its `entityId` and no `limit`, so let it through first: `read: (op) => op.entityId !== undefined || (op.limit !== undefined && op.limit <= 50)`. A chain query (`chainEntityQuery`) has no way through that rule: Core reads every hop in full, so each hop's `read` has neither `entityId` nor `limit`, and its first hop looks like an uncapped listing. A rule that caps a relationship's listings therefore also refuses chain queries through it.
 - **A range is the range Core reads.** An entity listing has `start` and `end` only when both are non-empty and it isn't a search: Core ignores a lone `start` or `end` there and lists as if neither were sent, and a search reads every match. A tag listing can have either one alone, which Core reads as from `start` or up to `end`. So a rule that limits a listing's range should require the ends it relies on.
 - **`lastKey` can't move a read.** Rules can't decode it, and needn't: DynamoDB refuses a `lastKey` from another tag, group, range, `byEntityId` or entity type, so a page can't continue outside the read the rule approved.
-- **One refusal refuses the whole request.** In a transaction, the 403 names the `operationIndex`, as Core does.
+- **One refusal refuses the whole request.** In a transaction, the 403 names the `operationIndex`, as Core's own refusal of an operation does.
 
 ### How a rule is found
 

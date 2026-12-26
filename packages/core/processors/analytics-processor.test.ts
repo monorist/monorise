@@ -16,6 +16,9 @@ const manifest = {
   ],
 };
 
+// A Lambda event has seconds where the SDK's type has a Date.
+const seconds = (value: number) => value as unknown as Date;
+
 function image(entityType: string, data: Record<string, unknown>) {
   return {
     PK: { S: `${entityType}#one` }, SK: { S: '#METADATA#' }, entityType: { S: entityType },
@@ -40,11 +43,11 @@ describe('analytics stream processor', () => {
     process.env.ANALYTICS_OMIT_FIELDS = JSON.stringify(['passwordHash']);
     send.mockResolvedValue({ RequestResponses: [{}] });
 
-    const result = await handler({} as never)({ Records: [{ eventID: 'event-1', eventName: 'MODIFY', dynamodb: { SequenceNumber: '42', ApproximateCreationDateTime: 1735689600, OldImage: image('participant', { passwordHash: 'old', name: 'Ada' }), NewImage: image('participant', { passwordHash: 'new', name: 'Grace' }) } }] });
+    const result = await handler({} as never)({ Records: [{ eventID: 'event-1', eventName: 'MODIFY', dynamodb: { SequenceNumber: '42', ApproximateCreationDateTime: seconds(1735689600), OldImage: image('participant', { passwordHash: 'old', name: 'Ada' }), NewImage: image('participant', { passwordHash: 'new', name: 'Grace' }) } }] });
 
     expect(result.batchItemFailures).toEqual([]);
     const command = send.mock.calls[0][0] as PutRecordBatchCommand;
-    const event = JSON.parse((command.input as { Records: { Data: Buffer }[] }).Records[0].Data.toString());
+    const event = JSON.parse((command.input as unknown as { Records: { Data: Buffer }[] }).Records[0].Data.toString());
     expect(event).toMatchObject({ event_id: 'event-1', idempotency_key: 'event-1', ordering_key: '42', operation: 'MODIFY', path: 'entities/participant/event_date=2025-01-01' });
     expect(JSON.parse(event.before).data).toEqual({ name: 'Ada' });
     expect(JSON.parse(event.after).data).toEqual({ name: 'Grace' });
@@ -58,12 +61,12 @@ describe('analytics stream processor', () => {
 
     const result = await handler({} as never)({ Records: [
       { eventID: 'ignored', eventName: 'INSERT', dynamodb: { SequenceNumber: '1', NewImage: { PK: { S: 'participant#one' }, SK: { S: 'LIST#participant' } } } },
-      { eventID: 'event-2', eventName: 'INSERT', dynamodb: { SequenceNumber: '2', ApproximateCreationDateTime: 1735693200, NewImage: image('hourly', { name: 'Ada' }) } },
+      { eventID: 'event-2', eventName: 'INSERT', dynamodb: { SequenceNumber: '2', ApproximateCreationDateTime: seconds(1735693200), NewImage: image('hourly', { name: 'Ada' }) } },
     ] });
 
     expect(result.batchItemFailures).toEqual([]);
     const command = send.mock.calls[1][0] as PutRecordBatchCommand;
-    const event = JSON.parse((command.input as { Records: { Data: Buffer }[] }).Records[0].Data.toString());
+    const event = JSON.parse((command.input as unknown as { Records: { Data: Buffer }[] }).Records[0].Data.toString());
     expect(event.path).toBe('entities/hourly/event_date=2025-01-01/event_hour=01');
   });
 
@@ -73,10 +76,10 @@ describe('analytics stream processor', () => {
     process.env.ANALYTICS_OMIT_FIELDS = '[]';
     send.mockResolvedValue({ RequestResponses: [{}] });
 
-    await handler({} as never)({ Records: [{ eventID: 'event-3', eventName: 'REMOVE', dynamodb: { SequenceNumber: '3', ApproximateCreationDateTime: 1735689600, OldImage: image('participant', { name: 'Ada' }) } }] });
+    await handler({} as never)({ Records: [{ eventID: 'event-3', eventName: 'REMOVE', dynamodb: { SequenceNumber: '3', ApproximateCreationDateTime: seconds(1735689600), OldImage: image('participant', { name: 'Ada' }) } }] });
 
     const command = send.mock.calls[2][0] as PutRecordBatchCommand;
-    const event = JSON.parse((command.input as { Records: { Data: Buffer }[] }).Records[0].Data.toString());
+    const event = JSON.parse((command.input as unknown as { Records: { Data: Buffer }[] }).Records[0].Data.toString());
     expect(event).toMatchObject({ operation: 'REMOVE' });
     expect(JSON.parse(event.before).data).toEqual({ name: 'Ada' });
     expect(event.after).toBeUndefined();
