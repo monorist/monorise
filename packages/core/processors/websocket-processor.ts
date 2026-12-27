@@ -321,12 +321,22 @@ export const $default =
       return { statusCode: 400, body: 'Invalid message' };
     }
 
-    let message: ClientMessage;
+    let parsed: unknown;
     try {
-      message = JSON.parse(event.body) as ClientMessage;
+      parsed = JSON.parse(event.body);
     } catch {
       return { statusCode: 400, body: 'Invalid JSON' };
     }
+    // Valid JSON that isn't an object (null, a string, an array) is no
+    // message, and has no `id` for a reply.
+    if (
+      typeof parsed !== 'object' ||
+      parsed === null ||
+      Array.isArray(parsed)
+    ) {
+      return { statusCode: 400, body: 'Invalid message' };
+    }
+    const message = parsed as ClientMessage;
 
     const wsRepo = container.websocketRepository;
     const wsEndpoint = getWsEndpoint();

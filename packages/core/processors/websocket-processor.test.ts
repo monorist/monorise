@@ -570,3 +570,31 @@ describe('$default replying to a sender that is gone', () => {
     expect(error).toHaveBeenCalledWith('Error handling message:', failure);
   });
 });
+
+// A frame that's valid JSON but not an object (`null`, a string, an array, a
+// number) is no message. Reading `message.id` off `null` used to throw again
+// in the error path, failing the invocation instead of answering it.
+describe('$default with a frame that is not a JSON object', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it.each(['null', '"text"', '[]', '5', 'true'])(
+    'answers 400 to %s without throwing or replying',
+    async (body) => {
+      const post = vi
+        .spyOn(ApiGatewayManagementApiClient.prototype, 'send')
+        .mockResolvedValue({} as never);
+      const repo = { getConnection: vi.fn() };
+
+      const result = await $default({ websocketRepository: repo } as never)({
+        requestContext: { connectionId: 'conn-1' },
+        body,
+      } as never);
+
+      expect(result).toEqual({ statusCode: 400, body: 'Invalid message' });
+      expect(repo.getConnection).not.toHaveBeenCalled();
+      expect(post).not.toHaveBeenCalled();
+    },
+  );
+});
