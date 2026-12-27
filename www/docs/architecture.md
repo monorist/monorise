@@ -216,3 +216,5 @@ The records were small. Larger records, longer lists and custom routes that do m
 The replication indexes (`R1PK/R2PK`) support fast updates of denormalized items when entity data changes. An item is in an index only if it has both of that index's keys. A mutual's two directional lookups carry `R2PK`, which names the mutual they belong to, but not `R2SK`, so writing them doesn't also write the mutual index. When a mutual is removed, the replication processor finds them by key. An entity's list, unique-field and search rows work the same way: they carry `R1PK`, which names their entity, but not `R1SK`.
 
 Both indexes project only keys, so refreshing a copy's data doesn't write an index.
+
+When an entity is removed, the replication processor deletes its copies. Its record can run again later, when Lambda retries it or a record before it in its batch, and by then an entity may have been created again under the same id. The processor then reads that entity's `createdAt` and deletes only rows created before it, so the new entity keeps its list, unique-field, email, search, tag and relationship rows.

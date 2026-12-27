@@ -182,6 +182,8 @@ Fields listed in `uniqueFields` are enforced at the database level. If you try t
 
 Deleting an entity frees its unique values in the same transaction, so another entity can take one straight away. This applies to `DELETE /entity/...` and to a transaction's `deleteEntity`. If another request writes one of those values at the same moment, `DELETE /entity/...` answers `409 TRANSACTION_CONFLICT`; retrying is safe.
 
+An entity created again under a deleted entity's id keeps its unique values, and its other copies, when the replication processor cleans up after the delete later, for example on a retry. Rows created at or after the new entity's `createdAt` are taken as its own. If the create sets a `createdAt` earlier than the delete, a row of the deleted entity that an earlier clean-up missed can stay too.
+
 ```ts
 const config = createEntityConfig({
   name: 'user',

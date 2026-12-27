@@ -264,4 +264,53 @@ describe("an entity's copies and the replication index", () => {
     expect(onIndexes.length).toBeGreaterThanOrEqual(5);
     expect(onIndexes.flat()).toEqual([]);
   });
+
+  it('keeps a field set to null in every copy, as the entity does', async () => {
+    const id = await create('jay');
+    await change(id, { city: null });
+    await change(id, { username: 'jay2', role: null });
+
+    const { data } = (await get(mainKey(id))) as Row;
+    expect(data.M?.city).toEqual({ NULL: true });
+    expect(data.M?.role).toEqual({ NULL: true });
+    for (const Key of [listKey(id), uniqueKey('jay2')]) {
+      expect((await get(Key))?.data).toEqual(data);
+    }
+  });
+
+  // The change's unique-value row copies the entity as read before the
+  // change committed. A write that started earlier, so has an earlier stamp,
+  // can commit in between.
+  it('makes a unique row a change wrote match the entity, after a write that landed during the change', async () => {
+    const id = await create('kit');
+    const old = await get(mainKey(id));
+    const repo = container.entityRepository;
+    const started = Date.now();
+    const read = repo.getEntity.bind(repo);
+    const spy = vi
+      .spyOn(repo, 'getEntity')
+      .mockImplementationOnce(async (...args) => {
+        const entity = await read(...args);
+        await repo.updateEntity(USER, id, {
+          data: { city: null } as never,
+          updatedAt: new Date(started + 10).toISOString(),
+        });
+        return entity;
+      });
+    try {
+      await repo.updateEntity(USER, id, {
+        data: { username: 'kit2' } as never,
+        updatedAt: new Date(started + 20).toISOString(),
+      });
+    } finally {
+      spy.mockRestore();
+    }
+    const entity = (await get(mainKey(id))) as Row;
+    expect(entity.data.M?.city).toEqual({ NULL: true });
+
+    await replicate('MODIFY', id, old, entity);
+    const row = await get(uniqueKey('kit2'));
+    expect(row?.data).toEqual(entity.data);
+    expect(row?.updatedAt).toEqual(entity.updatedAt);
+  });
 });

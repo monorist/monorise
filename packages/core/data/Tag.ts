@@ -239,6 +239,10 @@ export class TagRepository extends Repository {
               tagName,
               group,
               sortValue,
+              // As the tag row's: which entity under the id it was written
+              // for, when one is created again after a delete. No
+              // updatedAt, so the replicator doesn't copy data here.
+              createdAt: tag.createdAt,
             },
             { removeUndefinedValues: true },
           ),

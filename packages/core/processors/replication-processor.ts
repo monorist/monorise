@@ -48,15 +48,16 @@ const queryPages = async (
   return items;
 };
 
+const copyKey = ({ PK, SK }: Record<string, AttributeValue>) =>
+  JSON.stringify([PK?.S, SK?.S]);
+
 /** `items`, and those of `others` that aren't among them. */
 const withMissing = (
   items: Record<string, AttributeValue>[],
   others: Record<string, AttributeValue>[],
 ) => {
-  const key = ({ PK, SK }: Record<string, AttributeValue>) =>
-    JSON.stringify([PK?.S, SK?.S]);
-  const found = new Set(items.map(key));
-  return [...items, ...others.filter((other) => !found.has(key(other)))];
+  const found = new Set(items.map(copyKey));
+  return [...items, ...others.filter((other) => !found.has(copyKey(other)))];
 };
 
 /**
@@ -88,15 +89,15 @@ const isWebSocketRecord = (pk?: string) => /^(CONN|TICKET)#/.test(pk ?? '');
 /**
  * The keys of an entity's list and unique-value rows, which aren't in
  * ENTITY_REPLICATION_INDEX (nor are its search rows, see
- * `searchRowsToReplicate`). For a change, leaves out a unique value it
- * brought: that row was written with it, already up to date.
+ * `searchRowsToReplicate`), by its latest data in the record. `brought`: of
+ * those, the rows of unique values a change brought.
  */
 const entityCopyKeys = (
   container: DependencyContainer,
   record: DynamoDBStreamEvent,
   pk: string,
-): Record<string, AttributeValue>[] => {
-  if (isWebSocketRecord(pk)) return [];
+): { keys: Record<string, AttributeValue>[]; brought: Set<string> } => {
+  if (isWebSocketRecord(pk)) return { keys: [], brought: new Set() };
 
   const dataOf = (image?: Record<string, AttributeValue>) =>
     (image?.data ? unmarshall({ data: image.data }).data : undefined) as
@@ -104,20 +105,52 @@ const entityCopyKeys = (
       | undefined;
   const oldData = dataOf(record.dynamodb?.OldImage);
   const newData = dataOf(record.dynamodb?.NewImage);
-  const data = newData
-    ? Object.fromEntries(
-        Object.entries(newData).filter(
-          ([field, value]) => !oldData || oldData[field] === value,
-        ),
-      )
-    : oldData;
 
   const [entityType, ...entityId] = pk.split('#');
-  return container.entityRepository.copyKeys(
-    entityType as unknown as EntityType,
-    entityId.join('#'),
-    data,
-  );
+  const keysOf = (data?: Record<string, unknown>) =>
+    container.entityRepository.copyKeys(
+      entityType as unknown as EntityType,
+      entityId.join('#'),
+      data,
+    );
+  const changed =
+    newData && oldData
+      ? Object.fromEntries(
+          Object.entries(newData).filter(
+            ([field, value]) => oldData[field] !== value,
+          ),
+        )
+      : {};
+  return {
+    keys: keysOf(newData ?? oldData),
+    brought: new Set(
+      keysOf(changed)
+        .filter(({ PK }) => PK.S?.startsWith('UNIQUE#'))
+        .map(copyKey),
+    ),
+  };
+};
+
+/**
+ * When the removed entity's id holds an entity again, that entity's
+ * createdAt. A removal's record can run again after the entity was created
+ * anew under the same id: Lambda retries it, or the batch from a record
+ * before it. The new entity's rows have the same R1PK as the removed one's,
+ * but were created at or after it was.
+ */
+const recreatedAt = async (
+  dynamodbClient: DynamoDB,
+  TableName: string,
+  { PK, SK }: Record<string, AttributeValue>,
+): Promise<string | undefined> => {
+  const { Item } = await dynamodbClient.getItem({
+    TableName,
+    Key: { PK, SK },
+    ConsistentRead: true,
+    ProjectionExpression: '#createdAt',
+    ExpressionAttributeNames: { '#createdAt': 'createdAt' },
+  });
+  return Item?.createdAt?.S;
 };
 
 const itemKey = ({ dynamodb }: DynamoDBStreamEvent) => {
@@ -220,11 +253,12 @@ export const handler =
               : ENTITY_REPLICATION_INDEX,
             ...queryExpression,
           });
+          const copies = isEntity
+            ? entityCopyKeys(container, record, modifiedItem.PK.S as string)
+            : { keys: [], brought: new Set<string>() };
           const toBeReplicatedItems = withMissing(listedItems, [
             ...searchRowsToReplicate(container, record),
-            ...(isEntity
-              ? entityCopyKeys(container, record, modifiedItem.PK.S as string)
-              : []),
+            ...copies.keys,
           ]);
           errorContext.toBeReplicatedItems = toBeReplicatedItems;
 
@@ -236,6 +270,13 @@ export const handler =
                 SK: item.SK,
               },
               ...updateExpession,
+              // The change wrote this row itself, with the stamp it gave the
+              // item, but from the item as read before it committed. A write
+              // with an earlier stamp can commit in between: the row then
+              // lacks it, so it takes the item's data at the same stamp.
+              ...(copies.brought.has(copyKey(item)) && {
+                ConditionExpression: '#updatedAt <= :updatedAt AND #RPK = :RPK',
+              }),
             };
 
             return dynamodbClient.updateItem(updateParams);
@@ -302,8 +343,20 @@ export const handler =
             ...linkKeys,
             ...(isEntity
               ? entityCopyKeys(container, record, removedKeys.PK.S as string)
+                  .keys
               : []),
           ]);
+
+          // Rows created at or after an entity now under the id are that
+          // entity's, and stay. Without one, every row goes, as before.
+          const since =
+            isEntity && !isWebSocketRecord(removedKeys.PK.S)
+              ? await recreatedAt(dynamodbClient, TableName, removedKeys)
+              : undefined;
+          const isRecreated = (createdAt?: AttributeValue) =>
+            since !== undefined &&
+            createdAt?.S !== undefined &&
+            createdAt.S >= since;
 
           // The relationships of a removed entity go with it. The index
           // doesn't say which they are, so that's read from the entity's row
@@ -321,9 +374,12 @@ export const handler =
                 TableName,
                 Key: { PK, SK },
                 ConsistentRead: true,
-                ProjectionExpression: 'R1PK, R2PK',
+                ProjectionExpression: 'R1PK, R2PK, #createdAt',
+                ExpressionAttributeNames: { '#createdAt': 'createdAt' },
               });
-              return Item?.R1PK?.S === removedKeys.PK.S
+              // A relationship of the entity now under the id stays.
+              return Item?.R1PK?.S === removedKeys.PK.S &&
+                !isRecreated(Item?.createdAt)
                 ? Item?.R2PK?.S
                 : undefined;
             }),
@@ -342,7 +398,9 @@ export const handler =
 
           // Found through the index, which can lag: a row only while it still
           // belongs to the removed item. A UNIQUE# row freed by the delete
-          // may already be another entity's, and must stay theirs.
+          // may already be another entity's, and must stay theirs. A row with
+          // no createdAt string goes: Core writes one on every row of an
+          // entity's, so it's from an older version.
           const replicaDeletes = itemsToDelete.map((item) =>
             dynamodbClient.deleteItem({
               TableName,
@@ -350,9 +408,21 @@ export const handler =
                 PK: item.PK,
                 SK: item.SK,
               },
-              ConditionExpression: '#RPK = :RPK',
-              ExpressionAttributeNames: { '#RPK': targetRPK },
-              ExpressionAttributeValues: { ':RPK': removedKeys.PK },
+              ConditionExpression:
+                since === undefined
+                  ? '#RPK = :RPK'
+                  : '#RPK = :RPK AND (attribute_not_exists(#createdAt) OR NOT attribute_type(#createdAt, :string) OR #createdAt < :since)',
+              ExpressionAttributeNames: {
+                '#RPK': targetRPK,
+                ...(since !== undefined && { '#createdAt': 'createdAt' }),
+              },
+              ExpressionAttributeValues: {
+                ':RPK': removedKeys.PK,
+                ...(since !== undefined && {
+                  ':string': { S: 'S' },
+                  ':since': { S: since },
+                }),
+              },
             }),
           );
           const deleteResults = await Promise.allSettled(replicaDeletes);

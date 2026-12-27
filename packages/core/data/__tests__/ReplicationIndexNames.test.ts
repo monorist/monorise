@@ -16,6 +16,20 @@ import { DependencyContainer } from '../../services/DependencyContainer';
 const USER = MockEntityType.USER as unknown as EntityType;
 const PRODUCT = MockEntityType.PRODUCT as unknown as EntityType;
 
+// Under a full test run's load, LocalStack now and then answers a request
+// with an internal error ("unknown error, exception or failure"), as
+// DynamoDB can with a 500. Clients retry those.
+const isInternalError = (err: unknown) => {
+  const { name, $metadata } = (err ?? {}) as {
+    name?: string;
+    $metadata?: { httpStatusCode?: number };
+  };
+  return (
+    ($metadata?.httpStatusCode ?? 0) >= 500 ||
+    /^Internal(ServerError|Failure)$/.test(name ?? '')
+  );
+};
+
 const setup = (indexes: 'earlier' | 'none') => {
   const tableName = getTableName();
   const client = createDynamoDbClient();
@@ -84,13 +98,18 @@ const setup = (indexes: 'earlier' | 'none') => {
 };
 
 describe('a table whose indexes have their earlier names and projection', () => {
-  const { container, get, renamedUser, replicate } = setup('earlier');
+  const { tableName, client, container, get, renamedUser, replicate } =
+    setup('earlier');
 
   it('refreshes and removes copies', async () => {
     const { pk, record, linkedName } = await renamedUser('ann');
     expect((await replicate(record)).batchItemFailures).toEqual([]);
     expect(await linkedName()).toBe('after');
 
+    await client.deleteItem({
+      TableName: tableName,
+      Key: record.dynamodb.Keys,
+    });
     const removal = {
       eventName: 'REMOVE',
       dynamodb: { ...record.dynamodb, OldImage: record.dynamodb.NewImage },
@@ -123,33 +142,53 @@ describe('a table whose indexes are being replaced', () => {
     for (const log of logs) log.mockRestore();
     expect(await linkedName()).toBe('before');
 
-    await client.updateTable({
-      TableName: tableName,
-      AttributeDefinitions: ['PK', 'SK', 'R1PK', 'R1SK'].map(
-        (AttributeName) => ({ AttributeName, AttributeType: 'S' }),
-      ),
-      GlobalSecondaryIndexUpdates: [
-        {
-          Create: {
-            IndexName: ENTITY_REPLICATION_INDEX,
-            KeySchema: [
-              { AttributeName: 'R1PK', KeyType: 'HASH' },
-              { AttributeName: 'R1SK', KeyType: 'RANGE' },
-            ],
-            Projection: { ProjectionType: 'KEYS_ONLY' },
-          },
-        },
-      ],
-    });
+    const indexes = async () =>
+      (await client.describeTable({ TableName: tableName })).Table
+        ?.GlobalSecondaryIndexes ?? [];
+    // Tried again after an internal error, unless that request made the
+    // index all the same.
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await client.updateTable({
+          TableName: tableName,
+          AttributeDefinitions: ['PK', 'SK', 'R1PK', 'R1SK'].map(
+            (AttributeName) => ({ AttributeName, AttributeType: 'S' }),
+          ),
+          GlobalSecondaryIndexUpdates: [
+            {
+              Create: {
+                IndexName: ENTITY_REPLICATION_INDEX,
+                KeySchema: [
+                  { AttributeName: 'R1PK', KeyType: 'HASH' },
+                  { AttributeName: 'R1SK', KeyType: 'RANGE' },
+                ],
+                Projection: { ProjectionType: 'KEYS_ONLY' },
+              },
+            },
+          ],
+        });
+        break;
+      } catch (err) {
+        if (!isInternalError(err) || attempt === 5) throw err;
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        if ((await indexes()).length > 0) break;
+      }
+    }
     await vi.waitFor(
       async () => {
-        const { Table } = await client.describeTable({ TableName: tableName });
-        expect(Table?.GlobalSecondaryIndexes?.[0].IndexStatus).toBe('ACTIVE');
+        expect((await indexes())[0]?.IndexStatus).toBe('ACTIVE');
       },
       { timeout: 20000, interval: 250 },
     );
 
-    expect((await replicate(record)).batchItemFailures).toEqual([]);
+    // Lambda retries a failed record until it goes through. A retry can
+    // also fail on an internal error, and is tried again, as it would be.
+    await vi.waitFor(
+      async () => {
+        expect((await replicate(record)).batchItemFailures).toEqual([]);
+      },
+      { timeout: 10000, interval: 500 },
+    );
     expect(await linkedName()).toBe('after');
-  }, 30000);
+  }, 60000);
 });

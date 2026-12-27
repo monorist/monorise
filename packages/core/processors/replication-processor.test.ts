@@ -31,6 +31,8 @@ describe('replication processor — removing an entity', () => {
           },
         ],
       }),
+      // No entity under the id since.
+      getItem: vi.fn().mockResolvedValue({}),
       deleteItem: vi.fn().mockResolvedValue({}),
     };
     const container = {
@@ -57,6 +59,51 @@ describe('replication processor — removing an entity', () => {
         ConditionExpression: '#RPK = :RPK',
         ExpressionAttributeNames: { '#RPK': 'R1PK' },
         ExpressionAttributeValues: { ':RPK': { S: 'user#u1' } },
+      }),
+    );
+  });
+
+  // A retried removal can run after the entity was created again under the
+  // same id. Its rows were created at or after it was.
+  it('keeps the rows of an entity created again under the id', async () => {
+    const since = '2026-01-02T00:00:00.000Z';
+    const dynamodbClient = {
+      query: vi.fn().mockResolvedValue({ Items: [] }),
+      getItem: vi.fn().mockResolvedValue({ Item: { createdAt: { S: since } } }),
+      deleteItem: vi.fn().mockResolvedValue({}),
+    };
+    const result = await handler({
+      coreTable: 'table',
+      dynamodbClient,
+      entityRepository,
+    } as unknown as DependencyContainer)({
+      Records: [
+        {
+          eventName: 'REMOVE',
+          dynamodb: {
+            Keys: { PK: { S: 'user#u1' }, SK: { S: '#METADATA#' } },
+          },
+        },
+      ],
+    } as never);
+
+    expect(result.batchItemFailures).toEqual([]);
+    expect(dynamodbClient.getItem).toHaveBeenCalledWith(
+      expect.objectContaining({
+        Key: { PK: { S: 'user#u1' }, SK: { S: '#METADATA#' } },
+        ConsistentRead: true,
+      }),
+    );
+    expect(dynamodbClient.deleteItem).toHaveBeenCalledWith(
+      expect.objectContaining({
+        Key: { PK: { S: LIST_ROW }, SK: { S: 'user#u1' } },
+        ConditionExpression:
+          '#RPK = :RPK AND (attribute_not_exists(#createdAt) OR NOT attribute_type(#createdAt, :string) OR #createdAt < :since)',
+        ExpressionAttributeValues: {
+          ':RPK': { S: 'user#u1' },
+          ':string': { S: 'S' },
+          ':since': { S: since },
+        },
       }),
     );
   });
