@@ -30,7 +30,9 @@ export class UpsertEntityController {
       const mutual = entityConfig.mutual;
       const mutualSchema = mutual?.mutualSchema;
 
-      if (!entitySchema || !mutualSchema) {
+      // A type with no relationships has no mutualSchema, and is upserted
+      // like any other: only its entity fields are validated and written.
+      if (!entitySchema) {
         throw new StandardError(
           StandardErrorCode.INVALID_ENTITY_TYPE,
           'Invalid entity type',
@@ -88,16 +90,15 @@ export class UpsertEntityController {
             })
         : false;
 
-      // Falls back to mutualSchema (already confirmed defined above) if
-      // effectiveMutualSchema somehow wasn't computed — it never actually
-      // is in practice, since createEntityConfig always derives it from
-      // the same mutualSchema this controller already checked.
+      // Falls back to mutualSchema if effectiveMutualSchema somehow wasn't
+      // computed — it never is in practice, since createEntityConfig always
+      // derives it from the same mutualSchema.
       const effectiveMutualSchema = isCreate
         ? (entityConfig.effectiveMutualSchema ?? mutualSchema)
         : mutualSchema;
 
       const parsedEntityPayload = entitySchema.parse(body);
-      const parsedMutualPayload = effectiveMutualSchema.parse(body);
+      const parsedMutualPayload = effectiveMutualSchema?.parse(body);
 
       const entity = await this.entityRepository.upsertEntity(
         entityType,
@@ -158,7 +159,8 @@ export class UpsertEntityController {
       if (
         err instanceof StandardError &&
         (err.code === StandardErrorCode.EMAIL_EXISTS ||
-          err.code === StandardErrorCode.INVALID_ENTITY_ID)
+          err.code === StandardErrorCode.INVALID_ENTITY_ID ||
+          err.code === StandardErrorCode.INVALID_ENTITY_TYPE)
       ) {
         c.status(httpStatus.BAD_REQUEST);
         return c.json({

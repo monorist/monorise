@@ -789,9 +789,12 @@ export class MutualRepository extends Repository {
         errorCode: (err as any)?.code,
         isStandardError: err instanceof StandardError,
       });
+      // As deleteMutual: no live link answers MUTUAL_NOT_FOUND, whether the
+      // read before the write found none or the write's condition failed.
       if (
         err instanceof StandardError &&
-        err.code === StandardErrorCode.CONDITIONAL_CHECK_FAILED
+        (err.code === StandardErrorCode.CONDITIONAL_CHECK_FAILED ||
+          err.code === StandardErrorCode.MUTUAL_IS_UNDEFINED)
       ) {
         throw new StandardError(
           StandardErrorCode.MUTUAL_NOT_FOUND,
