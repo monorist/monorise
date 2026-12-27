@@ -66,11 +66,17 @@ The `forceFetch` option works on `useEntities`, `useEntity`, `useEntityByUniqueF
 `refetchAfterMs` works on the same hooks. When a component mounts, or what its hook reads changes, the hook reads again if the cached data was read from the server at least that many milliseconds ago, showing the cached data meanwhile. Without it, a hook reads once and keeps the data until `refetch()`. `forceFetch: true` reads again whatever the age.
 
 - **It isn't a timer.** Nothing is read while the component stays mounted, however old the data gets. For data that must follow changes, use [`useEntityFeed`](/websocket#entity-feed).
-- **The age is the data's, not the hook's.** Components reading the same data share it: a read by one, or a `refetch()`, makes it fresh for all, and each applies its own `refetchAfterMs`.
+- **The age is the data's, not the hook's.** Components reading the same data share it: a read by one, or a `refetch()`, makes it fresh for all, and each applies its own `refetchAfterMs`. So one that stays mounted without the option doesn't stop another from reading again when it mounts.
 - **What counts as a read:** for a list, reading its first page, not `listMore()`. For an entity, any copy the server sent: a read, a list it was in, an answer to a write or a live update. Local changes such as `updateLocalEntity` don't count.
-- **A list answers for its rows.** When a list and its rows mount together, only the list is read. A row reads itself if the list no longer holds it.
+- **A list answers for its rows.** When a list and its rows mount together, only the list is read. An entity the list no longer holds is dropped from the cache if the page read covers its ID; other rows read themselves.
 - **If the read fails,** the cached data stays, and a mount tries again once `refetchAfterMs` has passed since. `refetch()` still reads at once. Don't pass `0`, or `forceFetch`, to a component that gets unmounted while its own data loads: each load mounts it again, so it reads without end.
-- **A list is read again as `refetch()` does.** So `useMutuals` and `useTaggedEntities` go back to page one, and `useEntities` doesn't drop entities deleted elsewhere.
+- **A list is read again as `refetch()` does.** So `useMutuals` and `useTaggedEntities` go back to page one, and `useEntities` drops [entities deleted elsewhere](#deleted-entities).
+
+### Deleted entities
+
+- **Deleted by another client:** when `useEntities` reads its list again (`refetch()`, `forceFetch` or `refetchAfterMs`), entities the server no longer lists leave the cache. A page answers only for the IDs it covers, newest first, so an entity further down goes once a read reaches it. Entities never read from the server, such as those made with `updateLocalEntity`, stay, and so does one created in the last 30 seconds, which the list may not show yet. A list read through `customUrl` drops nothing. A component showing a dropped entity with `useEntity` then gets `undefined`, not necessarily with an `error`.
+- **A refetch gets its own answer.** Made while the list's next page, a range or another list read of the type is loading, it waits for that, then reads page one.
+- **Just deleted**, by this client, in a live event or found gone as above: for 30 seconds, lists, searches and unique lookups that still return the entity don't bring it back, unless it was created again.
 
 ### Newer copies win
 
@@ -390,6 +396,8 @@ const {
 ```
 
 `refetch()` and `forceFetch` read the list again from its first page and replace it, so a relationship removed elsewhere drops out. `listMore()` adds the next page. A refresh shows page one only, so pages loaded with `listMore()` before it are dropped. A refresh made while `listMore()`, or another read of the list such as `useMutualSocket`'s, is loading waits for it, then reads page one.
+
+To include writes this client hasn't seen, pass [`latest: true`](#useentity) to `useMutuals`, `useMutual` or `getMutual`. The links are then the latest. The entity data in each is still a copy, which can lag the entity by a moment.
 
 A read straight after a change can lag it. So for 30 seconds, a relationship this client added keeps showing, and one it removed stays out, even when a refetch doesn't reflect the change yet. This covers `createMutual`, `deleteMutual`, a transaction's mutual operations, `createEntity` with a relationship field, `deleteEntity`, and the local mutual actions. Once the server's list shows the change, a later refetch follows the server again.
 

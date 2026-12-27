@@ -134,6 +134,13 @@ export const initWebSocketActions = (
       copy: C,
       cached?: C,
     ) => C;
+    /** An entity was deleted. Called before the store drops it. */
+    noteDelete?: (entityType: Entity, entityId: string) => void;
+    /** Whether a copy is of an entity deleted a moment ago, which it lags. */
+    isDeletedCopy?: (
+      entityType: Entity,
+      copy: { entityId: string; createdAt?: string },
+    ) => boolean;
     listEntities: <T extends Entity>(
       entityType: T,
       params?: { limit?: number; lastKey?: string },
@@ -162,6 +169,9 @@ export const initWebSocketActions = (
     copy: C,
     cached?: C,
   ): C => httpActions?.receiveServerCopy?.(entityType, copy, cached) ?? copy;
+
+  const isDeletedCopy = (entityType: Entity, copy: CreatedEntity<Entity>) =>
+    httpActions?.isDeletedCopy?.(entityType, copy) ?? false;
 
   const useEntitySocket = <T extends Entity>(
     entityType: T,
@@ -204,13 +214,16 @@ export const initWebSocketActions = (
         // event, as on a reconnect, can lag it. Judged against the copies
         // cached before a refresh clears them.
         const cached = monoriseStore.getState().entity[entityType]?.dataMap;
-        const kept = result.data.map((entity) =>
-          keepServerCopy(
-            entityType,
-            entity as CreatedEntity<Entity>,
-            cached?.get(entity.entityId) as CreatedEntity<Entity> | undefined,
-          ),
-        );
+        const rows = result.data as CreatedEntity<Entity>[];
+        const kept = rows
+          .filter((entity) => !isDeletedCopy(entityType, entity))
+          .map((entity) =>
+            keepServerCopy(
+              entityType,
+              entity,
+              cached?.get(entity.entityId) as CreatedEntity<Entity> | undefined,
+            ),
+          );
 
         monoriseStore.setState(
           produce((state) => {
@@ -276,7 +289,14 @@ export const initWebSocketActions = (
             if (payload.entityType !== (entityType as unknown as string)) return;
 
             if (msg.type === 'entity.created' || msg.type === 'entity.updated') {
-              if (payload.data) {
+              // An update can arrive after the delete it came before.
+              if (
+                payload.data &&
+                !(
+                  msg.type === 'entity.updated' &&
+                  isDeletedCopy(entityType, payload.data)
+                )
+              ) {
                 monoriseStore.setState(
                   produce((state) => {
                     const key = entityType as unknown as string;
@@ -298,6 +318,7 @@ export const initWebSocketActions = (
                 );
               }
             } else if (msg.type === 'entity.deleted') {
+              httpActions?.noteDelete?.(entityType, payload.entityId);
               monoriseStore.setState(
                 produce((state) => {
                   const key = entityType as unknown as string;
@@ -951,7 +972,16 @@ export const initWebSocketActions = (
             entityId: string;
             data?: any;
           };
-          if (payload.data) {
+          if (
+            payload.data &&
+            !(
+              msg.type === 'entity.updated' &&
+              isDeletedCopy(
+                payload.entityType as unknown as Entity,
+                payload.data,
+              )
+            )
+          ) {
             monoriseStore.setState(
               produce((state) => {
                 const key = payload.entityType;
@@ -970,6 +1000,10 @@ export const initWebSocketActions = (
           }
         } else if (msg.type === 'entity.deleted') {
           const payload = msg.payload as { entityType: string; entityId: string };
+          httpActions?.noteDelete?.(
+            payload.entityType as unknown as Entity,
+            payload.entityId,
+          );
           monoriseStore.setState(
             produce((state) => {
               state.entity[payload.entityType]?.dataMap?.delete(payload.entityId);

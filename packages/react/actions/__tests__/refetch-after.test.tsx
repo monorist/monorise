@@ -259,6 +259,42 @@ describe.each(Object.entries(hooks))('%s with refetchAfterMs', (_, hook) => {
   });
 });
 
+// Such as a provider in the app shell, above the screens that come and go.
+describe('beside a hook that stays mounted without the option', () => {
+  it.each(Object.entries(hooks))(
+    '%s still reads old data again when it mounts',
+    async (_name, { request, use }) => {
+      const h = makeHarness();
+      const Screen = () => {
+        use(h, { refetchAfterMs: MINUTE });
+        return null;
+      };
+      const Shell = ({ isOpen }: { isOpen: boolean }) => {
+        use(h);
+        return isOpen ? <Screen /> : null;
+      };
+      // The mocked service has no HTTP layer to share one request between two
+      // hooks that mount together, so the screen opens after the shell.
+      const view = render(<Shell isOpen={false} />);
+      await settle();
+      expect(h[request]).toHaveBeenCalledTimes(1);
+
+      const reopen = async () => {
+        view.rerender(<Shell isOpen={false} />);
+        await settle();
+        view.rerender(<Shell isOpen />);
+        await settle();
+      };
+      pass(MINUTE - 1);
+      await reopen();
+      expect(h[request]).toHaveBeenCalledTimes(1);
+      pass(1);
+      await reopen();
+      expect(h[request]).toHaveBeenCalledTimes(2);
+    },
+  );
+});
+
 describe('the age of cached data', () => {
   const mount = async (use: () => unknown) => {
     const view = renderHook(use);
@@ -576,12 +612,13 @@ describe('a list and its rows, mounted together with old data', () => {
       expect(row).not.toHaveBeenCalled();
     });
 
-    it('reads a row on its own when the list no longer holds it', async () => {
+    it('reads no row the list no longer holds', async () => {
       const { open, list, row, answer } = await setUp();
       list.mockResolvedValue(answer(['t1', 't2']));
       await open();
-      // A list of entities keeps the row; the others drop it with the list.
-      expect(row).toHaveBeenCalledTimes(kind.row === 'getEntity' ? 1 : 0);
+      // An entity list drops it from the cache, and the others from the list.
+      // A tag list says nothing about the entity itself, so that is read.
+      expect(row).toHaveBeenCalledTimes(kind.list === 'listEntitiesByTag' ? 1 : 0);
     });
 
     it("doesn't try every row when the list fails", async () => {
