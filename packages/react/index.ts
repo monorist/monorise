@@ -79,6 +79,7 @@ const initMonorise = () => {
       const { data } = await coreService
         .makeEntityService(entityType)
         .listEntities({ limit: params?.limit, lastKey: params?.lastKey });
+      if (!params?.lastKey) coreActions.noteEntityListRead(entityType);
       return { data: data.data, lastKey: data.lastKey };
     },
     listEntitiesByEntity: async (
@@ -93,6 +94,9 @@ const initMonorise = () => {
           limit: params?.limit,
           params: { lastKey: params?.lastKey },
         });
+      if (!params?.lastKey) {
+        coreActions.noteMutualListRead(byEntityType, byEntityId, entityType);
+      }
       return { entities: data.entities, lastKey: data.lastKey };
     },
   });

@@ -50,6 +50,7 @@ import type {
   CoreService,
   GetEntityOptions,
   ListEntitiesByTagParams,
+  RefetchOptions,
 } from '../services/core.service';
 import type { MonoriseStore } from '../store/monorise.store';
 import type {
@@ -181,6 +182,132 @@ const initCoreActions = (
     { cursor?: string; promise: Promise<TagListResult> }
   >();
   const pendingTagCreates = new Map<Entity, Map<string, PendingTagCreate>>();
+  // When the client last read each thing from the server, for the hooks'
+  // `refetchAfterMs`. Beside the store, as nothing renders from it. An entity
+  // counts however its server copy came, and a list when its first page is
+  // read. Local changes don't count.
+  type StoreState = ReturnType<MonoriseStore['getState']>;
+  type ReadRef = { key: string; isHeld: (state: StoreState) => boolean };
+  const readTimes = new Map<string, { at: number; ref: ReadRef }>();
+  // When a hook last asked because data was due. Until it's due again since
+  // then too, another mount doesn't ask: if the read fails, a screen that
+  // mounts its content again each time loading ends would ask without end.
+  const dueReadTimes = new Map<string, number>();
+  const noteRead = (ref: ReadRef, at = Date.now()) => {
+    const known = readTimes.get(ref.key)?.at ?? 0;
+    readTimes.set(ref.key, { at: Math.max(at, known), ref });
+  };
+  const readRef = {
+    entity: (entityType: Entity, id: string): ReadRef => ({
+      key: `entity/${entityType}/${id}`,
+      isHeld: ({ entity }) => !!entity?.[entityType]?.dataMap?.has(id),
+    }),
+    uniqueField: (
+      entityType: Entity,
+      fieldName: string,
+      value: string,
+    ): ReadRef => ({
+      key: getUniqueFieldRequestKey(entityType, fieldName, value),
+      isHeld: ({ entity }) =>
+        !!entity?.[entityType]?.dataMap?.has(
+          getUniqueFieldStateKey(fieldName, value),
+        ),
+    }),
+    // By range: other lists of a type share the cache, but reading one range
+    // says nothing about the rest.
+    list: (
+      entityType: Entity,
+      range?: { start: string; end: string },
+    ): ReadRef => ({
+      key: `list/${entityType}${range ? `/${range.start}/${range.end}` : ''}`,
+      isHeld: ({ entity }) => !!entity?.[entityType]?.isFirstFetched,
+    }),
+    mutual: (stateKey: string, id: string): ReadRef => ({
+      key: `mutual/${stateKey}/${id}`,
+      isHeld: ({ mutual }) => !!mutual?.[stateKey]?.dataMap?.has(id),
+    }),
+    mutualList: (stateKey: string): ReadRef => ({
+      key: `mutual-list/${stateKey}`,
+      isHeld: ({ mutual }) => !!mutual?.[stateKey]?.isFirstFetched,
+    }),
+    tagList: (stateKey: string): ReadRef => ({
+      key: `tag-list/${stateKey}`,
+      isHeld: ({ tag }) => !!tag?.[stateKey]?.isFirstFetched,
+    }),
+  };
+  // Forgotten once the store no longer holds what was read, as when an app
+  // resets it on sign-out: data put back later has a time of its own. Checked
+  // only for a store that changed since, as some reads are noted just before
+  // they're stored.
+  monoriseStore.subscribe((state, previous) => {
+    if (
+      state.entity === previous.entity &&
+      state.mutual === previous.mutual &&
+      state.tag === previous.tag
+    ) {
+      return;
+    }
+    for (const [key, { ref }] of readTimes) {
+      if (ref.isHeld(state)) continue;
+      readTimes.delete(key);
+      dueReadTimes.delete(key);
+    }
+  });
+  // Whether data last read under any of `refs` is due to be read again. Data
+  // with no known time, as put in the store by the app, is.
+  const isDue = (refs: ReadRef[], refetchAfterMs: number) => {
+    const times = refs.flatMap(({ key }) => [
+      readTimes.get(key)?.at ?? 0,
+      dueReadTimes.get(key) ?? 0,
+    ]);
+    return Date.now() - Math.max(...times) >= refetchAfterMs;
+  };
+  // The same, for a hook that reads it if so.
+  const takeDue = (refs: ReadRef[], refetchAfterMs: number) => {
+    const due = isDue(refs, refetchAfterMs);
+    if (due) dueReadTimes.set(refs[0].key, Date.now());
+    return due;
+  };
+
+  // The lists being read, by what else reading them reads: an entity type, for
+  // its entities, or a mutual list's state key, for its relationships.
+  type ReadResult = { error?: unknown } | undefined;
+  const listReads = new Map<string, Set<Promise<ReadResult>>>();
+  const trackListRead = <R extends Promise<ReadResult>>(
+    covers: string,
+    read: R,
+  ): R => {
+    const reads = listReads.get(covers) ?? new Set();
+    listReads.set(covers, reads.add(read));
+    const end = () => {
+      reads.delete(read);
+      if (!reads.size) listReads.delete(covers);
+    };
+    read.then(end, end);
+    return read;
+  };
+  // Reads one item that was due, unless a list that holds it is being read
+  // too: a list and its rows often mount together, and each row would make a
+  // request of its own. The rows' effects run before the list's, so it looks
+  // a moment later. An item the list turned out not to hold is still read,
+  // but not after a list failed: its rows would likely fail too.
+  const readUnlessListed = async (
+    covers: string,
+    refs: ReadRef[],
+    read: () => unknown,
+  ) => {
+    const before = refs.map(({ key }) => readTimes.get(key));
+    await Promise.resolve();
+    const results = await Promise.all(
+      [...(listReads.get(covers) ?? [])].map((list) =>
+        list.catch((error: unknown) => ({ error })),
+      ),
+    );
+    if (results.some((result) => result?.error)) return;
+    if (refs.some(({ key }, i) => readTimes.get(key) !== before[i])) return;
+    if (refs[0].isHeld(monoriseStore.getState())) read();
+  };
+
   const {
     checkIsLoading,
     getError,
@@ -192,7 +319,7 @@ const initCoreActions = (
     clearError,
   } = appActions;
 
-  const listEntities = async <T extends Entity>(
+  const readEntityList = async <T extends Entity>(
     entityType: T,
     params: {
       skRange?: { start: string; end: string };
@@ -285,12 +412,18 @@ const initCoreActions = (
         undefined,
         `mr/entity/list/${entityType}`,
       );
+      noteRead(readRef.list(entityType, skRange));
     } catch (err) {
       const error = toRequestError(err);
 
       return { error };
     }
   };
+
+  const listEntities = (
+    ...args: Parameters<typeof readEntityList>
+  ): ReturnType<typeof readEntityList> =>
+    trackListRead(`${args[0]}`, readEntityList(...args));
 
   const listMoreEntities = async <T extends Entity>(
     entityType: T,
@@ -614,6 +747,7 @@ const initCoreActions = (
             state.tag[tagKey] = { dataMap, isFirstFetched: true, lastKey };
           }),
         );
+        if (!cursor) noteRead(readRef.tagList(tagKey));
         for (const entity of entities) {
           pending?.get(entity.entityId)?.indexedLists.add(tagKey);
         }
@@ -633,7 +767,7 @@ const initCoreActions = (
 
     const promise = fetchPage().finally(() => tagListRequests.delete(tagKey));
     tagListRequests.set(tagKey, { cursor, promise });
-    return promise;
+    return trackListRead(`${entityType}`, promise);
   };
 
   const getEntity = async <T extends Entity>(
@@ -703,6 +837,7 @@ const initCoreActions = (
         undefined,
         `mr/entity/get/${entityType}/${id}`,
       );
+      noteRead(readRef.entity(entityType, id));
 
       return { data: kept };
     } catch (err) {
@@ -793,6 +928,7 @@ const initCoreActions = (
         undefined,
         `mr/entity/unique/${entityType}/${stateKey}`,
       );
+      noteRead(readRef.uniqueField(entityType, fieldName, value));
 
       return { data: matches ? entity : undefined };
     } catch (err) {
@@ -1024,8 +1160,13 @@ const initCoreActions = (
   });
   const rememberedCopy = (entityType: Entity, entityId: string) =>
     serverCopies.get(entityType)?.get(entityId);
-  const noteServerCopy = (entityType: Entity, copy?: CreatedEntity<Entity>) => {
+  const noteServerCopy = (
+    entityType: Entity,
+    copy?: CreatedEntity<Entity>,
+    readAt?: number,
+  ) => {
     if (!copy?.entityId || !copy.data || typeof copy.data !== 'object') return;
+    noteRead(readRef.entity(entityType, copy.entityId), readAt);
     // Without a version it can't be compared, and would stop a later copy
     // from being recorded.
     const version = versionOf(copy);
@@ -1690,6 +1831,7 @@ const initCoreActions = (
         undefined,
         `mr/mutual/list/${selfKey}`,
       );
+      if (!cursor) noteRead(readRef.mutualList(selfKey));
 
       // Once the server's list shows a change, it needn't be kept. A removal
       // shows only in a whole list: page one with no page after it.
@@ -1718,7 +1860,7 @@ const initCoreActions = (
     { cursor?: string; promise: ReturnType<typeof readEntitiesByEntity> }
   >();
 
-  const listEntitiesByEntity = async <B extends Entity, T extends Entity>(
+  const readOrJoinMutualList = async <B extends Entity, T extends Entity>(
     byEntityType: B,
     entityType: T,
     id: string,
@@ -1772,6 +1914,22 @@ const initCoreActions = (
     return promise;
   };
 
+  const listEntitiesByEntity = (
+    ...args: Parameters<typeof readOrJoinMutualList>
+  ): ReturnType<typeof readOrJoinMutualList> => {
+    const [byEntityType, entityType, id, opts, chainEntityQuery] = args;
+    const stateKey =
+      opts?.stateKey ??
+      getMutualStateKey(
+        byEntityType,
+        id,
+        entityType,
+        undefined,
+        chainEntityQuery,
+      );
+    return trackListRead(stateKey, readOrJoinMutualList(...args));
+  };
+
   // todo: list more mutuals by entity
   // const listMoremutualsByEntity = async (
   //   entityType: Entity,
@@ -1803,22 +1961,21 @@ const initCoreActions = (
     const isLoading = checkIsLoading(requestKey);
     const error = getError(requestKey);
     const onError = opts.onError ?? defaultOnError;
+    const cached = mutualState.dataMap?.get(entityId) as Mutual<B, T>;
 
-    if (error) {
-      onError?.(error);
-      return { error };
+    if (!byEntityId) {
+      return { data: cached };
     }
 
-    if (!byEntityId || isLoading) {
-      return {
-        data: mutualState.dataMap?.get(entityId) as Mutual<B, T>,
-      };
-    }
+    if (!opts.forceFetch) {
+      if (error) {
+        onError?.(error);
+        return { error };
+      }
 
-    if (mutualState.dataMap?.get(entityId)) {
-      return {
-        data: mutualState.dataMap.get(entityId) as Mutual<B, T>,
-      };
+      if (isLoading || cached) {
+        return { data: cached };
+      }
     }
 
     let mutual: Omit<Mutual<B, T>, 'data'>;
@@ -1831,7 +1988,8 @@ const initCoreActions = (
         opts,
       ));
     } catch (err) {
-      if (!opts.defaultMutualData) {
+      // A failed refresh leaves what was read before, not the default.
+      if (!opts.defaultMutualData || cached) {
         const error = toRequestError(err);
         return { error };
       }
@@ -1850,7 +2008,13 @@ const initCoreActions = (
       };
     }
 
-    if (!hasRequestFailed) {
+    // Removed here a moment ago: a refresh can lag the removal.
+    const isRemoved =
+      opts.forceFetch &&
+      getLinkChanges(selfKey)?.get(entityId)?.linked === false;
+    if (!hasRequestFailed && !isRemoved) {
+      mutual = withNewestData(entityType, mutual as Mutual<B, T>);
+      noteRead(readRef.mutual(selfKey, entityId));
       // Into the store as it is now, not a copy from before the request.
       monoriseStore.setState(
         produce((state) => {
@@ -2292,19 +2456,43 @@ const initCoreActions = (
   // value. Options are often written inline, a new object each render, so
   // without this a forced read would repeat on every render, each answer
   // causing the next. Returns, for an effect run, whether this run should
-  // force the read. Call it on every run, also one that reads nothing yet, so
+  // force the read, and why. Call it on every run, also one that reads nothing yet, so
   // an ID that goes away and comes back reads again.
-  const useForceOnce = (reads: unknown[], forceFetch?: boolean) => {
+  //
+  // `refetchAfterMs` does the same, but only for cached data read that long
+  // ago. `getCached` gives what's cached, for its read times, or nothing when
+  // there's no cached data, which the hook reads anyway.
+  const useForceOnce = (
+    reads: unknown[],
+    opts: (CommonOptions & RefetchOptions) | undefined,
+    getCached: () => ReadRef[] | undefined | false,
+  ) => {
+    const { forceFetch, refetchAfterMs } = opts ?? {};
     const forcedFor = useRef<string | undefined>(undefined);
-    // Without `forceFetch` the key is never read, so it isn't built.
-    const key = forceFetch ? stableKey(reads) : '';
-    const latest = useLatestRef({ key, forceFetch });
+    const checkedFor = useRef<string | undefined>(undefined);
+    // Without either option the key is never read, so it isn't built.
+    const key =
+      forceFetch || refetchAfterMs !== undefined ? stableKey(reads) : '';
+    const latest = useLatestRef({
+      key,
+      forceFetch,
+      refetchAfterMs,
+      getCached,
+    });
     // Stable, so effects can list it without running on every render.
-    return useCallback(() => {
-      const { key, forceFetch } = latest.current;
-      const force = !!forceFetch && forcedFor.current !== key;
-      if (force) forcedFor.current = key;
-      return force;
+    return useCallback((): false | 'forced' | 'due' => {
+      const { key, forceFetch, refetchAfterMs, getCached } = latest.current;
+      if (forceFetch) {
+        const force = forcedFor.current !== key;
+        forcedFor.current = key;
+        return force && 'forced';
+      }
+      if (refetchAfterMs === undefined || checkedFor.current === key) {
+        return false;
+      }
+      checkedFor.current = key;
+      const cached = getCached();
+      return !!cached && takeDue(cached, refetchAfterMs) && 'due';
     }, [latest]);
   };
 
@@ -2627,7 +2815,7 @@ const initCoreActions = (
   const useEntity = <T extends Entity>(
     entityType: T,
     id?: string,
-    opts: GetEntityOptions = {},
+    opts: GetEntityOptions & RefetchOptions = {},
   ): {
     entity: CreatedEntity<T> | undefined;
     isLoading: boolean;
@@ -2647,12 +2835,23 @@ const initCoreActions = (
     const error = useErrorStore(requestKey);
     const takeForce = useForceOnce(
       [requestKey, opts?.customUrl],
-      opts?.forceFetch,
+      opts,
+      () => {
+        const ref = id && readRef.entity(entityType, id);
+        return !!ref && ref.isHeld(monoriseStore.getState()) && [ref];
+      },
     );
 
     useEffect(() => {
-      const forceFetch = takeForce();
-      if (id) {
+      const force = takeForce();
+      const forceFetch = !!force;
+      if (id && force === 'due') {
+        void readUnlessListed(
+          `${entityType}`,
+          [readRef.entity(entityType, id)],
+          () => getEntity(entityType, id, { ...opts, forceFetch }),
+        );
+      } else if (id) {
         // `forceFetch` is always a boolean here, so `latest` alone sets how
         // the read is made and doesn't force one on every render.
         getEntity(entityType, id, { ...opts, forceFetch });
@@ -2684,7 +2883,7 @@ const initCoreActions = (
     entityType: T,
     fieldName: string,
     value?: string,
-    opts: GetEntityOptions = {},
+    opts: GetEntityOptions & RefetchOptions = {},
   ): {
     entity: CreatedEntity<T> | undefined;
     isLoading: boolean;
@@ -2715,7 +2914,14 @@ const initCoreActions = (
 
     const takeForce = useForceOnce(
       [requestKey, opts?.customUrl],
-      opts?.forceFetch,
+      opts,
+      () =>
+        !!value &&
+        !!readUniqueSlot(
+          monoriseStore.getState().entity[entityType]?.dataMap,
+          fieldName,
+          value,
+        ) && [readRef.uniqueField(entityType, fieldName, value)],
     );
 
     const entity = value
@@ -2731,7 +2937,7 @@ const initCoreActions = (
     // ask, as a lagging row could bring a deleted entity back.
     // biome-ignore lint/correctness/useExhaustiveDependencies: see above
     useEffect(() => {
-      const forceFetch = takeForce();
+      const forceFetch = !!takeForce();
       if (entity || unmatched.current !== lookup) {
         unmatched.current = undefined;
       } else if (!forceFetch) {
@@ -2789,7 +2995,7 @@ const initCoreActions = (
       all?: boolean;
       limit?: number;
     } = { limit: 20 },
-    opts: CommonOptions & { searchInterval?: number } = {},
+    opts: CommonOptions & RefetchOptions & { searchInterval?: number } = {},
   ): {
     isLoading: boolean;
     entities?: CreatedEntity<T>[];
@@ -2843,11 +3049,15 @@ const initCoreActions = (
 
     const takeForce = useForceOnce(
       [entityType, skRange, all, limit, opts?.customUrl],
-      opts?.forceFetch,
+      opts,
+      () =>
+        monoriseStore.getState().entity[entityType]?.isFirstFetched && [
+          readRef.list(entityType, skRange),
+        ],
     );
 
     useEffect(() => {
-      const force = takeForce();
+      const force = !!takeForce();
       if (!isFirstFetched || force) {
         listEntities(
           entityType,
@@ -2969,15 +3179,17 @@ const initCoreActions = (
     entityType: T,
     byId: string | null,
     id: string,
-    opts: CommonOptions & {
-      // if failed to retrieve, would still set a default mutual data
-      defaultMutualData?: Record<string, any>;
-    } = {},
+    opts: CommonOptions &
+      RefetchOptions & {
+        // if failed to retrieve, would still set a default mutual data
+        defaultMutualData?: Record<string, any>;
+      } = {},
   ): {
     mutual?: Mutual<B, T>;
     isLoading: boolean;
     error?: ApplicationRequestError;
     requestKey: string;
+    refetch: () => Promise<Mutual<B, T> | undefined>;
   } => {
     const stateKey = getMutualStateKey(byEntityType, byId, entityType);
     const state = useView((state) => state.mutual[stateKey]);
@@ -2995,17 +3207,47 @@ const initCoreActions = (
       dataMap: new Map(),
     };
 
+    const takeForce = useForceOnce(
+      [requestKey, opts?.customUrl],
+      opts,
+      // Reading the list it's in reads it too.
+      () =>
+        monoriseStore.getState().mutual[stateKey]?.dataMap?.has(id) && [
+          readRef.mutual(stateKey, id),
+          readRef.mutualList(stateKey),
+        ],
+    );
+
     useEffect(() => {
-      if (!dataMap.get(id)) {
-        getMutual(byEntityType, entityType, byId, id, opts);
+      const force = takeForce();
+      const read = () =>
+        getMutual(byEntityType, entityType, byId, id, {
+          ...opts,
+          forceFetch: !!force,
+        });
+      if (force === 'due') {
+        void readUnlessListed(
+          stateKey,
+          [readRef.mutual(stateKey, id), readRef.mutualList(stateKey)],
+          read,
+        );
+      } else if (force || !dataMap.get(id)) {
+        read();
       }
-    }, [byEntityType, byId, entityType, id, opts, dataMap]);
+    }, [byEntityType, byId, entityType, id, opts, dataMap, stateKey, takeForce]);
 
     return {
       mutual: dataMap.get(id) as Mutual<B, T>,
       isLoading,
       error,
       requestKey,
+      refetch: async () => {
+        const { data } = await getMutual(byEntityType, entityType, byId, id, {
+          ...opts,
+          forceFetch: true,
+        });
+        return data;
+      },
     };
   };
 
@@ -3013,7 +3255,7 @@ const initCoreActions = (
     byEntityType: B,
     entityType: T,
     byId?: string,
-    opts: CommonOptions = {},
+    opts: CommonOptions & RefetchOptions = {},
     chainEntityQuery?: string, // chain entity query, refer to list-entities-by-entity.controller.ts
   ): {
     mutuals: Mutual<B, T>[];
@@ -3056,11 +3298,14 @@ const initCoreActions = (
 
     const takeForce = useForceOnce(
       [stateKey, opts?.customUrl, opts?.limit, opts?.params, opts?.noData],
-      opts?.forceFetch,
+      opts,
+      () =>
+        monoriseStore.getState().mutual[stateKey]?.isFirstFetched &&
+        !opts?.params?.lastKey && [readRef.mutualList(stateKey)],
     );
 
     useEffect(() => {
-      const force = takeForce();
+      const force = !!takeForce();
       if (byEntityType && entityType && byId && (!isFirstFetched || force)) {
         listEntitiesByEntity(
           byEntityType,
@@ -3171,7 +3416,7 @@ const initCoreActions = (
   const useTaggedEntities = <T extends Entity>(
     entityType: T,
     tagName: string,
-    opts: TagListOptions = {},
+    opts: TagListOptions & RefetchOptions = {},
   ) => {
     const { params, customUrl } = opts || {};
     const stateKey = getTagStateKey(entityType, tagName, params, customUrl);
@@ -3212,7 +3457,19 @@ const initCoreActions = (
 
     useEffect(() => {
       if (entityType && tagName && paramsReady) {
-        void listEntitiesByTag(entityType, tagName, latestOptions.current);
+        // It runs only on mount and when what it reads changes, so there's no
+        // need to remember that the time was checked (see useForceOnce).
+        const { refetchAfterMs, ...options } = latestOptions.current ?? {};
+        const isRefetchDue =
+          refetchAfterMs !== undefined &&
+          !options.forceFetch &&
+          !options.params?.lastKey &&
+          monoriseStore.getState().tag[stateKey]?.isFirstFetched &&
+          takeDue([readRef.tagList(stateKey)], refetchAfterMs);
+        void listEntitiesByTag(entityType, tagName, {
+          ...options,
+          forceFetch: options.forceFetch || isRefetchDue,
+        });
       }
     }, [
       entityType,
@@ -3486,11 +3743,41 @@ const initCoreActions = (
     }
   };
 
-  const noteServerRead = (read: ServerRead) => {
-    if ('entity' in read) noteServerCopy(read.entityType, read.entity);
+  const noteServerRead = (read: ServerRead, readAt: number) => {
+    if ('entity' in read) {
+      noteServerCopy(read.entityType, read.entity, readAt);
+    }
     if ('entities' in read) {
       for (const entity of read.entities) {
-        noteServerCopy(read.entityType, entity);
+        noteServerCopy(read.entityType, entity, readAt);
+      }
+    }
+    // When it was read, unless it was loaded here before and so isn't used.
+    const state = monoriseStore.getState();
+    if (read.type === 'uniqueField') {
+      noteRead(
+        readRef.uniqueField(read.entityType, read.fieldName, read.value),
+        readAt,
+      );
+    }
+    if (
+      read.type === 'entities' &&
+      // A range's entities are used even when a list was loaded before.
+      (read.skRange || !state.entity[read.entityType]?.isFirstFetched)
+    ) {
+      noteRead(readRef.list(read.entityType, read.skRange), readAt);
+    }
+    if (read.type === 'taggedEntities') {
+      const key = getTagStateKey(read.entityType, read.tagName, read.params);
+      if (!state.tag[key]?.isFirstFetched) {
+        noteRead(readRef.tagList(key), readAt);
+      }
+    }
+    if (read.type === 'mutual') {
+      const { byEntityType, byEntityId, entityType, mutual } = read;
+      const key = getMutualStateKey(byEntityType, byEntityId, entityType);
+      if (!state.mutual[key]?.dataMap.has(mutual.entityId)) {
+        noteRead(readRef.mutual(key, mutual.entityId), readAt);
       }
     }
     if (read.type === 'mutuals') {
@@ -3503,7 +3790,8 @@ const initCoreActions = (
         read.chainEntityQuery,
       );
       // How the list was read, unless it was loaded here before.
-      if (!monoriseStore.getState().mutual[key]?.isFirstFetched) {
+      if (!state.mutual[key]?.isFirstFetched) {
+        noteRead(readRef.mutualList(key), readAt);
         listReadOptions.set(key, {
           ...(limit !== undefined && { limit }),
           ...(params && { params }),
@@ -3512,6 +3800,20 @@ const initCoreActions = (
       }
     }
   };
+
+  // The first page of a list, read by a WebSocket hook itself.
+  const noteEntityListRead = (entityType: Entity) =>
+    noteRead(readRef.list(entityType));
+  const noteMutualListRead = (
+    byEntityType: Entity,
+    byEntityId: string,
+    entityType: Entity,
+  ) =>
+    noteRead(
+      readRef.mutualList(
+        getMutualStateKey(byEntityType, byEntityId, entityType),
+      ),
+    );
 
   // Server data goes into the store once. Showing it again, as a framework
   // that caches pages does, mustn't bring back what has been deleted since.
@@ -3551,7 +3853,11 @@ const initCoreActions = (
         parent?.save();
         if (savedServerData.has(data)) return;
         savedServerData.add(data);
-        for (const read of data.reads) noteServerRead(read);
+        // Its age is that of the server's read, which a cached page can show
+        // much later. A server clock ahead of this one can't make it newer.
+        const now = Date.now();
+        const readAt = Math.min(data.readAt ?? now, now);
+        for (const read of data.reads) noteServerRead(read, readAt);
         monoriseStore.setState(
           fillLive(monoriseStore.getState()),
           undefined,
@@ -3571,6 +3877,8 @@ const initCoreActions = (
     getEntity,
     getEntityByUniqueField,
     receiveServerCopy,
+    noteEntityListRead,
+    noteMutualListRead,
     editEntity,
     adjustEntity,
     deleteEntity,

@@ -278,6 +278,7 @@ export const createServerReader = (options: ServerReaderOptions) => {
       type: 'entities',
       entityType,
       isRange: !!skRange,
+      ...(skRange && { skRange }),
       entities: entities as CreatedEntity<Entity>[],
       lastKey,
     });
@@ -377,7 +378,7 @@ export const createServerReader = (options: ServerReaderOptions) => {
    */
   const serverData = (): ServerData =>
     // Through JSON, as some frameworks refuse to send an `undefined`.
-    JSON.parse(JSON.stringify({ reads }));
+    JSON.parse(JSON.stringify({ reads, readAt: Date.now() }));
 
   return {
     getEntity,

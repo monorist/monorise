@@ -29,6 +29,7 @@ export type ServerRead =
       lastKey?: string;
       entityType: Entity;
       isRange: boolean;
+      skRange?: { start: string; end: string };
     }
   | {
       type: 'mutual';
@@ -60,4 +61,8 @@ export type ServerRead =
  * What a server reader read for one request, as plain JSON: safe to return
  * from a loader or pass from a server component to a client one.
  */
-export type ServerData = { reads: ServerRead[] };
+export type ServerData = {
+  reads: ServerRead[];
+  /** When it was read, by the server's clock, in milliseconds. */
+  readAt?: number;
+};
