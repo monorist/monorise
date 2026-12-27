@@ -125,6 +125,12 @@ const getWsEndpoint = () => process.env.WEBSOCKET_MANAGEMENT_ENDPOINT || '';
  */
 const GONE_GRACE_MS = 30_000;
 
+/** Whether a post failed because its connection is gone (410). */
+const isGone = (error: unknown) =>
+  (error as { name?: string })?.name === 'GoneException' ||
+  (error as { $metadata?: { httpStatusCode?: number } })?.$metadata
+    ?.httpStatusCode === 410;
+
 /** Whether `subscription` is new enough that its connection may still be opening. */
 const mayBeOpening = (subscription: SubscriptionRecord) => {
   const at =
@@ -326,20 +332,29 @@ export const $default =
     const wsEndpoint = getWsEndpoint();
     const managementApi = getManagementApi(wsEndpoint);
 
+    // A sender may disconnect before it's answered. Its reply then gets a
+    // 410, which isn't this message's failure: the message is handled, and
+    // $disconnect removes the connection's rows.
+    const reply = async (data: ServerMessage) => {
+      try {
+        await managementApi.send(
+          new PostToConnectionCommand({
+            ConnectionId: connectionId,
+            Data: JSON.stringify(data),
+          }),
+        );
+      } catch (error) {
+        if (!isGone(error)) throw error;
+      }
+    };
+
+    // Best effort: the refusal stands whether or not it arrives.
     const refuse = async (reason: string) => {
-      const refusal: ServerMessage = {
+      await reply({
         type: 'error',
         id: message.id,
         payload: { code: 'NOT_ALLOWED', message: reason },
-      };
-      await managementApi
-        .send(
-          new PostToConnectionCommand({
-            ConnectionId: connectionId,
-            Data: JSON.stringify(refusal),
-          }),
-        )
-        .catch(() => {});
+      }).catch(() => {});
       return { statusCode: 403, body: reason };
     };
 
@@ -403,19 +418,11 @@ export const $default =
             return { statusCode: 400, body: 'Invalid subscription parameters' };
           }
 
-          // Send ack
-          const ackMessage: ServerMessage = {
+          await reply({
             type: 'ack',
             id: message.id,
             payload: { action: 'subscribe', success: true },
-          };
-
-          await managementApi.send(
-            new PostToConnectionCommand({
-              ConnectionId: connectionId,
-              Data: JSON.stringify(ackMessage),
-            }),
-          );
+          });
 
           return { statusCode: 200, body: 'Subscribed' };
         }
@@ -446,35 +453,21 @@ export const $default =
             );
           }
 
-          const ackMessage: ServerMessage = {
+          await reply({
             type: 'ack',
             id: message.id,
             payload: { action: 'unsubscribe', success: true },
-          };
-
-          await managementApi.send(
-            new PostToConnectionCommand({
-              ConnectionId: connectionId,
-              Data: JSON.stringify(ackMessage),
-            }),
-          );
+          });
 
           return { statusCode: 200, body: 'Unsubscribed' };
         }
 
         case 'ping': {
-          const pongMessage: ServerMessage = {
+          await reply({
             type: 'pong',
             id: message.id,
             payload: { timestamp: Date.now() },
-          };
-
-          await managementApi.send(
-            new PostToConnectionCommand({
-              ConnectionId: connectionId,
-              Data: JSON.stringify(pongMessage),
-            }),
-          );
+          });
 
           return { statusCode: 200, body: 'Pong' };
         }
@@ -518,22 +511,11 @@ export const $default =
     } catch (error) {
       console.error('Error handling message:', error);
 
-      try {
-        const errorMessage: ServerMessage = {
-          type: 'error',
-          id: message.id,
-          payload: { message: 'Internal server error' },
-        };
-
-        await managementApi.send(
-          new PostToConnectionCommand({
-            ConnectionId: connectionId,
-            Data: JSON.stringify(errorMessage),
-          }),
-        );
-      } catch {
-        // Ignore
-      }
+      await reply({
+        type: 'error',
+        id: message.id,
+        payload: { message: 'Internal server error' },
+      }).catch(() => {});
 
       return { statusCode: 500, body: 'Internal server error' };
     }
@@ -835,11 +817,7 @@ async function broadcastToSubscribers(
           }),
         );
       } catch (error: unknown) {
-        const isGone =
-          (error as { name?: string })?.name === 'GoneException' ||
-          (error as { $metadata?: { httpStatusCode?: number } })?.$metadata
-            ?.httpStatusCode === 410;
-        if (isGone && !mayBeOpening(subscriber)) {
+        if (isGone(error) && !mayBeOpening(subscriber)) {
           await wsRepo
             .deleteSubscription(subKey, subscriber.connectionId)
             .catch((e) =>
@@ -954,11 +932,7 @@ export async function broadcastToFeedSubscribers(
           }),
         );
       } catch (error: unknown) {
-        const isGone =
-          (error as { name?: string })?.name === 'GoneException' ||
-          (error as { $metadata?: { httpStatusCode?: number } })?.$metadata
-            ?.httpStatusCode === 410;
-        if (isGone && !mayBeOpening(feedSub)) {
+        if (isGone(error) && !mayBeOpening(feedSub)) {
           await wsRepo
             .deleteSubscription(
               `SUB#FEED#${entityType}#${entityId}`,
