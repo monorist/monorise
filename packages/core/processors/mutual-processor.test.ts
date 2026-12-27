@@ -1173,3 +1173,53 @@ describe('mutual-processor handler — a link removed, then added again', () => 
     expect(await courses()).toEqual([]);
   });
 });
+
+// An entity deleted and created again under the same id: the deleted one's
+// link under it stays until that link's own removal is replicated, which can
+// come after the new entity's event.
+describe("mutual-processor handler — an entity created again under a deleted entity's id", () => {
+  const createdAt = '2026-01-01T00:00:00.000Z';
+  const setUp = () => {
+    const getEntity = vi.fn().mockResolvedValue({ data: {}, createdAt });
+    const listEntitiesByEntity = vi.fn().mockResolvedValue({
+      items: [
+        {
+          entityId: 'course-1',
+          mutualId: 'deleted-entity-link',
+          mutualData: { role: 'student' },
+          createdAt: '2025-12-31T00:00:00.000Z',
+        },
+      ],
+    });
+    const built = buildContainer(mutualWithoutAsEntity, {
+      getEntity,
+      listEntitiesByEntity,
+    });
+    const deleteMutual = vi.fn().mockResolvedValue(undefined);
+    Object.assign(built.mutualRepository, { deleteMutual });
+    return { ...built, deleteMutual };
+  };
+
+  it("makes a link the field keeps again, rather than take the deleted entity's", async () => {
+    const { container, mutualRepository } = setUp();
+
+    const result = await handler(container)(
+      buildEvent({ mutualIds: ['course-1'], publishedAt: createdAt }),
+    );
+
+    expect(result.batchItemFailures).toEqual([]);
+    expect(mutualRepository.createMutual).toHaveBeenCalledTimes(1);
+    expect(mutualRepository.updateMutual).not.toHaveBeenCalled();
+  });
+
+  it('leaves a link the field drops to its own removal', async () => {
+    const { container, deleteMutual } = setUp();
+
+    const result = await handler(container)(
+      buildEvent({ mutualIds: [], publishedAt: createdAt }),
+    );
+
+    expect(result.batchItemFailures).toEqual([]);
+    expect(deleteMutual).not.toHaveBeenCalled();
+  });
+});

@@ -18,20 +18,34 @@ export type EventDetailBody = {
   data: Record<string, any>;
 };
 
+const tagKey = (tag: Tag) => `${tag.group}#${tag.sortValue}`;
+
+/**
+ * `since`: the entity's createdAt. A tag row written before it, or written
+ * by a version that didn't stamp it, may be the row of an entity deleted
+ * from under this id, which that delete's clean-up hasn't removed yet and
+ * will. It counts as absent, so a tag the entity has is written again, and
+ * one it hasn't is removed.
+ */
 function compareTags(
-  existingTags: Tag[],
+  existingTags: (Tag & { createdAt?: string })[],
   newTags: Tag[],
+  since?: string,
 ): {
   old: Tag[];
   new: Tag[];
   remain: Tag[];
 } {
+  const isCurrent = (tag: { createdAt?: string }) =>
+    !since || (tag.createdAt !== undefined && tag.createdAt >= since);
+  const newKeys = new Set(newTags.map(tagKey));
+  const stale = existingTags.filter(
+    (tag) => !isCurrent(tag) && !newKeys.has(tagKey(tag)),
+  );
   const oldMap = new Map(
-    existingTags.map((item) => [`${item.group}#${item.sortValue}`, item]),
+    existingTags.filter(isCurrent).map((item) => [tagKey(item), item]),
   );
-  const newMap = new Map(
-    newTags.map((item) => [`${item.group}#${item.sortValue}`, item]),
-  );
+  const newMap = new Map(newTags.map((item) => [tagKey(item), item]));
 
   const remain: Tag[] = [];
   const oldDiff: Tag[] = [];
@@ -52,7 +66,7 @@ function compareTags(
   }
 
   return {
-    old: oldDiff,
+    old: [...oldDiff, ...stale],
     new: newDiff,
     remain,
   };
@@ -232,7 +246,7 @@ export const handler =
             );
             errorContext.newTags = newTags;
 
-            const diff = compareTags(existingTags, newTags);
+            const diff = compareTags(existingTags, newTags, entity.createdAt);
             errorContext.diff = diff;
 
             await batchUpdateTags({ container, tagName: name, entity, diff });

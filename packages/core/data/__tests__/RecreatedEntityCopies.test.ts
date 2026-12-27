@@ -11,6 +11,7 @@ import {
   getTableName,
 } from '../../helpers/test/test-utils';
 import { handler as replicationHandler } from '../../processors/replication-processor';
+import { handler as tagHandler } from '../../processors/tag-processor';
 import { DependencyContainer } from '../../services/DependencyContainer';
 
 // An entity deleted and created again under the same id has copies with the
@@ -34,6 +35,7 @@ const container = new DependencyContainer({
         .partial(),
       uniqueFields: ['username'],
       search: { fields: [{ field: 'name' }] },
+      tags: [{ name: 'vip', processor: () => [{}] }],
     }),
     [PRODUCT]: createEntityConfig({
       name: PRODUCT,
@@ -126,6 +128,19 @@ const remove = async (id: string) => {
   return removed;
 };
 
+/** Runs the tag processor on an event for the entity. */
+const tagEvent = async (id: string) => {
+  const result = await tagHandler(container)({
+    Records: [
+      {
+        messageId: `tag-${id}-${Date.now()}`,
+        body: JSON.stringify({ detail: { entityType: MEMBER, entityId: id } }),
+      },
+    ],
+  } as never);
+  expect(result).toMatchObject({ batchItemFailures: [] });
+};
+
 // Created at a later millisecond than the removed entity.
 const aMomentLater = () => new Promise((resolve) => setTimeout(resolve, 5));
 
@@ -199,6 +214,39 @@ describe('an entity created again under the id of a removed one', () => {
     const kept = copiesOf('m3', after, 'p2');
     for (const Key of [kept.list, kept.unique, kept.email, kept.link]) {
       expect((await get(Key))?.R1PK?.S).toBe(pkOf('m3'));
+    }
+  });
+
+  // The new entity's tag event finds the removed entity's tag rows that the
+  // first clean-up missed. It writes them again for the new entity, rather
+  // than taking them as its own, or the clean-up's retry deletes them.
+  it('writes the tags of the new entity again over rows the removed one left', async () => {
+    const data = { username: 'cyd', email: 'cyd@example.com' };
+    await container.entityRepository.createEntity(
+      MEMBER,
+      { name: data.username, ...data } as never,
+      'm5',
+    );
+    await tagEvent('m5');
+    const { tag, tagOfEntity } = copiesOf('m5', data, 'p1');
+    const rows = await Promise.all([tag, tagOfEntity].map(get));
+    expect(rows.every(Boolean)).toBe(true);
+    const removed = await remove('m5');
+    // As if deleting them had failed the first time.
+    for (const row of rows) await put(row as Row);
+
+    await aMomentLater();
+    const entity = await container.entityRepository.createEntity(
+      MEMBER,
+      { name: data.username, ...data } as never,
+      'm5',
+    );
+    await tagEvent('m5');
+    expect((await get(tag))?.createdAt?.S).toBe(entity.createdAt);
+    await replicate('REMOVE', 'm5', removed);
+
+    for (const Key of [tag, tagOfEntity]) {
+      expect((await get(Key))?.createdAt?.S).toBe(entity.createdAt);
     }
   });
 });

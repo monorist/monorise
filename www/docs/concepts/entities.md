@@ -182,7 +182,9 @@ Fields listed in `uniqueFields` are enforced at the database level. If you try t
 
 Deleting an entity frees its unique values in the same transaction, so another entity can take one straight away. This applies to `DELETE /entity/...` and to a transaction's `deleteEntity`. If another request writes one of those values at the same moment, `DELETE /entity/...` answers `409 TRANSACTION_CONFLICT`; retrying is safe.
 
-An entity created again under a deleted entity's id keeps its unique values, and its other copies, when the replication processor cleans up after the delete later, for example on a retry. Rows created at or after the new entity's `createdAt` are taken as its own. If the create sets a `createdAt` earlier than the delete, a row of the deleted entity that an earlier clean-up missed can stay too.
+An entity created again under a deleted entity's id keeps its unique values, and its other copies, when the replication processor cleans up after the delete late, for example on a retry. Rows created at or after the new entity's `createdAt` are taken as its own, and the rest are deleted.
+
+`createdAt` comes from the clock of the request that creates the entity, not from the order writes commit in, and a create can set it: through the `createdAt` field of a create request's body, or `createAndUpdateDatetime` in a create-entity event. So a row of the deleted entity that the first clean-up failed to delete can stay if its `createdAt` isn't earlier than the new entity's. That happens when the new entity's `createdAt` is set earlier than the delete, when the deleted entity's was set in the future, or when the two clocks disagree. The row that matters most is the deleted entity's `EMAIL#` row, which would keep mapping its old email to the new entity.
 
 ```ts
 const config = createEntityConfig({

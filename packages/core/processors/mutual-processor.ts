@@ -208,10 +208,19 @@ export const handler =
             return warnIfGone(byEntity);
           }
 
-          // Determine which entities were added, removed, or need updates
-          const existingEntityIds = new Set(
-            mutuals.items.map((m) => m.entityId),
+          // A link stored under the entity from before it was created is the
+          // link of an entity deleted from under this id, which that link's
+          // own removal hasn't reached yet. It counts as absent: one the
+          // field keeps is made again, one it drops goes with that removal.
+          const links = mutuals.items.filter(
+            (link) =>
+              !byEntity.createdAt ||
+              !link.createdAt ||
+              link.createdAt >= byEntity.createdAt,
           );
+
+          // Determine which entities were added, removed, or need updates
+          const existingEntityIds = new Set(links.map((m) => m.entityId));
           const newMutualIds = new Set(mutualIds ?? []);
 
           const addedEntityIds = [...newMutualIds].filter(
@@ -226,7 +235,7 @@ export const handler =
           // A link the field keeps is given to the mutualDataProcessor as
           // stored, so the processor can keep what the link carries.
           const storedMutuals = new Map(
-            mutuals.items.map((mutual) => [mutual.entityId, mutual]),
+            links.map((mutual) => [mutual.entityId, mutual]),
           );
 
           errorContext.existingEntityIds = [...existingEntityIds];

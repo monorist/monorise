@@ -152,6 +152,10 @@ export class TagRepository extends Repository {
         ':PK': { S: PK },
         ':SK': { S: SK },
       },
+      // The tag processor writes and removes tags by what this returns. A
+      // lagging read can miss a row just written, or return one just
+      // removed, whose tag would then not be written again.
+      ConsistentRead: true,
     });
 
     return (results.Items || []).map((item: any) => {
