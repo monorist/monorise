@@ -134,6 +134,16 @@ const makeHarness = () => {
     mutualService.getMutual.mockResolvedValue({ data: record });
     return actions.getMutual(USER, TEAM, 'u1', 't1', { forceFetch: true });
   };
+  // Another client deleted it, as a live event says.
+  const deletedElsewhere = () => {
+    actions.noteDelete(TEAM, 't1');
+    store.setState((state) => ({
+      entity: {
+        ...state.entity,
+        [TEAM]: { ...state.entity[TEAM], dataMap: new Map() },
+      },
+    }));
+  };
 
   return {
     store,
@@ -145,6 +155,7 @@ const makeHarness = () => {
     listed,
     list,
     getMutual,
+    deletedElsewhere,
   };
 };
 
@@ -190,7 +201,53 @@ describe('relationship lists', () => {
   });
 });
 
+describe("a record's copy of its entity", () => {
+  // A copy of the entity created again after a delete has a later
+  // createdAt than the one deleted, which a record's copy doesn't say.
+  it("keeps the entity's createdAt, so a copy of it created again isn't taken as deleted", async () => {
+    const h = makeHarness();
+    await h.fetchEntity(team('Falcons', T1));
+    await h.list(link('Hawks', T2));
+
+    h.deletedElsewhere();
+
+    expect(
+      h.actions.isDeletedCopy(TEAM, { entityId: 't1', createdAt: T3 }),
+    ).toBe(false);
+    expect(
+      h.actions.isDeletedCopy(TEAM, { entityId: 't1', createdAt: T1 }),
+    ).toBe(true);
+  });
+
+  // The cache then holds the record in the entity's place, with the link's
+  // timestamps, which a read of the entity replaces.
+  it("isn't a read of the entity, so refetchAfterMs reads it", async () => {
+    const h = makeHarness();
+    await h.list(link('Hawks', T3));
+    h.entityService.getEntity.mockResolvedValue({ data: team('Hawks', T3) });
+
+    renderHook(() =>
+      h.actions.useEntity(TEAM, 't1', { refetchAfterMs: 60_000 }),
+    );
+    await act(async () => {});
+
+    expect(h.entityService.getEntity).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('getMutual', () => {
+  it("doesn't bring back an entity deleted a moment ago", async () => {
+    const h = makeHarness();
+    await h.fetchEntity(team('Falcons', T1));
+    h.deletedElsewhere();
+
+    await h.getMutual(link('Hawks', T2));
+
+    expect(h.store.getState().entity[TEAM]?.dataMap.has('t1')).toBe(false);
+    // The link itself is kept.
+    expect(h.listed()?.data.name).toBe('Hawks');
+  });
+
   it("takes a record's copy as the server's", async () => {
     const h = makeHarness();
     await h.save('Falcons', T1);

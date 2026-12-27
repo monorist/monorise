@@ -1327,6 +1327,11 @@ const initCoreActions = (
   ) => {
     if (!copy?.entityId || !copy.data || typeof copy.data !== 'object') return;
     noteRead(readRef.entity(entityType, copy.entityId), readAt);
+    rememberCopy(entityType, copy);
+  };
+  // Remembers a server copy when it's the newest. Not a read of the entity
+  // by itself: see `noteLinkedCopy`.
+  const rememberCopy = (entityType: Entity, copy: CreatedEntity<Entity>) => {
     // Without a version it can't be compared, and would stop a later copy
     // from being recorded.
     const version = versionOf(copy);
@@ -1427,11 +1432,24 @@ const initCoreActions = (
         } as unknown as CreatedEntity<Entity>)
       : undefined;
   // Remembers a relationship record's copy of its entity, when it's one.
-  const noteLinkedCopy = (entityType: Entity, record?: Partial<Mutual>) => {
+  // The record has only the link's `createdAt`, so the copy takes the
+  // entity's from the copy it replaces, or from the cached entity: a delete
+  // keeps it, to tell a copy of the entity created again from a lagging one.
+  // It isn't a read of the entity: the cache can then hold the relationship
+  // record in the entity's place, which `refetchAfterMs` still replaces.
+  const noteLinkedCopy = (
+    entityType: Entity,
+    record?: Partial<Mutual>,
+    cached: { createdAt?: string } | undefined = monoriseStore
+      .getState()
+      .entity[entityType]?.dataMap.get(record?.entityId ?? ''),
+  ) => {
     const copy = linkedCopy(entityType, record);
-    if (copy && !isDeletedCopy(entityType, copy)) {
-      noteServerCopy(entityType, copy);
-    }
+    if (!copy || isDeletedCopy(entityType, copy)) return;
+    const createdAt =
+      rememberedCopy(entityType, copy.entityId)?.createdAt ??
+      (cached && !('mutualId' in cached) ? cached.createdAt : undefined);
+    rememberCopy(entityType, createdAt ? { ...copy, createdAt } : copy);
   };
   // The version of the entity a cached entry holds: a relationship record's
   // `dataUpdatedAt`, or an entity's `updatedAt`. NaN when it doesn't say.
@@ -1466,7 +1484,7 @@ const initCoreActions = (
     const entityMap = state.entity?.[entityType]?.dataMap;
     const cached = copy && entityMap?.get(copy.entityId);
     if (!copy || !cached) return record;
-    noteServerCopy(entityType, copy);
+    noteLinkedCopy(entityType, record as Partial<Mutual>, cached);
     const kept = withNewestData(entityType, record as unknown as Mutual);
     if (
       !isNewerThanLinkedCopy(cached, record as Partial<Mutual>) &&
@@ -2329,7 +2347,12 @@ const initCoreActions = (
           state.mutual[selfKey].dataMap.set(mutual.entityId, mutual);
           state.entity[entityType] ??= { dataMap: new Map() };
           const entityMap = entitySlice(state, entityType).dataMap;
-          if (!isNewerThanLinkedCopy(entityMap.get(mutual.entityId), mutual)) {
+          // Nor over a delete just seen, which the read may lag, as for a
+          // list. By ID alone: the record's `createdAt` is the link's.
+          if (
+            !isDeletedCopy(entityType, { entityId: mutual.entityId }) &&
+            !isNewerThanLinkedCopy(entityMap.get(mutual.entityId), mutual)
+          ) {
             entityMap.set(mutual.entityId, mutual);
           }
         }),
