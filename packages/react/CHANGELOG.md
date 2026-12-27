@@ -1,5 +1,22 @@
 # @monorise/react
 
+## 9.0.0-dev.12
+
+### Minor Changes
+
+- 0ecc080: - **`useEntities` drops entities deleted elsewhere when it reads its list again**, with `refetch()`, `forceFetch` or `refetchAfterMs`. They used to stay until a reload. Only the IDs the page covers are checked, and entities never read from the server stay. A mounted `useEntity` whose entity is dropped returns `undefined`, not necessarily with an `error`. Such a read made while another list read of the type is loading now waits for it, instead of being handed its answer. It also reads again after an earlier list read failed, where it used to do nothing.
+  - **A deleted entity no longer comes back from a read that lags the delete.** For 30 seconds after this client deletes it, a live event says it's gone or a list read finds it gone, lists, searches and unique lookups that still return it are ignored for that entity, unless it was created again.
+  - **`useMutuals`, `useMutual` and `getMutual` take `latest: true`**, as `getEntity` does, to read the latest write. Such a read is no longer handed the answer of a plain one in flight. `params: { latest: true }` on a list gets that too.
+- 38209d1: The query hooks take `refetchAfterMs`: when a component mounts, or what the hook reads changes, the hook reads again if the cached data was read from the server at least that long ago, showing the cached data meanwhile. Without it, a hook still reads once and keeps the data until `refetch()`.
+
+  ```ts
+  useEntities(Entity.USER, { limit: 20 }, { refetchAfterMs: 60_000 });
+  ```
+
+  It works on `useEntity`, `useEntityByUniqueField`, `useEntities`, `useMutual`, `useMutuals` and `useTaggedEntities`. It isn't a timer: nothing is read while the component stays mounted. Components reading the same data share its age. A list and its rows that mount together make one request, for the list. After a read that fails, the hook waits as long before trying again.
+
+  `useMutual` also takes `forceFetch` and returns `refetch`, as the other hooks do, and `getMutual` takes `forceFetch`. **They used to ignore `forceFetch`, so if your app already passes it to them, they now read again**: `useMutual` on each mount, and `getMutual` on each call. Remove it where you don't want that.
+
 ## 9.0.0-dev.11
 
 ### Minor Changes

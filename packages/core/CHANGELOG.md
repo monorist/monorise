@@ -1,5 +1,30 @@
 # @monorise/core
 
+## 5.0.0-dev.19
+
+### Minor Changes
+
+- 2e9c8e5: - **`entity-deleted` events carry the entity's last `data`**, so a consumer can tell, say, which parent a deleted record belonged to. It's the whole entity, as in `entity-created`. WebSocket messages don't carry it. A `deleteEntity` in a transaction now always reads the entity first. There, and for types with unique fields, a change made between that read and the delete can be missing from the data.
+  - **Alarms say when they clear.** Every alarm of Core and `QFunction` now notifies the alarm topic on returning to OK too. For the alarms that count failures, OK means no new ones, not that the failed work was redone. A dead-letter queue's alarm keeps its state while SQS reports nothing. **On the first deploy after upgrading**, each alarm that had no data, typical of an unused dead-letter queue's, can send one OK, then or when its first data arrives.
+  - **A relationship made through the API or a transaction whose entity was deleted while it was being linked** is removed at once, and no longer announced as created: no `MUTUAL_CREATED` event, and no events for its `asEntity` entity.
+  - **`mutualRepository.listEntitiesByEntity` takes `ExpressionAttributeNames`**, so its `ProjectionExpression` can name fields under `data`.
+
+### Patch Changes
+
+- 7bcaab6: Two requests that answered 500 now answer as they should, and upsert checks emails as create does.
+
+  - **Upsert of a type with no relationships.** `PUT /entity/:entityType/:entityId` refused every entity type without a `mutual` block, answering 500 `INVALID_ENTITY_TYPE` even to a valid body. It now validates and writes the entity's fields, as it does for types with relationships, and answers 400 `API_VALIDATION_ERROR` to an invalid body.
+  - **Upsert of an email-auth type checks the email.** When an upsert creates an entity of a type with email auth, an email another entity of that type already holds is refused with 400 `EMAIL_EXISTS`, as `POST /entity/:entityType` already does. Before, the upsert created a second holder of the email.
+  - **Updating a relationship that isn't there.** `PATCH /mutual/:byEntityType/:byEntityId/:entityType/:entityId` on a link that never existed, or was removed, answered 500 `MUTUAL_IS_UNDEFINED`. It now answers `MUTUAL_NOT_FOUND`, as `DELETE` on the same path already does.
+
+- 09457c1: An upsert no longer removes the relationships its body leaves out. `PUT /entity/:entityType/:entityId` sent a relationship event for every relationship field of the type, including fields the body didn't name, and the relationship processor took each missing list as empty: a `PUT` that only renamed an entity removed all its links. It now sends events only for the fields the body names, so an empty list still removes a field's links. That includes a field whose schema fills in a default, such as `.default([])`: a body that leaves it out no longer resets its links to the default. It also applies a field's `toMutualIds`, as they do.
+- 3c5b214: A WebSocket connection no longer loses its live updates when a broadcast reaches it while it's still opening. API Gateway opens a connection only once its `$connect` handler returns, and a broadcast that picked the connection in between got 410, as for a connection that's gone. The broadcaster then deleted the connection's subscription, so the socket opened with no feed: ephemeral messages still arrived, but record updates never did, until it reconnected. Under load this hit about 3% of new connections. A 410 within 30 seconds of a subscription being written no longer deletes it; a connection that really never opened has its subscription removed by a later 410, and its other rows by their expiry.
+- 58e3ff4: Core's WebSocket message handler no longer breaks after about 170 messages. It, the broadcaster, and closing a subscriber's connections (from the API) each created a new API Gateway management client per call and never closed it. Each client keeps its own HTTP agent and sockets, so a long-lived Lambda sandbox ran out after about 170 messages (`getaddrinfo EBUSY`) and failed most messages, typing, presence and other ephemeral messages included, until AWS recycled it. They now share one client per endpoint for the sandbox's life.
+- 37e4f9c: Bad input that an app's own code refuses with another version of zod than Core's now answers `400 API_VALIDATION_ERROR` with the fields refused, when writing an entity or a mutual and in a transaction. Before, it answered 500 for `zod/v4-mini` and `zod/v4/core`, and, when upserting an entity or creating or updating a mutual, for any zod but Core's own.
+
+  - Adjusting an entity now answers 400 for any zod error, Core's own version included, as an adjustment in a transaction already did. One can come from an adjustment condition.
+  - A refused field named `constructor`, `toString`, `hasOwnProperty` or `__proto__` now answers 400 too, instead of 500.
+
 ## 5.0.0-dev.18
 
 ### Minor Changes

@@ -1,5 +1,20 @@
 # @monorise/sst
 
+## 4.7.0-dev.12
+
+### Minor Changes
+
+- 2e9c8e5: - **`entity-deleted` events carry the entity's last `data`**, so a consumer can tell, say, which parent a deleted record belonged to. It's the whole entity, as in `entity-created`. WebSocket messages don't carry it. A `deleteEntity` in a transaction now always reads the entity first. There, and for types with unique fields, a change made between that read and the delete can be missing from the data.
+  - **Alarms say when they clear.** Every alarm of Core and `QFunction` now notifies the alarm topic on returning to OK too. For the alarms that count failures, OK means no new ones, not that the failed work was redone. A dead-letter queue's alarm keeps its state while SQS reports nothing. **On the first deploy after upgrading**, each alarm that had no data, typical of an unused dead-letter queue's, can send one OK, then or when its first data arrives.
+  - **A relationship made through the API or a transaction whose entity was deleted while it was being linked** is removed at once, and no longer announced as created: no `MUTUAL_CREATED` event, and no events for its `asEntity` entity.
+  - **`mutualRepository.listEntitiesByEntity` takes `ExpressionAttributeNames`**, so its `ProjectionExpression` can name fields under `data`.
+
+### Patch Changes
+
+- 8e99f5f: `slackWebhook` on `MonoriseCore` is deprecated. It never did anything: nothing read it, so no alarm reached Slack through it, though the docs said it connected the alarm topic to Slack. Setting it now prints a warning at deploy. It stays in the type so apps that set it still compile, and will be removed in the next major version.
+
+  To receive Core's alarms, subscribe to `alarmTopic`: the SST docs' new "Getting alarms" section shows a function posting to a Slack webhook, and an email subscription.
+
 ## 4.7.0-dev.11
 
 ### Minor Changes
