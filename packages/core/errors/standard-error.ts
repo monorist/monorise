@@ -62,18 +62,32 @@ export function keepErrors(this: unknown, key: string, value: unknown) {
   return value;
 }
 
+/**
+ * What a client may need of an error beyond its code, answered with it as
+ * `details`. Names and indexes only, never a record's values: it's answered
+ * and logged as it is.
+ */
+export type StandardErrorDetails = {
+  /** The field it's about, such as the unique field whose value is taken. */
+  field?: string;
+  /** Which of a transaction's operations it refused, counted from 0. */
+  operationIndex?: number;
+};
+
 export class StandardError extends Error {
   public code: string;
   public lastError?: object | null;
   public context?: string | null;
   /** Which of a transaction's operations it refused, counted from 0. */
   public operationIndex?: number;
+  public details?: StandardErrorDetails;
 
   constructor(
     errorCode: string,
     message: string,
     lastError?: any,
     context?: object | string | null,
+    details?: StandardErrorDetails,
   ) {
     super(message);
 
@@ -84,6 +98,7 @@ export class StandardError extends Error {
     this.code = errorCode;
     this.lastError = lastError;
     this.context = JSON.stringify(context, keepErrors, 2);
+    if (details) this.details = details;
   }
 
   public toJSON() {
@@ -93,6 +108,7 @@ export class StandardError extends Error {
       ...(this.operationIndex !== undefined && {
         operationIndex: this.operationIndex,
       }),
+      ...(this.details && { details: { ...this.details } }),
     };
   }
 }

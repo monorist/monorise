@@ -278,7 +278,7 @@ Every data-fetching hook returns at least:
 |----------|------|-------------|
 | `isLoading` | `boolean` | Whether a request is in flight |
 | `isFirstFetched` | `boolean` | Whether data has been fetched at least once |
-| `error` | `ApplicationRequestError \| undefined` | Error from the last request: the server's `code` and `message`, its `status`, and the whole body as `data` |
+| `error` | `ApplicationRequestError \| undefined` | Error from the last request: the server's `code` and `message`, its `status`, its `details` when it sent them, and the whole body as `data` |
 | `requestKey` | `string` | Unique key for this request (useful with `useLoadStore`/`useErrorStore`) |
 | `refetch` | `() => Promise<...>` | Force a fresh fetch from the API. `useEntityByUniqueField`'s also takes `{ latest: true }` |
 
@@ -490,11 +490,22 @@ Every mutation hook returns:
 
 | Property | Type | Description |
 |----------|------|-------------|
-| `mutate` | `(...args) => Promise<{ data } \| { error }>` | Runs the corresponding mutation action. `error` is a `RequestError`: an `Error` with the server's `status`, `code` and `data` when it answered, e.g. `409` and `'UNIQUE_VALUE_EXISTS'`. |
+| `mutate` | `(...args) => Promise<{ data } \| { error }>` | Runs the corresponding mutation action. `error` is a `RequestError`: an `Error` with the server's `status`, `code`, `details` and `data` when it answered, e.g. `409`, `'UNIQUE_VALUE_EXISTS'` and `{ field: 'email' }`. |
 | `isLoading` | `boolean` | Whether a matching mutation is in flight. |
-| `error` | `ApplicationRequestError \| undefined` | Normalized error from the last matching mutation: the server's `code` and `message` (e.g. `'UNIQUE_VALUE_EXISTS'`), its `status`, and the whole body as `data`. A later success clears it. |
+| `error` | `ApplicationRequestError \| undefined` | Normalized error from the last matching mutation: the server's `code` and `message` (e.g. `'UNIQUE_VALUE_EXISTS'`), its `status`, its `details` when it sent them, and the whole body as `data`. A later success clears it. |
 | `clearError` | `() => void` | Explicitly clears the stored error. It does not cancel a request or change cached data. |
 | `requestKey` | `string` | Stable key used to observe this logical mutation. |
+
+A taken unique value names its field in `details`, so a form can mark it without reading the message:
+
+```ts
+const { mutate: createUser } = useCreateEntity(Entity.USER);
+
+const { error } = await createUser({ name, email });
+if (error?.code === 'UNIQUE_VALUE_EXISTS' && error.details?.field === 'email') {
+  setFieldError('email', 'That email is already in use');
+}
+```
 
 The state is shared by logical target, not local to one component. Calling the existing action function, another instance of the same hook, or an `executeTransaction` operation for that target updates the same `isLoading` and `error` state. A hook given its own `requestKey` reports that key's state instead, so two hooks for one record (a rename and an archive, say) keep separate errors. That key is also the request's key for deduplication: a call made while another with the same key is in flight shares its request and its answer, so give each submission its own key (with a submission ID, say) when concurrent calls must each be sent. The stable key still reports every call's state, whatever its key.
 
@@ -815,7 +826,7 @@ For reactive transaction state, use [`useExecuteTransaction`](#mutation-hooks). 
 
 **DynamoDB limits**: Maximum 100 items per transaction. Each `createEntity` uses 2+ items (main record + list index + unique fields). `createMutual`, `updateMutual` and `deleteMutual` use 3 items each (plus the projection's items for an `asEntity` mutual). `deleteEntity` uses 1 item plus one per unique value the entity holds. Other operations use 1 item each. A transaction can't touch the same record twice, so one link can only be created, updated or deleted once per transaction, and an entity can't be deleted in the transaction that creates another with one of its unique values (`400 TRANSACTION_VALIDATION_ERROR`): make the delete a separate call first. A `createMutual` reads both entities before the commit, so it can't link to an entity created in the same transaction.
 
-**Atomicity**: If any operation fails (condition violation, duplicate unique field, missing entity for delete), the entire transaction is rolled back — no partial writes. A `createEntity` whose unique field's value another entity holds fails with `409 UNIQUE_VALUE_EXISTS`, naming the field as a standalone create does. Any other failed condition fails with `409 TRANSACTION_FAILED`. A transaction that meets another write to one of its items at the same moment is run again, up to twice, and fails with `409 TRANSACTION_CONFLICT` only if the conflict outlasts that. A `createMutual` for an already-linked pair fails with `409 MUTUAL_EXISTS`, and an `updateMutual` or `deleteMutual` for an unlinked pair with `404 MUTUAL_NOT_FOUND`. A `createMutual` can link to an entity that a `createEntity` in the same transaction creates, as long as that operation sets the `entityId`.
+**Atomicity**: If any operation fails (condition violation, duplicate unique field, missing entity for delete), the entire transaction is rolled back — no partial writes. A `createEntity` whose unique field's value another entity holds fails with `409 UNIQUE_VALUE_EXISTS`, naming the field as a standalone create does, in `error.details`: `{ field, operationIndex }`. Any other failed condition fails with `409 TRANSACTION_FAILED`. A transaction that meets another write to one of its items at the same moment is run again, up to twice, and fails with `409 TRANSACTION_CONFLICT` only if the conflict outlasts that. A `createMutual` for an already-linked pair fails with `409 MUTUAL_EXISTS`, and an `updateMutual` or `deleteMutual` for an unlinked pair with `404 MUTUAL_NOT_FOUND`. A `createMutual` can link to an entity that a `createEntity` in the same transaction creates, as long as that operation sets the `entityId`.
 
 **Events**: Events (`ENTITY_CREATED`, `ENTITY_UPDATED`, `ENTITY_DELETED`, and the same mutual events the standalone `createMutual`/`editMutual`/`deleteMutual` publish) are published only after the transaction commits successfully. Replication, tag, and mutual processors work normally.
 

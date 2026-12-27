@@ -53,6 +53,26 @@ describe('the error a hook reports', () => {
     });
   });
 
+  it("carries the server's details, such as the field of a taken value", async () => {
+    const body = {
+      code: 'UNIQUE_VALUE_EXISTS',
+      message: "slug 'kestrels' already exists",
+      details: { field: 'slug' },
+    };
+    expect(await failWith(409, 'Conflict', body)).toEqual({
+      status: 409,
+      code: 'UNIQUE_VALUE_EXISTS',
+      message: "slug 'kestrels' already exists",
+      details: { field: 'slug' },
+      data: body,
+    });
+  });
+
+  it('has no details for a body without them', async () => {
+    const error = await failWith(404, 'Not Found', { code: 'NOT_FOUND' });
+    expect(error).not.toHaveProperty('details');
+  });
+
   it('falls back to the status text for a body without them', async () => {
     expect(await failWith(502, 'Bad Gateway', { reason: 'upstream' })).toEqual({
       status: 502,

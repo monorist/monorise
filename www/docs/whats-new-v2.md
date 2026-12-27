@@ -71,7 +71,7 @@ For the time each kind of read and write takes, see [How long requests take](/ar
 - **One proxy file** replaces hand-written forwarding, session checks and per-user checks.
 - **A local dashboard.** `npx monorise devtool` lists, searches and edits your data on any stage, with nothing to deploy.
 - **Live lists that catch up by themselves.** [`useEntityFeed`](/websocket#entity-feed) reconnects and refills the lists it follows.
-- **Errors you can branch on.** Every error from Core is JSON with a `code`, and React's `RequestError` carries its `status`, `code` and `data`.
+- **Errors you can branch on.** Every error from Core is JSON with a `code`, and React's `RequestError` carries its `status`, `code`, `details` and `data`. A taken unique value names its field in `details`.
 - **Configs grouped your way.** Put entity configs in [subdirectories](/getting-started#entity-config-directory), such as `payment/order.ts`.
 
 ## Agentic-first

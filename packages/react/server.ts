@@ -1,4 +1,5 @@
 import type { CreatedEntity, Entity } from '@monorise/base';
+import { detailsOf } from './lib/error-details';
 import type { ListEntitiesByTagParams } from './services/core.service';
 import type { ApplicationRequestError } from './types/api.type';
 import type { Mutual } from './types/mutual.type';
@@ -204,11 +205,13 @@ export const createServerReader = (options: ServerReaderOptions) => {
     const { code, message } = (
       body && typeof body === 'object' ? body : {}
     ) as { code?: unknown; message?: unknown };
+    const details = detailsOf(body);
     return {
       error: {
         status: response.status,
         code: typeof code === 'string' ? code : response.statusText,
         message: typeof message === 'string' ? message : response.statusText,
+        ...(details && { details }),
         data: body,
       },
     };

@@ -133,6 +133,7 @@ export {
 };
 
 export { requires } from './middlewares/authorize';
+export type { StandardErrorDetails } from './errors/standard-error';
 export type { ApiKeyPrincipal } from './middlewares/api-key-auth';
 export type { EntityAction } from './middlewares/authorize';
 

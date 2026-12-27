@@ -94,6 +94,72 @@ describe('request errors', () => {
       data: body,
     });
   });
+
+  const failing = (body: unknown, status = 409) =>
+    makeHarness(async (config) => {
+      throw new AxiosError('failed', 'ERR_BAD_REQUEST', config, undefined, {
+        config,
+        data: body,
+        headers: {},
+        status,
+        statusText: 'Conflict',
+      });
+    });
+
+  it("expose the server's details, such as the field of a taken value", async () => {
+    const h = failing({
+      code: 'UNIQUE_VALUE_EXISTS',
+      message: "email 'a@b.co' already exists",
+      details: { field: 'email' },
+    });
+    const hook = renderHook(() =>
+      h.actions.useCreateEntity(USER, { isInterruptive: false }),
+    );
+
+    let result!: Awaited<ReturnType<typeof hook.result.current.mutate>>;
+    await act(async () => {
+      result = await hook.result.current.mutate({ email: 'a@b.co' } as never);
+    });
+
+    expect(result.error?.details).toEqual({ field: 'email' });
+    // A hook's own error has them too.
+    expect(hook.result.current.error?.details).toEqual({ field: 'email' });
+  });
+
+  it("expose a transaction's details, with the operation", async () => {
+    const h = failing({
+      code: 'UNIQUE_VALUE_EXISTS',
+      message: "email 'a@b.co' already exists",
+      operationIndex: 1,
+      details: { field: 'email', operationIndex: 1 },
+    });
+
+    const { error } = await h.actions.executeTransaction([
+      {
+        operation: 'createEntity',
+        entityType: USER,
+        payload: { email: 'a@b.co' },
+      } as never,
+    ]);
+
+    expect(error?.details).toEqual({ field: 'email', operationIndex: 1 });
+  });
+
+  it('have no details when the server sent none', async () => {
+    const h = failing({ code: 'ENTITY_NOT_FOUND', message: 'Not found' }, 404);
+    const hook = renderHook(() =>
+      h.actions.useCreateEntity(USER, { isInterruptive: false }),
+    );
+
+    let result!: Awaited<ReturnType<typeof hook.result.current.mutate>>;
+    await act(async () => {
+      result = await hook.result.current.mutate({ email: 'a@b.co' } as never);
+    });
+
+    expect(result.error?.code).toBe('ENTITY_NOT_FOUND');
+    expect(result.error).not.toHaveProperty('details');
+    expect(hook.result.current.error).not.toHaveProperty('details');
+  });
 });
 
 describe('useTaggedEntities', () => {

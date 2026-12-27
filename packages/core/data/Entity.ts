@@ -439,6 +439,9 @@ export class EntityRepository extends Repository {
       throw new StandardError(
         StandardErrorCode.UNIQUE_VALUE_EXISTS,
         `${fieldName} '${value}' already exists`,
+        undefined,
+        undefined,
+        { field: fieldName },
       );
     }
 
@@ -620,6 +623,9 @@ export class EntityRepository extends Repository {
             throw new StandardError(
               StandardErrorCode.UNIQUE_VALUE_EXISTS,
               `${field} '${uniqueFieldValues[field]}' already exists`,
+              undefined,
+              undefined,
+              { field },
             );
           }
         }
@@ -1104,6 +1110,9 @@ export class EntityRepository extends Repository {
                 throw new StandardError(
                   StandardErrorCode.UNIQUE_VALUE_EXISTS,
                   `${field} '${entity.data[field]}' already exists`,
+                  undefined,
+                  undefined,
+                  { field },
                 );
               }
 
