@@ -4,7 +4,7 @@ import type { Entity } from '@monorise/base';
 import { act, cleanup, renderHook } from '@testing-library/react';
 import type { AxiosResponse, InternalAxiosRequestConfig } from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { initAxiosInterceptor } from '../../lib/api';
+import { initAxiosInterceptor, injectAxiosInterceptor } from '../../lib/api';
 import initCoreService from '../../services/core.service';
 import { initMonoriseStore } from '../../store/monorise.store';
 import { initAppActions } from '../app.action';
@@ -46,36 +46,37 @@ const makeHarness = () => {
     },
   } as never);
   const axios = initAxiosInterceptor(store, appActions);
-  const pending: { config: InternalAxiosRequestConfig; answer: unknown }[] = [];
+  injectAxiosInterceptor(appActions, axios);
+  const pending: {
+    config: InternalAxiosRequestConfig;
+    resolve: (response: AxiosResponse) => void;
+    reject: (error: unknown) => void;
+  }[] = [];
   const adapter = vi.fn(
     (config: InternalAxiosRequestConfig) =>
-      new Promise<AxiosResponse>((resolve) => {
-        pending.push({
-          config,
-          answer: (data: unknown) =>
-            resolve({
-              data,
-              headers: {},
-              status: 200,
-              statusText: 'OK',
-              config,
-            }),
-        });
+      new Promise<AxiosResponse>((resolve, reject) => {
+        pending.push({ config, resolve, reject });
       }),
   );
   axios.defaults.adapter = adapter;
   const coreService = initCoreService(store, axios);
   const actions = initCoreActions(store, appActions, coreService);
   // Answers the oldest request waiting, and returns what it asked for.
-  const answer = async (data: unknown) => {
+  const settleNext = async (status: number, data: unknown) => {
     const next = pending.shift();
     if (!next) throw new Error('no request to answer');
+    const { config } = next;
+    const response = { data, headers: {}, status, statusText: '', config };
     await act(async () => {
-      (next.answer as (data: unknown) => void)(data);
+      if (status < 400) next.resolve(response);
+      else
+        next.reject(Object.assign(new Error('failed'), { config, response }));
       await settle();
     });
-    return next.config;
+    return config;
   };
+  const answer = (data: unknown) => settleNext(200, data);
+  const fail = () => settleNext(500, { code: 'X', message: 'failed' });
   const list = async (params: object, opts: object = {}) => {
     const stable = [params, opts] as const;
     const { result } = renderHook(() =>
@@ -90,6 +91,7 @@ const makeHarness = () => {
     coreService,
     pending,
     answer,
+    fail,
     list,
     ids: () =>
       [...(store.getState().entity[TEAM]?.dataMap.keys() ?? [])].sort(),
@@ -159,6 +161,59 @@ describe('a refetch made while another list read is in flight', () => {
     expect(h.ids()).toEqual(['t1', 't2']);
     expect(h.pending).toHaveLength(1);
   });
+
+  it('sends its own when the read it waited for failed', async () => {
+    const h = makeHarness();
+    const list = await h.list({ limit: 2 });
+    await h.answer(page(['t4', 't3'], 'k3'));
+
+    let refetched: Promise<unknown> | undefined;
+    await start(
+      () => list.current.listMore(),
+      () => {
+        refetched = list.current.refetch();
+      },
+    );
+    await h.fail();
+    await h.answer(page(['t4'], 'k4'));
+    await expect(refetched).resolves.toBeUndefined();
+    expect(h.pending).toHaveLength(0);
+    expect(list.current.error).toBeUndefined();
+  });
+
+  it('drops what is gone even when it joins the first read', async () => {
+    const h = makeHarness();
+    await start(() => h.actions.getEntity(TEAM, 't9'));
+    await h.answer(team('t9'));
+    await h.list({ limit: 2 });
+    await h.list({ limit: 2 }, { forceFetch: true });
+    expect(h.pending).toHaveLength(1);
+    await h.answer(page(['t2', 't1']));
+    expect(h.ids()).toEqual(['t1', 't2']);
+  });
+
+  it.each([
+    ['`all` and no limit', [{ all: true }], [{ limit: undefined }]],
+    [
+      'an empty customUrl and none',
+      [{ limit: 2 }, { customUrl: '' }],
+      [{ limit: 2 }],
+    ],
+  ] as [string, [object, object?], [object, object?]][])(
+    'shares a request that is the same: %s',
+    async (_name, one, other) => {
+      const h = makeHarness();
+      const first = await h.list(...one);
+      await h.answer(page(['t2', 't1']));
+      const second = await h.list(...other);
+      await start(
+        () => first.current.refetch(),
+        () => second.current.refetch(),
+      );
+      await h.answer(page(['t2', 't1']));
+      expect(h.pending).toHaveLength(0);
+    },
+  );
 
   it('shares a read of the same page', async () => {
     const h = makeHarness();

@@ -382,6 +382,9 @@ const initCoreActions = (
       limit?: number;
     } = { limit: 20 },
     opts: CommonOptions = {},
+    // Whether to drop what the server no longer lists: a refetch that joins
+    // this read turns it on.
+    read: { drops: boolean } = { drops: !!opts.forceFetch },
   ) => {
     const store = monoriseStore.getState();
     const entityState = store.entity[entityType] ?? {};
@@ -393,7 +396,8 @@ const initCoreActions = (
     const error = getError(requestKey);
     const onError = opts.onError ?? defaultOnError;
 
-    if (error) {
+    // A forced read is how to try again after an error.
+    if (error && !opts.forceFetch) {
       onError(error);
       return;
     }
@@ -435,7 +439,7 @@ const initCoreActions = (
       const lowest = result.lastKey ? result.data.at(-1)?.entityId : '';
       const current = monoriseStore.getState().entity[entityType]?.dataMap;
       const gone =
-        opts.forceFetch && !skRange && !opts.customUrl && lowest !== undefined
+        read.drops && !skRange && !opts.customUrl && lowest !== undefined
           ? [...(cachedBefore ?? [])].flatMap(([key, cached]) =>
               key === cached.entityId &&
               key >= lowest &&
@@ -505,7 +509,11 @@ const initCoreActions = (
   // The read of each type's list in flight, and the page it asked for.
   const entityListRequests = new Map<
     Entity,
-    { page: string; promise: ReturnType<typeof readEntityList> }
+    {
+      page: string;
+      read: { drops: boolean };
+      promise: ReturnType<typeof readEntityList>;
+    }
   >();
 
   // Every list read of a type shares one request key, so the HTTP layer hands
@@ -514,20 +522,26 @@ const initCoreActions = (
   // drops what the answer leaves out. It joins a read of the same page, and
   // waits for any other, the WebSocket hooks' included.
   const readOrJoinEntityList = async (
-    ...[entityType, params, opts]: Parameters<typeof readEntityList>
+    entityType: Entity,
+    params: Parameters<typeof readEntityList>[1] = { limit: 20 },
+    opts: CommonOptions = {},
   ): Promise<Awaited<ReturnType<typeof readEntityList>>> => {
     const requestKey = getEntityRequestKey('list', entityType);
     const ongoing = () =>
       monoriseStore.getState().app.ongoingRequests.get(requestKey);
+    // By what's sent: `all` sends no limit.
     const page = JSON.stringify([
-      params?.skRange?.start,
-      params?.skRange?.end,
-      params?.all ? 'all' : params?.limit,
-      opts?.customUrl,
+      params.skRange?.start,
+      params.skRange?.end,
+      params.all ? undefined : params.limit,
+      opts.customUrl || undefined,
     ]);
-    while (opts?.forceFetch) {
+    while (opts.forceFetch) {
       const active = entityListRequests.get(entityType);
-      if (active?.page === page) return active.promise;
+      if (active?.page === page) {
+        active.read.drops = true;
+        return active.promise;
+      }
       const pending = active?.promise ?? ongoing();
       if (!pending) break;
       // Only another reader's request can reject.
@@ -535,14 +549,15 @@ const initCoreActions = (
     }
 
     const before = ongoing();
-    const promise = readEntityList(entityType, params, opts).finally(() => {
+    const read = { drops: !!opts.forceFetch };
+    const promise = readEntityList(entityType, params, opts, read).finally(() => {
       if (entityListRequests.get(entityType)?.promise === promise) {
         entityListRequests.delete(entityType);
       }
     });
     // An unforced read may have had nothing to send.
-    if (opts?.forceFetch || ongoing() !== before) {
-      entityListRequests.set(entityType, { page, promise });
+    if (opts.forceFetch || ongoing() !== before) {
+      entityListRequests.set(entityType, { page, read, promise });
     }
     return promise;
   };
