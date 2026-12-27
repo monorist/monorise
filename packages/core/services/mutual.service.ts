@@ -546,14 +546,32 @@ export class MutualService {
     debugLog('[MONORISE_DEBUG] updateMutual payload parsed:', parsedMutualPayload);
 
     debugLog('[MONORISE_DEBUG] updateMutual calling repository...');
-    const mutual = await this.mutualRepository.updateMutual(
-      byEntityType,
-      byEntityId,
-      entityType,
-      entityId,
-      { mutualData: parsedMutualPayload },
-      options,
-    );
+    // As prepareUpdateMutual: no live link answers MUTUAL_NOT_FOUND, as a
+    // delete does. Mapped here, not in the repository: the mutual processor
+    // retries a link its eventually consistent read hasn't seen yet.
+    const mutual = await this.mutualRepository
+      .updateMutual(
+        byEntityType,
+        byEntityId,
+        entityType,
+        entityId,
+        { mutualData: parsedMutualPayload },
+        options,
+      )
+      .catch((err) => {
+        if (
+          err instanceof StandardError &&
+          err.code === StandardErrorCode.MUTUAL_IS_UNDEFINED
+        ) {
+          throw new StandardError(
+            StandardErrorCode.MUTUAL_NOT_FOUND,
+            'Mutual not found',
+            err,
+            { byEntityType, byEntityId, entityType, entityId },
+          );
+        }
+        throw err;
+      });
     debugLog('[MONORISE_DEBUG] updateMutual repository result:', {
       hasMutual: !!mutual,
       mutualId: mutual?.mutualId,
