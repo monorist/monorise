@@ -387,7 +387,7 @@ A feed note says that a live feed of `{feedEntityType}` follows `{followedEntity
 Three-layer strategy:
 
 1. **`$disconnect` handler** — reads the connection record and queries R1 GSI by connectionId, then deletes all subscription records in parallel
-2. **GoneException handling** — when broadcasting to a dead connection, the stale subscription record is deleted immediately
+2. **GoneException handling** — when broadcasting to a dead connection, the stale subscription record is deleted, unless it was written in the last 30 seconds: API Gateway opens a connection only after its `$connect` handler returns, and a broadcast in between gets the same 410
 3. **DynamoDB TTL** — connection and ticket records have `expiresAt` as a safety net for orphaned records
 
 ## Architecture

@@ -410,7 +410,7 @@ describe('a 410 for a connection that may still be opening', () => {
     const { container, wsRepo } = makeContainer(['student']);
     wsRepo.querySubscriptionsByKey.mockResolvedValue([
       {
-        PK: 'SUB#ENTITYTYPE#student',
+        PK: 'SUB#ENTITY#student',
         SK: 'CONN#conn-2',
         connectionId: 'conn-2',
         subscriptionType: 'entity-type',
@@ -437,7 +437,7 @@ describe('a 410 for a connection that may still be opening', () => {
 
   it('removes an entity-type subscription past the grace period', async () => {
     expect(await typeCase(ago(60_000))).toHaveBeenCalledWith(
-      expect.stringContaining('student'),
+      'SUB#ENTITY#student',
       'conn-2',
     );
   });

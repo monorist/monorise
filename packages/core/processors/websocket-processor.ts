@@ -119,7 +119,8 @@ const getWsEndpoint = () => process.env.WEBSOCKET_MANAGEMENT_ENDPOINT || '';
  * gone, and deleting its rows then would leave it open with no feed: it
  * would get ephemerals, but never another record. So a 410 within this long
  * of the subscription being written doesn't delete it. A connection that
- * really never opened is removed by a later 410, or by its TTL.
+ * really never opened has its subscription removed by a later 410, and its
+ * other rows by their TTL.
  */
 const GONE_GRACE_MS = 30_000;
 
