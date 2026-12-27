@@ -102,13 +102,20 @@ export class StandardError extends Error {
   }
 
   public toJSON() {
+    // Only the keys StandardErrorDetails names: a subclass can add its own,
+    // such as a value, which mustn't reach a response.
+    const { field, operationIndex } = this.details ?? {};
+    const details = {
+      ...(field !== undefined && { field }),
+      ...(operationIndex !== undefined && { operationIndex }),
+    };
     return {
       code: this.code,
       message: this.message,
       ...(this.operationIndex !== undefined && {
         operationIndex: this.operationIndex,
       }),
-      ...(this.details && { details: { ...this.details } }),
+      ...(Object.keys(details).length > 0 && { details }),
     };
   }
 }

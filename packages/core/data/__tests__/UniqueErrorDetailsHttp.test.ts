@@ -211,3 +211,45 @@ describe('an error without details', () => {
     expect(Object.keys(error.toJSON())).not.toContain('details');
   });
 });
+
+describe('details with keys of their own', () => {
+  // A subclass can declare more, such as a value; the response keeps only
+  // the names and indexes StandardErrorDetails promises.
+  class ValueError extends StandardError {
+    declare details?: {
+      field?: string;
+      operationIndex?: number;
+      value: string;
+    };
+  }
+
+  it('answers only field and operationIndex', () => {
+    const error = new ValueError(
+      StandardErrorCode.UNIQUE_VALUE_EXISTS,
+      'taken',
+      undefined,
+      undefined,
+      { field: 'email', operationIndex: 2, value: 'secret' } as never,
+    );
+
+    expect(error.toJSON()).toEqual({
+      code: 'UNIQUE_VALUE_EXISTS',
+      message: 'taken',
+      details: { field: 'email', operationIndex: 2 },
+    });
+    expect(JSON.stringify(error)).not.toContain('secret');
+  });
+
+  it('answers no details when it has none of those keys', () => {
+    const error = new StandardError(
+      StandardErrorCode.UNIQUE_VALUE_EXISTS,
+      'taken',
+      undefined,
+      undefined,
+      { value: 'secret' } as never,
+    );
+
+    expect(Object.keys(error.toJSON())).not.toContain('details');
+    expect(JSON.stringify(error)).not.toContain('secret');
+  });
+});
