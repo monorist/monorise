@@ -74,6 +74,19 @@ const upsert = async (body: object) => {
   return { status: result.status, relationshipEvents };
 };
 
+// A relationship field whose schema fills in a default when the body leaves
+// it out.
+const SHELF = 'shelf' as unknown as EntityType;
+const shelfConfig = createEntityConfig({
+  name: 'shelf',
+  displayName: 'Shelf',
+  baseSchema: z.object({ title: z.string() }).partial(),
+  mutual: {
+    mutualSchema: z.object({ itemIds: z.string().array().default([]) }),
+    mutualFields: { itemIds: { entityType: PERSON } },
+  },
+});
+
 describe('UpsertEntityController — relationship fields', () => {
   it('sends no relationship event for fields the body leaves out', async () => {
     const { status, relationshipEvents } = await upsert({ name: 'Renamed' });
@@ -104,6 +117,37 @@ describe('UpsertEntityController — relationship fields', () => {
       field: 'memberIds',
       mutualIds: [],
     });
+  });
+
+  it('sends no event for a field the schema defaulted but the body left out', async () => {
+    const publishEvent = vi.fn().mockResolvedValue(undefined);
+    const { controller } = new UpsertEntityController(
+      { [SHELF]: shelfConfig } as never,
+      {
+        getEntity: vi.fn(),
+        upsertEntity: vi.fn().mockResolvedValue({
+          entityId: 'shelf-1',
+          updatedAt: '2026-12-27T00:00:00.000Z',
+        }),
+      } as never,
+      publishEvent,
+    );
+    const shelfContext = {
+      req: {
+        header: () => undefined,
+        param: () => ({ entityType: SHELF, entityId: 'shelf-1' }),
+        json: async () => ({ title: 'Renamed' }),
+      },
+      status: () => {},
+      json: (data: unknown) => ({ status: 200, data }),
+    } as never;
+
+    await controller(shelfContext, async () => {});
+
+    const relationshipEvents = publishEvent.mock.calls.filter(
+      ([e]) => e.event.DetailType === 'entity-mutual-to-update',
+    );
+    expect(relationshipEvents).toEqual([]);
   });
 
   it("applies a field's toMutualIds, keeping the payload as context", async () => {

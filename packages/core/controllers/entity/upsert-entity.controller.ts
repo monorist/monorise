@@ -116,10 +116,15 @@ export class UpsertEntityController {
         for (const [fieldKey, config] of Object.entries(
           mutual?.mutualFields || {},
         )) {
-          // As EntityService.updateEntity: only the fields the body names.
-          // The processor takes an event's list as the whole set of links, so
-          // an event for a field left out would remove every link in it. An
-          // empty list is still sent: it's how a body removes them.
+          // Only the fields the body names. The processor takes an event's
+          // list as the whole set of links, so an event for a field left out
+          // would remove every link in it. That includes a value the schema
+          // filled in, such as a .default([]); PATCH avoids it by parsing
+          // with a partial schema. An empty list the body sends is still
+          // sent: it's how a body removes them.
+          if ((body as Record<string, unknown>)[fieldKey] === undefined) {
+            continue;
+          }
           const mutualPayload = (
             parsedMutualPayload as Record<string, unknown>
           )[fieldKey];
