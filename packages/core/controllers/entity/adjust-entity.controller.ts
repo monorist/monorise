@@ -2,6 +2,7 @@ import type { Entity } from '@monorise/base';
 import { createMiddleware } from 'hono/factory';
 import httpStatus from 'http-status';
 import { StandardError, StandardErrorCode } from '../../errors/standard-error';
+import { flattenZodError, isZodError } from '../../errors/zod-error';
 import type { EntityService } from '../../services/entity.service';
 import { isNamedCondition } from '../../services/resolve-condition';
 import { forLog } from '../../helpers/debug';
@@ -49,6 +50,15 @@ export class AdjustEntityController {
       c.status(httpStatus.OK);
       return c.json(entity.toJSON());
     } catch (err: any) {
+      if (isZodError(err)) {
+        c.status(httpStatus.BAD_REQUEST);
+        return c.json({
+          code: 'API_VALIDATION_ERROR',
+          message: 'API validation failed',
+          details: flattenZodError(err),
+        });
+      }
+
       if (
         err instanceof StandardError &&
         err.code === StandardErrorCode.ENTITY_IS_UNDEFINED

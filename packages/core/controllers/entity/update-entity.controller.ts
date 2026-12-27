@@ -1,9 +1,9 @@
 import type { Entity } from '@monorise/base';
 import { createMiddleware } from 'hono/factory';
 import httpStatus from 'http-status';
-import type { ZodError } from 'zod';
 import { jsonBody } from '../json-body';
 import { StandardError, StandardErrorCode } from '../../errors/standard-error';
+import { flattenZodError, isZodError } from '../../errors/zod-error';
 import type { EntityService } from '../../services/entity.service';
 import { isNamedCondition } from '../../services/resolve-condition';
 import { forLog, jsonForLog } from '../../helpers/debug';
@@ -46,16 +46,12 @@ export class UpdateEntityController {
       c.status(httpStatus.OK);
       return c.json(entity);
     } catch (err) {
-      // `.name`, NOT `.constructor.name`: zod sets `name` as an instance
-      // property, so it survives bundling, whereas the bundler renames the
-      // class itself (observed as `_ZodError` in a deployed bundle) and the
-      // constructor check silently fell through to a 500.
-      if ((err as ZodError)?.name === 'ZodError') {
+      if (isZodError(err)) {
         c.status(httpStatus.BAD_REQUEST);
         return c.json({
           code: 'API_VALIDATION_ERROR',
           message: 'API validation failed',
-          details: (err as ZodError).flatten(),
+          details: flattenZodError(err),
         });
       }
 
