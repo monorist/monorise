@@ -1,9 +1,9 @@
 import type { Entity, createEntityConfig } from '@monorise/base';
 import { createMiddleware } from 'hono/factory';
 import httpStatus from 'http-status';
-import { ZodError } from 'zod';
 import type { EntityRepository } from '../../data/Entity';
 import { StandardError, StandardErrorCode } from '../../errors/standard-error';
+import { flattenZodError, isZodError } from '../../errors/zod-error';
 import {
   ignoreEventNotSent,
   type publishEvent as publishEventType,
@@ -146,12 +146,12 @@ export class UpsertEntityController {
 
       return c.json(entity);
     } catch (err) {
-      if (err instanceof ZodError) {
+      if (isZodError(err)) {
         c.status(httpStatus.BAD_REQUEST);
         return c.json({
           code: 'API_VALIDATION_ERROR',
           message: 'API validation failed',
-          details: err.flatten(),
+          details: flattenZodError(err),
         });
       }
 

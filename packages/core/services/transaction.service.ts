@@ -23,6 +23,7 @@ import {
   storedStamp,
 } from '../data/utils/commit-ordered-stamp';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
+import { isZodError } from '../errors/zod-error';
 import type { publishEvent as publishEventType } from '../helpers/event';
 import { hasTags } from '../helpers/has-tags';
 import {
@@ -98,7 +99,7 @@ const namingOperation = async <T>(
   try {
     return await run();
   } catch (err) {
-    if (err instanceof StandardError || (err as Error)?.name === 'ZodError') {
+    if (err instanceof StandardError || isZodError(err)) {
       Object.assign(err as Error, { operationIndex });
     }
     throw err;
