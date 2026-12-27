@@ -10,6 +10,8 @@ Monorise is an open-source fullstack serverless data framework for applications 
 - **Built-in analytics** — opt-in CDC pipeline to S3 + Athena: query current state and full history with SQL.
 - **Zero schema drift** — One Zod config drives DB, API, and frontend types. `monorise dev` auto-regenerates on every change.
 
+New to v2? See [what's new](/whats-new-v2). Working with coding agents? See [Building with agents](/building-with-agents).
+
 ## Prerequisites
 
 - Node.js 20+

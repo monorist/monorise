@@ -20,6 +20,8 @@ export default defineConfig({
 
     nav: [
       { text: 'Guide', link: '/getting-started' },
+      { text: "What's New", link: '/whats-new-v2' },
+      { text: 'Agents', link: '/building-with-agents' },
       { text: 'Concepts', link: '/concepts/' },
       { text: 'React SDK', link: '/react' },
       { text: 'WebSocket', link: '/websocket' },
@@ -31,6 +33,8 @@ export default defineConfig({
         text: 'Getting Started',
         items: [
           { text: 'Introduction', link: '/getting-started' },
+          { text: "What's New in v2", link: '/whats-new-v2' },
+          { text: 'Building with Agents', link: '/building-with-agents' },
           { text: 'Devtool', link: '/devtool' },
           { text: 'Deploying', link: '/deploying' },
         ],

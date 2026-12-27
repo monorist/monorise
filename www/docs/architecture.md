@@ -169,6 +169,39 @@ Response behavior for `PATCH`:
 Raw `$where` conditions are deprecated and disabled by default. Enable `allowLegacyWhere` only for trusted compatibility callers; new clients must use named conditions. A compatibility request places the raw clauses under `$where`, for example `{ "status": "confirmed", "$where": { "status": { "$eq": "pending" } } }`.
 :::
 
+## How long requests take
+
+This is how long the API's Lambda function ran for each kind of request, once warm. Half of all reads finished within 5.4 ms, and half of all writes within 31.8 ms.
+
+| Reads | Requests | p50 | p90 | p99 |
+|---|---|---|---|---|
+| Get entity | 6,052 | 5.0 ms | 6.2 ms | 31.9 ms |
+| Get entity by unique field | 927 | 5.5 ms | 6.6 ms | 24.3 ms |
+| List entities, including searches | 81 | 8.0 ms | 12.0 ms | — |
+| List entities by tag | 2,532 | 5.7 ms | 7.4 ms | 33.6 ms |
+| List mutuals | 3,937 | 5.8 ms | 7.2 ms | 39.6 ms |
+| Get mutual | 998 | 5.7 ms | 6.7 ms | 19.1 ms |
+| **All reads** | 14,527 | 5.4 ms | 6.9 ms | 33.5 ms |
+
+| Writes | Requests | p50 | p90 | p99 |
+|---|---|---|---|---|
+| Create entity | 445 | 30.3 ms | 42.9 ms | 76.6 ms |
+| Edit entity | 888 | 22.1 ms | 41.5 ms | 98.3 ms |
+| Delete entity | 134 | 24.9 ms | 34.6 ms | 94.3 ms |
+| Create mutual | 16 | 32.4 ms | — | — |
+| Edit mutual | 47 | 31.7 ms | 42.0 ms | — |
+| Delete mutual | 202 | 27.4 ms | 46.5 ms | 139.3 ms |
+| Transaction | 844 | 36.7 ms | 59.9 ms | 119.1 ms |
+| **All writes** | 2,576 | 31.8 ms | 48.2 ms | 109.6 ms |
+
+p50 is the time half the requests finished within, p90 the time 90% did, and p99 the time 99% did. A dash means there were too few requests for a useful figure.
+
+- **What's left out:** network time, API Gateway, your proxy, and [cold starts](/whats-new-v2#measured). Failed requests aren't counted.
+- **What a write covers:** the time until the API answers. Tags, copies and relationships set through an entity's fields are updated just after that.
+- **Where it comes from:** one end-to-end test run of a real app on AWS in December 2026, with a v2 pre-release and up to 6 browsers testing at once. The function had 1,024 MB of memory on x86, with an on-demand table in the same region, `ap-southeast-1`.
+
+The records were small. Larger records, longer lists and custom routes that do more work take longer. Some of the reads used `?latest=true`, and the logs don't tell those apart.
+
 ## Data layout cheat sheet
 
 | Access pattern | Key structure |

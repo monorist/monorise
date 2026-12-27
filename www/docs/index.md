@@ -13,6 +13,9 @@ hero:
       text: Get Started
       link: /getting-started
     - theme: alt
+      text: What's new in v2
+      link: /whats-new-v2
+    - theme: alt
       text: View on GitHub
       link: https://github.com/monorist/monorise
 ---
@@ -107,8 +110,16 @@ That's it — API, DynamoDB, EventBridge, processors, analytics, and a type-safe
 
 <div class="features-grid">
   <div class="feature">
+    <h3><span class="feature-icon">&#x1F916;</span> Agentic-First</h3>
+    <p>Every agent gets its own complete backend: deploy a stage, test it on real AWS, remove it. Many can run at once. <a href="/building-with-agents">See the workflow</a>.</p>
+  </div>
+  <div class="feature">
+    <h3><span class="feature-icon">&#x1F512;</span> Secure by Policy</h3>
+    <p>Scoped API keys limit what each app can reach, and proxy rules limit what each user can touch. Requests without a rule are refused.</p>
+  </div>
+  <div class="feature">
     <h3><span class="feature-icon">&#x1F5C4;&#xFE0F;</span> Single-Table DynamoDB</h3>
-    <p>One table, O(1) performance for every query. Monorise handles denormalization and replication automatically.</p>
+    <p>One table, O(1) performance for every query. Monorise keeps every copy of your data in sync, and v2 does it with <a href="/whats-new-v2#fewer-writes">fewer writes</a>.</p>
   </div>
   <div class="feature">
     <h3><span class="feature-icon">&#x1F504;</span> Zero Schema Drift</h3>
