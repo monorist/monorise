@@ -729,6 +729,17 @@ export class EntityRepository extends Repository {
     // upsertEntity's pre-existing contract); there's no required-field
     // validation at this repository layer (UpsertEntityController parses
     // against createSchema/baseSchema before calling this).
+    //
+    // As EntityService.createEntity: an email-auth entity can't take an email
+    // another entity of its type already holds. Its EMAIL# row's key is per
+    // entity, so the create's own write wouldn't refuse it.
+    const email = (payload as { email?: unknown }).email;
+    if (
+      this.EmailAuthEnabledEntities.includes(entityType) &&
+      typeof email === 'string'
+    ) {
+      await this.getEmailAvailability(entityType, email);
+    }
     return this.createEntity(
       entityType,
       payload as EntitySchemaMap[T],
