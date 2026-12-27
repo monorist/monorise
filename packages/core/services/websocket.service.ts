@@ -1,8 +1,6 @@
-import {
-  ApiGatewayManagementApiClient,
-  DeleteConnectionCommand,
-} from '@aws-sdk/client-apigatewaymanagementapi';
+import { DeleteConnectionCommand } from '@aws-sdk/client-apigatewaymanagementapi';
 import type { WebSocketRepository } from '../data/WebSocket';
+import { getManagementApi } from '../helpers/management-api';
 
 /** How long a WebSocket ticket can wait to be used. */
 export const TICKET_TTL_SECONDS = 30 * 60;
@@ -39,9 +37,7 @@ export class WebSocketService {
     if (!connectionIds.length) return { closed: 0 };
 
     const endpoint = process.env.WEBSOCKET_MANAGEMENT_ENDPOINT;
-    const managementApi = endpoint
-      ? new ApiGatewayManagementApiClient({ endpoint })
-      : undefined;
+    const managementApi = endpoint ? getManagementApi(endpoint) : undefined;
 
     const failures: unknown[] = [];
     await Promise.all(

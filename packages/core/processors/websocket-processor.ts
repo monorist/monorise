@@ -1,5 +1,5 @@
 import {
-  ApiGatewayManagementApiClient,
+  type ApiGatewayManagementApiClient,
   PostToConnectionCommand,
 } from '@aws-sdk/client-apigatewaymanagementapi';
 import type { AttributeValue as ItemAttributeValue } from '@aws-sdk/client-dynamodb';
@@ -24,6 +24,7 @@ import {
   maskChange,
   policyLookup,
 } from '../helpers/connection-policy';
+import { getManagementApi } from '../helpers/management-api';
 import type { DependencyContainer } from '../services/DependencyContainer';
 
 // $connect event includes query params and headers, but the base WebSocket type doesn't model them
@@ -323,9 +324,7 @@ export const $default =
 
     const wsRepo = container.websocketRepository;
     const wsEndpoint = getWsEndpoint();
-    const managementApi = new ApiGatewayManagementApiClient({
-      endpoint: wsEndpoint,
-    });
+    const managementApi = getManagementApi(wsEndpoint);
 
     const refuse = async (reason: string) => {
       const refusal: ServerMessage = {
@@ -611,9 +610,7 @@ export const broadcast =
   async (event: DynamoDBStreamEvent): Promise<void> => {
     const wsRepo = container.websocketRepository;
     const wsEndpoint = getWsEndpoint();
-    const managementApi = new ApiGatewayManagementApiClient({
-      endpoint: wsEndpoint,
-    });
+    const managementApi = getManagementApi(wsEndpoint);
     const broadcastTypes = broadcastEntityTypes();
     const policies = policyLookup(container.config);
     // Feed notes, read once per changed type for the batch.
