@@ -176,6 +176,8 @@ const config = createEntityConfig({
 });
 ```
 
+Write the check so it allows a field to be missing, as this one does. An upsert that overwrites an entity can leave out a relationship that `createMutualSchema` requires, and the `effect` still runs on it. If the `effect` throws, the upsert answers `400 API_VALIDATION_ERROR` and writes nothing.
+
 ## Unique fields
 
 Fields listed in `uniqueFields` are enforced at the database level. If you try to create an entity with a duplicate unique field value, the API returns an error.

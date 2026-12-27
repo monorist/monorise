@@ -5,11 +5,13 @@ import { z } from 'zod';
 import type { EntityRepository } from '../../data/Entity';
 import { StandardError, StandardErrorCode } from '../../errors/standard-error';
 import { flattenZodError, isZodError } from '../../errors/zod-error';
+import { forLog } from '../../helpers/debug';
 import {
   ignoreEventNotSent,
   type publishEvent as publishEventType,
 } from '../../helpers/event';
 import { hasTags } from '../../helpers/has-tags';
+import { toPartialUpdateSchema } from '../../helpers/update-schema';
 import { EVENT } from '../../types/event';
 import { jsonBody } from '../json-body';
 
@@ -24,16 +26,27 @@ const overwriteFinalSchemas = new WeakMap<object, z.ZodTypeAny>();
  * `baseSchema` names, with their `baseSchema` rules. `createSchema` alone
  * would drop those, which an update keeps. An upsert can't tell an insert
  * from an overwrite before it writes, so it keeps them in both.
+ *
+ * Those fields are taken as an update takes them: optional, with no default
+ * filled in, so an overwrite that leaves one out doesn't write its default
+ * over the stored value. The finalSchema parse still requires the ones
+ * `baseSchema` requires.
  */
 const storedSchema = (config: EntityConfigOf): z.AnyZodObject => {
   const { baseSchema, createSchema } = config;
   if (!createSchema) return baseSchema;
-  // Only a config built by hand gets here without a ZodObject.
-  if (typeof createSchema.extend !== 'function') return createSchema;
   let schema = storedSchemas.get(config);
   if (!schema) {
+    const baseShape = (
+      toPartialUpdateSchema(baseSchema) as { shape?: z.ZodRawShape }
+    ).shape;
+    // Only a config built by hand gets here without ZodObjects: it's stored
+    // by createSchema, as before.
+    if (!baseShape || typeof createSchema.extend !== 'function') {
+      return createSchema;
+    }
     const baseOnly = Object.fromEntries(
-      Object.entries(baseSchema.shape).filter(
+      Object.entries(baseShape).filter(
         ([field]) => !(field in createSchema.shape),
       ),
     );
@@ -69,6 +82,32 @@ const finalSchemaFor = (
     overwriteFinalSchemas.set(config, schema);
   }
   return schema;
+};
+
+/**
+ * Parses the body with the final schema. A type's `effect` can throw on a
+ * body it wasn't written for, such as one that leaves out a field only create
+ * requires, which an overwrite can. That's answered as a refused body, not a
+ * server error.
+ */
+const checkFinalSchema = (schema: z.ZodTypeAny, body: unknown) => {
+  try {
+    schema.parse(body);
+  } catch (err) {
+    if (isZodError(err)) throw err;
+    console.warn(
+      "[monorise] An upsert's body was refused: the entity's effect threw on it.",
+      forLog(err),
+    );
+    throw new z.ZodError([
+      {
+        code: 'custom',
+        path: [],
+        message:
+          "The entity's effect couldn't check this body, so it was refused.",
+      },
+    ]);
+  }
 };
 
 export class UpsertEntityController {
@@ -156,7 +195,7 @@ export class UpsertEntityController {
         ? (entityConfig.effectiveMutualSchema ?? mutualSchema)
         : mutualSchema;
 
-      finalSchemaFor(entityConfig, isCreate).parse(body);
+      checkFinalSchema(finalSchemaFor(entityConfig, isCreate), body);
       const parsedEntityPayload = storedSchema(entityConfig).parse(body);
       const parsedMutualPayload = effectiveMutualSchema?.parse(body);
 
