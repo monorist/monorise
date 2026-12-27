@@ -86,8 +86,8 @@ describe('the API Gateway management client', () => {
       await service.closeSubscriberConnections('s1');
     }
 
-    // Earlier tests in the same module may have created it already.
-    expect(constructed.endpoints.length).toBeLessThanOrEqual(1);
+    // Vitest gives each test file its own modules, so the cache starts empty.
+    expect(constructed.endpoints).toEqual(['https://ws.example.test/prod']);
   });
 
   it('is created again for a different endpoint', async () => {
