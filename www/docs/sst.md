@@ -44,7 +44,6 @@ new MonoriseCore(id: string, args?: MonoriseCoreArgs)
 | `id` | `string` | — | Unique identifier for the construct (used in resource naming) |
 | `allowOrigins` | `string[]` | — | CORS allowed origins |
 | `allowHeaders` | `string[]` | `['Content-Type', 'Authorization']` | Additional CORS headers |
-| `slackWebhook` | `string` | — | Slack webhook URL for DLQ alerts |
 | `configRoot` | `string` | — | Custom root path for monorise config |
 | `cloudwatchLogRetention` | `sst.aws.FunctionArgs['logging']['retention']` | `'1 month'` | CloudWatch log retention period for Monorise-owned Lambda functions |
 | `cloudwatchDashboard` | `{ enabled?: boolean }` | Disabled | Built-in CloudWatch dashboard. Enable to create it |
@@ -208,9 +207,31 @@ bus.subscribe('custom-handler', {
 | `bus` | `sst.aws.Bus` | EventBridge bus for entity lifecycle events |
 | `table` | `SingleTable` | DynamoDB single table with GSIs and replication |
 | `table.table` | `sst.aws.Dynamo` | The underlying DynamoDB table resource |
-| `alarmTopic` | `sst.aws.SnsTopic` | SNS topic for DLQ alarms — connected to Slack webhook notifications when `slackWebhook` is configured. Reuse this when creating custom `QFunction` processors to get alerts in the same Slack channel |
+| `alarmTopic` | `sst.aws.SnsTopic` | SNS topic Core's alarms notify. Nothing is subscribed to it: subscribe what should receive them (see [Getting alarms](#getting-alarms)). Pass it to your own `QFunction`s so their alarms go to the same place |
 | `eventDelivery` | `'queue' \| 'direct'` | How the bus's events reach Core's processors. Pass it to your own `QFunction`s so they follow the same choice |
 | `websocket` | `sst.aws.ApiGatewayWebSocket \| undefined` | WebSocket API Gateway — only present when `webSocket.enabled` is set. Provides `.url` (client connection URL) and `.managementEndpoint` (server-side push URL) |
+
+### Getting alarms
+
+Core's alarms notify `alarmTopic`, an SNS topic, and nothing is subscribed to it: subscribe whatever should receive them. For example, a function that posts each alarm to a Slack webhook, and an email address:
+
+```ts
+const core = new monorise.module.Core('core', { ... });
+
+const slackWebhook = new sst.Secret('SlackWebhook');
+core.alarmTopic.subscribe('AlarmToSlack', {
+  handler: 'src/alarm-to-slack.handler', // posts each SNS message to the webhook
+  link: [slackWebhook],
+});
+
+new aws.sns.TopicSubscription('AlarmEmail', {
+  topic: core.alarmTopic.arn,
+  protocol: 'email',
+  endpoint: 'ops@example.com', // confirm it from the email AWS sends
+});
+```
+
+`slackWebhook`, an earlier option, never did anything: no alarm reached Slack through it. Setting it prints a warning at deploy, and it will be removed in the next major version.
 
 ### What it provisions
 

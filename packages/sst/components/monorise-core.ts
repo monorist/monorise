@@ -9,6 +9,7 @@ import {
   checkEventDelivery,
 } from './q-function';
 import { SingleTable } from './single-table';
+import { checkSlackWebhook } from './slack-webhook';
 import { checkWebSocketEntityTypes } from './websocket-entity-types';
 
 type CloudWatchLogRetention = NonNullable<
@@ -42,6 +43,11 @@ type WebSocketConfig = {
 
 export type MonoriseCoreArgs = {
   fromTableName?: $util.Input<string>;
+  /**
+   * @deprecated Does nothing, and never did: no alarm reaches Slack through
+   * it, and setting it prints a warning at deploy. Subscribe to `alarmTopic`
+   * instead. It will be removed in the next major version.
+   */
   slackWebhook?: string;
   allowHeaders?: string[];
   allowOrigins?: string[];
@@ -111,6 +117,12 @@ export class MonoriseCore {
   public readonly websocket?: sst.aws.ApiGatewayWebSocket;
 
   constructor(id: string, args?: MonoriseCoreArgs) {
+    const { warning: slackWebhookWarning } = checkSlackWebhook(
+      id,
+      args?.slackWebhook,
+    );
+    if (slackWebhookWarning) console.warn(slackWebhookWarning);
+
     const runtime: sst.aws.FunctionArgs['runtime'] = 'nodejs22.x';
     const configRootCommand = args?.configRoot
       ? `--config-root ${args?.configRoot}`
