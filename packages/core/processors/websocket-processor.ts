@@ -114,6 +114,25 @@ interface ServerMessage {
 const getWsEndpoint = () => process.env.WEBSOCKET_MANAGEMENT_ENDPOINT || '';
 
 /**
+ * API Gateway opens a connection only once its $connect handler returns. A
+ * broadcast that picks it in between gets 410, as for a connection that's
+ * gone, and deleting its rows then would leave it open with no feed: it
+ * would get ephemerals, but never another record. So a 410 within this long
+ * of the subscription being written doesn't delete it. A connection that
+ * really never opened is removed by a later 410, or by its TTL.
+ */
+const GONE_GRACE_MS = 30_000;
+
+/** Whether `subscription` is new enough that its connection may still be opening. */
+const mayBeOpening = (subscription: SubscriptionRecord) => {
+  const at =
+    typeof subscription.subscribedAt === 'string'
+      ? Date.parse(subscription.subscribedAt)
+      : Number.NaN;
+  return Number.isFinite(at) && Date.now() - at < GONE_GRACE_MS;
+};
+
+/**
  * $connect handler
  *
  * Connects with a valid, unexpired, one-time ticket (`?ticket=`, issued by
@@ -822,7 +841,7 @@ async function broadcastToSubscribers(
           (error as { name?: string })?.name === 'GoneException' ||
           (error as { $metadata?: { httpStatusCode?: number } })?.$metadata
             ?.httpStatusCode === 410;
-        if (isGone) {
+        if (isGone && !mayBeOpening(subscriber)) {
           await wsRepo
             .deleteSubscription(subKey, subscriber.connectionId)
             .catch((e) =>
@@ -941,7 +960,7 @@ export async function broadcastToFeedSubscribers(
           (error as { name?: string })?.name === 'GoneException' ||
           (error as { $metadata?: { httpStatusCode?: number } })?.$metadata
             ?.httpStatusCode === 410;
-        if (isGone) {
+        if (isGone && !mayBeOpening(feedSub)) {
           await wsRepo
             .deleteSubscription(
               `SUB#FEED#${entityType}#${entityId}`,
