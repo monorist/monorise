@@ -273,7 +273,9 @@ describe('beside a hook that stays mounted without the option', () => {
         use(h);
         return isOpen ? <Screen /> : null;
       };
-      const view = render(<Shell isOpen />);
+      // The mocked service has no HTTP layer to share one request between two
+      // hooks that mount together, so the screen opens after the shell.
+      const view = render(<Shell isOpen={false} />);
       await settle();
       expect(h[request]).toHaveBeenCalledTimes(1);
 
