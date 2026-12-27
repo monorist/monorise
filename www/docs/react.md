@@ -74,8 +74,9 @@ The `forceFetch` option works on `useEntities`, `useEntity`, `useEntityByUniqueF
 
 ### Deleted entities
 
-- **Deleted by another client:** when `useEntities` reads its list again (`refetch()`, `forceFetch` or `refetchAfterMs`), entities the server no longer lists leave the cache. A page answers only for the IDs it covers, newest first, so an entity further down goes once a read reaches it. Entities never read from the server, such as those made with `updateLocalEntity`, stay, and so does one created in the last 30 seconds, which the list may not show yet. A list read through `customUrl` drops nothing.
-- **Deleted by this client, or in a live event:** for 30 seconds, lists, searches and unique lookups that still return the entity don't bring it back, unless it was created again.
+- **Deleted by another client:** when `useEntities` reads its list again (`refetch()`, `forceFetch` or `refetchAfterMs`), entities the server no longer lists leave the cache. A page answers only for the IDs it covers, newest first, so an entity further down goes once a read reaches it. Entities never read from the server, such as those made with `updateLocalEntity`, stay, and so does one created in the last 30 seconds, which the list may not show yet. A list read through `customUrl` drops nothing. A component showing a dropped entity with `useEntity` then gets `undefined`, not necessarily with an `error`.
+- **A refetch gets its own answer.** Made while the list's next page, a range or another list read of the type is loading, it waits for that, then reads page one.
+- **Just deleted**, by this client, in a live event or found gone as above: for 30 seconds, lists, searches and unique lookups that still return the entity don't bring it back, unless it was created again.
 
 ### Newer copies win
 

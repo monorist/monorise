@@ -427,6 +427,29 @@ const initCoreActions = (
         }
       }
 
+      // Read again from the start: what the server sent before and no longer
+      // lists is gone. The list goes from the highest ID down, so a page
+      // answers for the IDs from its last one up. An entity that changed since
+      // the read began, or was created a moment ago, may be missing only
+      // because the list lags.
+      const lowest = result.lastKey ? result.data.at(-1)?.entityId : '';
+      const current = monoriseStore.getState().entity[entityType]?.dataMap;
+      const gone =
+        opts.forceFetch && !skRange && !opts.customUrl && lowest !== undefined
+          ? [...(cachedBefore ?? [])].flatMap(([key, cached]) =>
+              key === cached.entityId &&
+              key >= lowest &&
+              !newEntityMap.has(key) &&
+              current?.get(key) === cached &&
+              rememberedCopy(entityType, key) &&
+              !recentChange(entityType, key)
+                ? [key]
+                : [],
+            )
+          : [];
+      // A tag list, say, can lag the delete too.
+      for (const id of gone) noteDelete(entityType, id);
+
       // Into the cache as it is now, so entities read or written while this
       // was in flight stay, and so do those outside a range.
       monoriseStore.setState(
@@ -461,32 +484,9 @@ const initCoreActions = (
               }
             }
           }
-          // Read again from the start: what the server sent before and no
-          // longer lists is gone. The list goes from the highest ID down, so
-          // a page answers for the IDs from its last one up. An entity that
-          // changed since the read began, or was created a moment ago, may be
-          // missing only because the list lags.
-          const lowest = result.lastKey ? result.data.at(-1)?.entityId : '';
-          if (
-            opts.forceFetch &&
-            !skRange &&
-            !opts.customUrl &&
-            lowest !== undefined
-          ) {
-            for (const [key, cached] of cachedBefore ?? []) {
-              if (
-                key === cached.entityId &&
-                key >= lowest &&
-                !newEntityMap.has(key) &&
-                monoriseStore.getState().entity[entityType]?.dataMap.get(key) ===
-                  cached &&
-                rememberedCopy(entityType, key) &&
-                !recentChange(entityType, key)
-              ) {
-                slice.dataMap.delete(key);
-                removeFromSearchResults(state, entityType, key);
-              }
-            }
+          for (const id of gone) {
+            slice.dataMap.delete(id);
+            removeFromSearchResults(state, entityType, id);
           }
           slice.isFirstFetched = true;
           slice.lastKey = result.lastKey;
@@ -502,10 +502,55 @@ const initCoreActions = (
     }
   };
 
+  // The read of each type's list in flight, and the page it asked for.
+  const entityListRequests = new Map<
+    Entity,
+    { page: string; promise: ReturnType<typeof readEntityList> }
+  >();
+
+  // Every list read of a type shares one request key, so the HTTP layer hands
+  // a read made while another is in flight that read's answer: another page, a
+  // range or a custom endpoint's rows. A forced read needs its own, as it
+  // drops what the answer leaves out. It joins a read of the same page, and
+  // waits for any other, the WebSocket hooks' included.
+  const readOrJoinEntityList = async (
+    ...[entityType, params, opts]: Parameters<typeof readEntityList>
+  ): Promise<Awaited<ReturnType<typeof readEntityList>>> => {
+    const requestKey = getEntityRequestKey('list', entityType);
+    const ongoing = () =>
+      monoriseStore.getState().app.ongoingRequests.get(requestKey);
+    const page = JSON.stringify([
+      params?.skRange?.start,
+      params?.skRange?.end,
+      params?.all ? 'all' : params?.limit,
+      opts?.customUrl,
+    ]);
+    while (opts?.forceFetch) {
+      const active = entityListRequests.get(entityType);
+      if (active?.page === page) return active.promise;
+      const pending = active?.promise ?? ongoing();
+      if (!pending) break;
+      // Only another reader's request can reject.
+      await pending.catch(() => undefined);
+    }
+
+    const before = ongoing();
+    const promise = readEntityList(entityType, params, opts).finally(() => {
+      if (entityListRequests.get(entityType)?.promise === promise) {
+        entityListRequests.delete(entityType);
+      }
+    });
+    // An unforced read may have had nothing to send.
+    if (opts?.forceFetch || ongoing() !== before) {
+      entityListRequests.set(entityType, { page, promise });
+    }
+    return promise;
+  };
+
   const listEntities = (
-    ...args: Parameters<typeof readEntityList>
-  ): ReturnType<typeof readEntityList> =>
-    trackListRead(`${args[0]}`, readEntityList(...args));
+    ...args: Parameters<typeof readOrJoinEntityList>
+  ): ReturnType<typeof readOrJoinEntityList> =>
+    trackListRead(`${args[0]}`, readOrJoinEntityList(...args));
 
   const listMoreEntities = async <T extends Entity>(
     entityType: T,
@@ -786,7 +831,11 @@ const initCoreActions = (
         // getEntity. The index can lag a copy this client already got from
         // the server: the list shows the newer one.
         if (!opts.customUrl) {
-          for (const entity of entities) noteServerCopy(entityType, entity);
+          for (const entity of entities) {
+            if (!isDeletedCopy(entityType, entity)) {
+              noteServerCopy(entityType, entity);
+            }
+          }
         }
         const kept = new Map(
           entities.map((entity) => [
@@ -1285,7 +1334,10 @@ const initCoreActions = (
       (cached && !('mutualId' in cached) ? cached : undefined);
     rememberEntityChange(entityType, entityId, {
       deleted: true,
-      createdAt: known?.createdAt,
+      // A live event can repeat this client's own delete, when nothing is
+      // cached any more.
+      createdAt:
+        known?.createdAt ?? recentChange(entityType, entityId)?.createdAt,
     });
     serverCopies.get(entityType)?.delete(entityId);
   };
@@ -1326,7 +1378,10 @@ const initCoreActions = (
     copy: C,
     cached?: C,
   ): C => {
-    if (!cached) noteCreate(entityType, copy.entityId);
+    // Not over a delete just seen: the copy may only lag it.
+    if (!cached && !isDeletedCopy(entityType, copy)) {
+      noteCreate(entityType, copy.entityId);
+    }
     noteServerCopy(entityType, copy);
     return newestCopy(entityType, copy, cached);
   };
@@ -4011,6 +4066,7 @@ const initCoreActions = (
     getEntityByUniqueField,
     receiveServerCopy,
     noteDelete,
+    isDeletedCopy,
     noteEntityListRead,
     noteMutualListRead,
     editEntity,

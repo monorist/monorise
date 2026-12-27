@@ -76,6 +76,7 @@ const initMonorise = () => {
     // An entity event's copy is remembered and kept only as the newest.
     receiveServerCopy: coreActions.receiveServerCopy,
     noteDelete: coreActions.noteDelete,
+    isDeletedCopy: coreActions.isDeletedCopy,
     listEntities: async (entityType, params) => {
       const { data } = await coreService
         .makeEntityService(entityType)
