@@ -257,6 +257,7 @@ Each mutual object returned by hooks contains:
   createdAt: string;
   updatedAt: string;
   mutualUpdatedAt: string;
+  dataUpdatedAt?: string;   // the version of data: the related entity's updatedAt when copied
 }
 ```
 

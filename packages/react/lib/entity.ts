@@ -69,8 +69,10 @@ export const flipMutual = (
   mutual: Mutual,
   byEntityData: Record<string, unknown>,
 ): Mutual => {
+  // The version of the OTHER entity's data, which doesn't describe this.
+  const { dataUpdatedAt: _otherVersion, ...link } = mutual;
   return {
-    ...mutual,
+    ...link,
     entityId: mutual.byEntityId,
     entityType: mutual.byEntityType,
     byEntityId: mutual.entityId,

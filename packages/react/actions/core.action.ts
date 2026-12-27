@@ -1290,9 +1290,10 @@ const initCoreActions = (
   // listing or a unique lookup, none through a custom URL. A copy older than
   // that read a lagging replica or raced a write, so the newer one is kept.
   // Kept apart from the entity map, whose entries can be local copies or
-  // mutual records. A mutual record isn't recorded: its `updatedAt` is the
-  // time the link was made when that's later than the entity's last change,
-  // so it isn't always its data's version.
+  // mutual records. A mutual record's data counts only at the version its
+  // `dataUpdatedAt` says (see `linkedCopy`): its `updatedAt` is the time the
+  // link was made when that's later than the entity's last change, so it
+  // isn't always its data's version.
   const serverCopies = new Map<Entity, Map<string, CreatedEntity<Entity>>>();
   // Whether a copy was noted since the store last changed.
   let copiesNoted = false;
@@ -1344,15 +1345,17 @@ const initCoreActions = (
     const cached = monoriseStore
       .getState()
       .entity[entityType]?.dataMap.get(entityId);
-    const known =
-      rememberedCopy(entityType, entityId) ??
-      (cached && !('mutualId' in cached) ? cached : undefined);
+    // A copy from a relationship record has no `createdAt` of the entity's.
+    const known = rememberedCopy(entityType, entityId);
+    const entity = cached && !('mutualId' in cached) ? cached : undefined;
     rememberEntityChange(entityType, entityId, {
       deleted: true,
       // A live event can repeat this client's own delete, when nothing is
       // cached any more.
       createdAt:
-        known?.createdAt ?? recentChange(entityType, entityId)?.createdAt,
+        known?.createdAt ??
+        entity?.createdAt ??
+        recentChange(entityType, entityId)?.createdAt,
     });
     serverCopies.get(entityType)?.delete(entityId);
   };
@@ -1370,9 +1373,13 @@ const initCoreActions = (
   ): C => {
     if (!copy?.entityId) return copy;
     const known = rememberedCopy(entityType, copy.entityId);
-    return known && versionOf(known) > versionOf(copy)
-      ? (known as unknown as C)
-      : copy;
+    if (!known || !(versionOf(known) > versionOf(copy))) return copy;
+    // A copy from a relationship record has no `createdAt` of the entity's.
+    return (
+      known.createdAt === undefined
+        ? { ...known, createdAt: (copy as { createdAt?: string }).createdAt }
+        : known
+    ) as unknown as C;
   };
   // The copy to store for a server copy just read: the newer of it and the
   // newest server copy, unless the cached copy is newer still. A local change
@@ -1399,6 +1406,80 @@ const initCoreActions = (
     }
     noteServerCopy(entityType, copy);
     return newestCopy(entityType, copy, cached);
+  };
+
+  // A relationship record's data, as a server copy of its entity at the
+  // version `dataUpdatedAt` says. Core stores that with each copy; a record
+  // written before then doesn't have it, and isn't one.
+  const linkedCopy = (
+    entityType: Entity,
+    record?: Partial<Mutual>,
+  ): CreatedEntity<Entity> | undefined =>
+    record?.dataUpdatedAt &&
+    record.entityId &&
+    record.data &&
+    typeof record.data === 'object'
+      ? ({
+          entityType,
+          entityId: record.entityId,
+          data: record.data,
+          updatedAt: record.dataUpdatedAt,
+        } as unknown as CreatedEntity<Entity>)
+      : undefined;
+  // Remembers a relationship record's copy of its entity, when it's one.
+  const noteLinkedCopy = (entityType: Entity, record?: Partial<Mutual>) => {
+    const copy = linkedCopy(entityType, record);
+    if (copy && !isDeletedCopy(entityType, copy)) {
+      noteServerCopy(entityType, copy);
+    }
+  };
+  // The version of the entity a cached entry holds: a relationship record's
+  // `dataUpdatedAt`, or an entity's `updatedAt`. NaN when it doesn't say.
+  const cachedVersionOf = (cached?: {
+    updatedAt?: string;
+    dataUpdatedAt?: string;
+  }) =>
+    versionOf(
+      cached && 'mutualId' in cached
+        ? { updatedAt: cached.dataUpdatedAt }
+        : cached,
+    );
+  // Whether the cached entry holds a newer version of the entity than a
+  // relationship record's copy, which mustn't replace it then. A record
+  // without `dataUpdatedAt` replaces it, as before.
+  const isNewerThanLinkedCopy = (
+    cached: { updatedAt?: string; dataUpdatedAt?: string } | undefined,
+    record: Partial<Mutual>,
+  ) => cachedVersionOf(cached) > versionOf({ updatedAt: record.dataUpdatedAt });
+  // A relationship record from a live event, on a draft of the store. Its
+  // copy of an entity this client holds is remembered, and replaces the
+  // cached one unless that's newer or holds the same data. Returns the
+  // record to keep, with a newer copy's data. A record without
+  // `dataUpdatedAt` is kept as it came.
+  const receiveLinkedCopy = <M,>(
+    // biome-ignore lint/suspicious/noExplicitAny: an immer draft of the store, as the other store helpers take it
+    state: any,
+    entityType: Entity,
+    record: M,
+  ): M => {
+    const copy = linkedCopy(entityType, record as Partial<Mutual>);
+    const entityMap = state.entity?.[entityType]?.dataMap;
+    const cached = copy && entityMap?.get(copy.entityId);
+    if (!copy || !cached) return record;
+    noteServerCopy(entityType, copy);
+    const kept = withNewestData(entityType, record as unknown as Mutual);
+    if (
+      !isNewerThanLinkedCopy(cached, record as Partial<Mutual>) &&
+      !isSameJson(cached.data, copy.data)
+    ) {
+      entityMap.set(
+        copy.entityId,
+        'mutualId' in cached
+          ? kept
+          : { ...cached, data: copy.data, updatedAt: copy.updatedAt },
+      );
+    }
+    return kept as unknown as M;
   };
 
   // Copies an entity's `.data` into every loaded mutual list it appears in
@@ -1879,15 +1960,29 @@ const initCoreActions = (
     >
   >();
 
-  // A record's `updatedAt` is its data's version, or the time the link was
-  // made when that's later, so a server copy newer than it holds newer data:
-  // the record takes it. Older than it, the record's data may be the newer,
-  // and is kept.
+  // A server copy newer than a record's data replaces it. The data's version
+  // is the record's `dataUpdatedAt`. A record without it has only its
+  // `updatedAt`, which is the data's version or the time the link was made
+  // when that's later: a server copy newer than that holds newer data, but
+  // one older may not, and the record's data is kept. The record's own
+  // `updatedAt` doesn't go back.
   const withNewestData = <M extends Mutual>(entityType: Entity, record: M): M => {
-    const newest = keepNewer(entityType, record);
-    return newest === record
-      ? record
-      : { ...record, data: newest.data, updatedAt: newest.updatedAt };
+    const known = record?.entityId
+      ? rememberedCopy(entityType, record.entityId)
+      : undefined;
+    const version = versionOf({
+      updatedAt: record?.dataUpdatedAt ?? record?.updatedAt,
+    });
+    if (!known || !(versionOf(known) > version)) return record;
+    return {
+      ...record,
+      data: known.data,
+      updatedAt:
+        versionOf(record) > versionOf(known) ? record.updatedAt : known.updatedAt,
+      ...(record.dataUpdatedAt !== undefined && {
+        dataUpdatedAt: known.updatedAt,
+      }),
+    };
   };
 
   // The list after a page of it was read. Page one replaces the list; a later
@@ -1985,6 +2080,11 @@ const initCoreActions = (
         });
       }
       const { entities: fetched, lastKey } = data;
+      // A record that says which version of its entity its data is counts
+      // as a server copy of it. A custom endpoint's rows may have any shape.
+      if (!opts.customUrl) {
+        for (const record of fetched) noteLinkedCopy(entityType, record);
+      }
       const entities = fetched.map((record) =>
         withNewestData(entityType, record),
       );
@@ -2007,7 +2107,9 @@ const initCoreActions = (
           for (const [key, value] of newEntityDataMap) {
             // By ID alone: a relationship record's `createdAt` is the link's.
             if (isDeletedCopy(entityType, { entityId: key })) continue;
-            state.entity[entityType]?.dataMap.set(key, value);
+            const entityMap = state.entity[entityType]?.dataMap;
+            if (isNewerThanLinkedCopy(entityMap?.get(key), value)) continue;
+            entityMap?.set(key, value);
           }
 
           const existing = state.mutual[selfKey];
@@ -2216,6 +2318,7 @@ const initCoreActions = (
       !opts.latest &&
       getLinkChanges(selfKey)?.get(entityId)?.linked === false;
     if (!hasRequestFailed && !isRemoved) {
+      if (!opts.customUrl) noteLinkedCopy(entityType, mutual as Mutual<B, T>);
       mutual = withNewestData(entityType, mutual as Mutual<B, T>);
       noteRead(readRef.mutual(selfKey, entityId));
       // Into the store as it is now, not a copy from before the request.
@@ -2225,7 +2328,10 @@ const initCoreActions = (
           state.mutual[selfKey].dataMap ??= new Map();
           state.mutual[selfKey].dataMap.set(mutual.entityId, mutual);
           state.entity[entityType] ??= { dataMap: new Map() };
-          entitySlice(state, entityType).dataMap.set(mutual.entityId, mutual);
+          const entityMap = entitySlice(state, entityType).dataMap;
+          if (!isNewerThanLinkedCopy(entityMap.get(mutual.entityId), mutual)) {
+            entityMap.set(mutual.entityId, mutual);
+          }
         }),
         undefined,
         `mr/mutual/get/${getMutualStateKey(
@@ -4080,6 +4186,7 @@ const initCoreActions = (
     getEntity,
     getEntityByUniqueField,
     receiveServerCopy,
+    receiveLinkedCopy,
     noteDelete,
     isDeletedCopy,
     noteEntityListRead,
