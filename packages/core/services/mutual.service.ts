@@ -320,14 +320,19 @@ export class MutualService {
   };
 
   /** Brings links just written up to date; see refreshNewLinks. */
-  // biome-ignore lint/suspicious/noExplicitAny: a link between any two types
-  refreshNewLinks = (mutuals: Mutual<any, any, any>[]) =>
+  refreshNewLinks = (
+    // biome-ignore lint/suspicious/noExplicitAny: a link between any two types
+    mutuals: Mutual<any, any, any>[],
+    // biome-ignore lint/suspicious/noExplicitAny: a link between any two types
+    onRemoved?: (mutual: Mutual<any, any, any>) => void,
+  ) =>
     refreshNewLinks(
       {
         entityRepository: this.entityRepository,
         mutualRepository: this.mutualRepository,
       },
       mutuals,
+      onRemoved,
     );
 
   createMutual = async <
@@ -354,14 +359,19 @@ export class MutualService {
       TransactItems: transactItems,
     });
     debugLog('[MONORISE_DEBUG] createMutual transaction succeeded');
+    let removed = false;
     if (!params.options?.skipMutualCreation) {
-      // The link is saved, so a failure here isn't the caller's.
-      await this.refreshNewLinks([mutual]).catch((error) =>
+      try {
+        await this.refreshNewLinks([mutual], () => {
+          removed = true;
+        });
+      } catch (error) {
+        // The link is saved, so a failure here isn't the caller's.
         console.error(
           '[monorise] Could not check a new relationship for changes to its entities:',
           error,
-        ),
-      );
+        );
+      }
     }
 
     // duplicated behaviour from entityService.createEntity after write success.
@@ -374,15 +384,10 @@ export class MutualService {
     // (say, a relationship event of the projection wasn't sent). An event that
     // wasn't sent is logged and counted, not answered as a failure; any other
     // failure of the hook is thrown after MUTUAL_CREATED.
-    const [afterCreate] = await Promise.allSettled([
-      entity
-        ? this.entityServiceLifeCycle.afterCreateEntityHook(
-            entity,
-            mutualPayload,
-          )
-        : undefined,
-    ]);
-
+    //
+    // An entity deleted while it was being linked took the link with it, so
+    // there's nothing to announce. The caller gets the same answer as when the
+    // delete comes just after.
     const eventPayload = {
       byEntityType,
       byEntityId,
@@ -391,6 +396,16 @@ export class MutualService {
       parsedMutualPayload,
       publishedAt: new Date().toISOString(),
     };
+    if (removed) return { mutual, eventPayload };
+
+    const [afterCreate] = await Promise.allSettled([
+      entity
+        ? this.entityServiceLifeCycle.afterCreateEntityHook(
+            entity,
+            mutualPayload,
+          )
+        : undefined,
+    ]);
 
     const eventPromises = [
       this.publishEvent({

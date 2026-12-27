@@ -9,16 +9,16 @@ import {
 import { UpsertEntityController } from '../upsert-entity.controller';
 
 enum TestEntity {
-  COMPETITION = 'competition',
+  PROJECT = 'project',
   ORGANISATION = 'organisation',
 }
 
 // Built via the real createEntityConfig factory (not a hand-rolled mock) so
 // this also exercises the factory→call-site wiring, matching
 // create-mutual-schema.test.ts's own pattern.
-const competitionConfig = createEntityConfig({
-  name: TestEntity.COMPETITION,
-  displayName: 'Competition',
+const projectConfig = createEntityConfig({
+  name: TestEntity.PROJECT,
+  displayName: 'Project',
   baseSchema: z.object({ name: z.string() }).partial(),
   createSchema: z.object({ name: z.string() }),
   mutual: {
@@ -31,7 +31,7 @@ const competitionConfig = createEntityConfig({
 });
 
 const EntityConfig: any = {
-  [TestEntity.COMPETITION]: competitionConfig,
+  [TestEntity.PROJECT]: projectConfig,
 };
 
 // Minimal duck-typed Hono context — createMiddleware's wrapped callback only
@@ -45,7 +45,7 @@ function fakeContext(entityId: string, body: object) {
   return {
     req: {
       header: () => undefined,
-      param: () => ({ entityType: TestEntity.COMPETITION, entityId }),
+      param: () => ({ entityType: TestEntity.PROJECT, entityId }),
       json: async () => body,
     },
     status: (code: number) => {
@@ -69,8 +69,8 @@ describe('UpsertEntityController — conditions', () => {
     );
 
     const result = await controller(
-      fakeContext('comp-1', {
-        name: 'Winter League',
+      fakeContext('project-1', {
+        name: 'New Website',
         organisationIds: [],
         [key]: value,
       }),
@@ -113,7 +113,7 @@ describe('UpsertEntityController — createMutualSchema on the insert case', () 
     const controller = buildController(entityRepository);
 
     const result = await controller.controller(
-      fakeContext('comp-1', { name: 'Winter League' }), // no organisationIds
+      fakeContext('project-1', { name: 'New Website' }), // no organisationIds
       async () => {},
     );
 
@@ -133,15 +133,15 @@ describe('UpsertEntityController — createMutualSchema on the insert case', () 
           ),
         ),
       upsertEntity: vi.fn().mockResolvedValue({
-        entityId: 'comp-1',
+        entityId: 'project-1',
         updatedAt: '2026-01-01T00:00:00.000Z',
       }),
     };
     const controller = buildController(entityRepository);
 
     const result = await controller.controller(
-      fakeContext('comp-1', {
-        name: 'Winter League',
+      fakeContext('project-1', {
+        name: 'New Website',
         organisationIds: ['org-1'],
       }),
       async () => {},
@@ -153,9 +153,9 @@ describe('UpsertEntityController — createMutualSchema on the insert case', () 
 
   it('does NOT require the createMutualSchema field when the entity already exists (this is an update, not an insert)', async () => {
     const entityRepository = {
-      getEntity: vi.fn().mockResolvedValue({ entityId: 'comp-1' }),
+      getEntity: vi.fn().mockResolvedValue({ entityId: 'project-1' }),
       upsertEntity: vi.fn().mockResolvedValue({
-        entityId: 'comp-1',
+        entityId: 'project-1',
         updatedAt: '2026-01-01T00:00:00.000Z',
       }),
     };
@@ -164,7 +164,7 @@ describe('UpsertEntityController — createMutualSchema on the insert case', () 
     // No organisationIds — must succeed, matching mutualSchema's own
     // (partial) leniency for updates, same as every other update path.
     const result = await controller.controller(
-      fakeContext('comp-1', { name: 'Winter League renamed' }),
+      fakeContext('project-1', { name: 'New Website renamed' }),
       async () => {},
     );
 
@@ -183,7 +183,7 @@ describe('UpsertEntityController — createMutualSchema on the insert case', () 
 
     await expect(
       controller.controller(
-        fakeContext('comp-1', { name: 'Winter League' }),
+        fakeContext('project-1', { name: 'New Website' }),
         async () => {},
       ),
     ).rejects.toThrow('DynamoDB is unavailable');
@@ -202,27 +202,27 @@ describe('UpsertEntityController — errors', () => {
 
   it('answers 409 when the upsert clashes on a unique value', async () => {
     const entityRepository = {
-      getEntity: vi.fn().mockResolvedValue({ entityId: 'comp-1' }),
+      getEntity: vi.fn().mockResolvedValue({ entityId: 'project-1' }),
       upsertEntity: vi
         .fn()
         .mockRejectedValue(
           new StandardError(
             StandardErrorCode.UNIQUE_VALUE_EXISTS,
-            "name 'Winter League' already exists",
+            "name 'New Website' already exists",
           ),
         ),
     };
     const controller = buildController(entityRepository);
 
     const result = await controller.controller(
-      fakeContext('comp-1', { name: 'Winter League' }),
+      fakeContext('project-1', { name: 'New Website' }),
       async () => {},
     );
 
     expect((result as any).status).toBe(409);
     expect((result as any).data).toEqual({
       code: StandardErrorCode.UNIQUE_VALUE_EXISTS,
-      message: "name 'Winter League' already exists",
+      message: "name 'New Website' already exists",
     });
   });
 });

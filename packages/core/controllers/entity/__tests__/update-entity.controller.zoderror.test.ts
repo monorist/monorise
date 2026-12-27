@@ -30,7 +30,7 @@ function fakeContext(body: object) {
   return {
     req: {
       header: () => undefined,
-      param: () => ({ entityType: 'competition', entityId: 'comp-1' }),
+      param: () => ({ entityType: 'project', entityId: 'project-1' }),
       json: async () => body,
     },
     status: (code: number) => {

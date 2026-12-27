@@ -57,6 +57,22 @@ With `eventDelivery: 'direct'`, there is no SQS queue: EventBridge invokes the L
 - **Replication processor**: keeps denormalized copies aligned via stream updates (uses replication indexes). It refreshes a copy only with a later `updatedAt`, and the relationship processor orders a record's events by it too. So an entity's `updatedAt` follows commit order: a write may only raise it, and one that started earlier but commits later, after a slower path or on a Lambda whose clock runs behind, is stamped just past the stored value instead of storing an older one. Under heavy contention on one entity, such as many concurrent adjustments to a counter, a write that keeps losing to others is written without that guarantee after a few tries, as before, rather than failing.
 - **Analytics delivery**: captures canonical stream changes into durable S3 history and refreshes Athena current-state tables daily when enabled.
 
+### When copies catch up
+
+A write is saved before Core answers. The copies made from it follow, usually within a second: an entity in lists, tag lists and relationships, its unique values' rows, and its search words. The relationships a field of the entity sets follow too. So a list read straight after a write can miss it.
+
+To read your own write:
+
+- **Read with `?latest=true`** where the API has it: an entity by ID or unique field, and relationships. The entity's own record is always current this way. A relationship read returns the latest relationships, but the entity data in them is still a copy, so read the entity itself when that matters.
+- **Use what the write returned.** The React hooks already do: they put your own changes in the cache.
+- **For lists and tag lists**, which have no `latest` read, wait for the change instead of reading in a loop. Subscribe with a [WebSocket hook](/websocket) where a page must follow changes. The message comes from the write itself, so a tag list can still lag it by a moment.
+
+There's no signal that every copy has caught up.
+
+### Delete events
+
+`entity-deleted` carries the entity's last `data`, beside its `entityType` and `entityId`, for a consumer that can no longer read it. For a type with unique fields, and in a transaction, that's the data read just before the delete, so a change made in between can be missing. It holds the whole entity, as `entity-created` does, so store and log these events accordingly. Messages to WebSocket clients don't carry it.
+
 ## API reference
 
 The default Hono API exposes the following routes under `/core`. Every route that names an entity type answers 404 to one the project doesn't define (`entityTypeCheck` and `mutualTypeCheck` middleware). Every route also checks the request's API key against its policy; see [API Keys](/api-keys).

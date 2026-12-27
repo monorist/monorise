@@ -67,9 +67,9 @@ const entityConfig = {
     displayName: 'Organisation',
     baseSchema: z.object({ name: z.string() }).partial(),
   }),
-  competition: createEntityConfig({
-    name: 'competition',
-    displayName: 'Competition',
+  project: createEntityConfig({
+    name: 'project',
+    displayName: 'Project',
     baseSchema: z.object({ name: z.string() }).partial(),
     mutual: {
       mutualSchema: z.object({ organisationIds: z.string().array() }).partial(),
@@ -508,18 +508,18 @@ describe('validateApiKeyPolicies', () => {
   it('requires create on the direction createMutualSchema requires', () => {
     const errors = validate({
       p: {
-        entities: { competition: { create: '*' }, organisation: 'read' },
+        entities: { project: { create: '*' }, organisation: 'read' },
       },
     });
 
     expect(errors).toEqual([
-      "policy 'p'.entities.competition: create needs create on competition→organisation, because createMutualSchema requires 'organisationIds'",
+      "policy 'p'.entities.project: create needs create on project→organisation, because createMutualSchema requires 'organisationIds'",
     ]);
     expect(
       validate({
         p: {
           entities: {
-            competition: {
+            project: {
               create: '*',
               mutuals: { organisation: { create: '*' } },
             },

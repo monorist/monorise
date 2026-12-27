@@ -105,6 +105,7 @@ describe('QFunction with queue delivery (the default)', () => {
       name: 'shop-dev-email-dlq-alarm',
       dimensions: { QueueName: 'email-queue-dlq-physical' },
       alarmActions: ['arn:topic'],
+      okActions: ['arn:topic'],
     });
   });
 

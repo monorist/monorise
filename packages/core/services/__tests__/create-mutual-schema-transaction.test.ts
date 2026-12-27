@@ -6,10 +6,10 @@ import { EVENT } from '../../types/event';
 import { TransactionService } from '../transaction.service';
 
 enum TestEntity {
-  COMPETITION = 'competition',
+  PROJECT = 'project',
   ORGANISATION = 'organisation',
   MULTI_MUTUAL_ENTITY = 'multi-mutual-entity',
-  ROUTABLE = 'routable',
+  PAGE = 'page',
 }
 
 // TransactionService.collectCreateEvents is private — same access pattern
@@ -19,9 +19,9 @@ describe('TransactionService.collectCreateEvents — createMutualSchema', () => 
   // Built via the real createEntityConfig factory (not a hand-rolled mock)
   // so this also exercises the factory→call-site wiring, matching
   // create-mutual-schema.test.ts's own pattern.
-  const competitionConfig = createEntityConfig({
-    name: TestEntity.COMPETITION,
-    displayName: 'Competition',
+  const projectConfig = createEntityConfig({
+    name: TestEntity.PROJECT,
+    displayName: 'Project',
     baseSchema: z.object({ name: z.string() }).partial(),
     createSchema: z.object({ name: z.string() }),
     mutual: {
@@ -45,19 +45,19 @@ describe('TransactionService.collectCreateEvents — createMutualSchema', () => 
       mutualSchema: z
         .object({
           organisationIds: z.string().array(),
-          routableIds: z.string().array(),
+          pageIds: z.string().array(),
         })
         .partial(),
       createMutualSchema: z.object({ organisationIds: z.string().array() }),
       mutualFields: {
         organisationIds: { entityType: TestEntity.ORGANISATION as unknown as EntityType },
-        routableIds: { entityType: TestEntity.ROUTABLE as unknown as EntityType },
+        pageIds: { entityType: TestEntity.PAGE as unknown as EntityType },
       },
     },
   });
 
   const EntityConfig: any = {
-    [TestEntity.COMPETITION]: competitionConfig,
+    [TestEntity.PROJECT]: projectConfig,
     [TestEntity.MULTI_MUTUAL_ENTITY]: multiMutualConfig,
   };
 
@@ -81,12 +81,12 @@ describe('TransactionService.collectCreateEvents — createMutualSchema', () => 
     expect(() =>
       collectCreateEvents(
         {
-          entityType: TestEntity.COMPETITION,
-          entityId: 'comp-1',
+          entityType: TestEntity.PROJECT,
+          entityId: 'project-1',
           data: {},
           updatedAt: '2026-01-01T00:00:00.000Z',
         },
-        { name: 'Winter League' }, // no organisationIds
+        { name: 'New Website' }, // no organisationIds
       ),
     ).toThrow();
   });
@@ -99,12 +99,12 @@ describe('TransactionService.collectCreateEvents — createMutualSchema', () => 
 
     const events = collectCreateEvents(
       {
-        entityType: TestEntity.COMPETITION,
-        entityId: 'comp-1',
+        entityType: TestEntity.PROJECT,
+        entityId: 'project-1',
         data: {},
         updatedAt: '2026-01-01T00:00:00.000Z',
       },
-      { name: 'Winter League', organisationIds: ['org-1'] },
+      { name: 'New Website', organisationIds: ['org-1'] },
     );
 
     expect(events).toEqual(
@@ -131,15 +131,15 @@ describe('TransactionService.collectCreateEvents — createMutualSchema', () => 
         updatedAt: '2026-01-01T00:00:00.000Z',
       },
       {
-        name: 'Winter League',
+        name: 'New Website',
         organisationIds: ['org-1'],
-        routableIds: ['routable-1'],
+        pageIds: ['page-1'],
       },
     );
 
     // A plain `createMutualSchema || mutualSchema` fallback would parse
     // only against createMutualSchema here (which never declares
-    // routableIds), stripping it before this point — so no event for it
+    // pageIds), stripping it before this point — so no event for it
     // would ever be produced.
     expect(events).toEqual(
       expect.arrayContaining([
@@ -149,7 +149,7 @@ describe('TransactionService.collectCreateEvents — createMutualSchema', () => 
         }),
         expect.objectContaining({
           event: EVENT.CORE.ENTITY_MUTUAL_TO_CREATE,
-          payload: expect.objectContaining({ mutualIds: ['routable-1'] }),
+          payload: expect.objectContaining({ mutualIds: ['page-1'] }),
         }),
       ]),
     );
@@ -162,7 +162,7 @@ describe('TransactionService.collectCreateEvents — createMutualSchema', () => 
     // fallback in collectCreateEvents — the exact branch this regression
     // guards.
     const legacyShapedConfig: any = {
-      [TestEntity.COMPETITION]: {
+      [TestEntity.PROJECT]: {
         mutual: {
           mutualSchema: z.object({ organisationIds: z.string().array() }).partial(),
           mutualFields: {
@@ -188,12 +188,12 @@ describe('TransactionService.collectCreateEvents — createMutualSchema', () => 
 
     const events = collectCreateEvents(
       {
-        entityType: TestEntity.COMPETITION,
-        entityId: 'comp-1',
+        entityType: TestEntity.PROJECT,
+        entityId: 'project-1',
         data: {},
         updatedAt: '2026-01-01T00:00:00.000Z',
       },
-      { name: 'Winter League', organisationIds: ['org-1'] },
+      { name: 'New Website', organisationIds: ['org-1'] },
     );
 
     expect(events).toEqual(

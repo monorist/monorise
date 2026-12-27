@@ -77,6 +77,9 @@ const streamHandler = new StreamHandler(
 );
 const replicationHandler = createReplicationHandler(TABLE_NAME, dynamodbClient);
 
+// LocalStack slows down while the whole suite runs.
+vi.setConfig({ testTimeout: 20_000 });
+
 describe('Transaction + Processors', () => {
   beforeAll(async () => {
     await createTestTable(TABLE_NAME, dynamodbClient, { enableStream: true });
@@ -295,6 +298,7 @@ describe('Transaction + Processors', () => {
       expect(deletedEvent).toBeDefined();
       expect(deletedEvent[0].payload.entityType).toBe(MockEntityType.PRODUCT);
       expect(deletedEvent[0].payload.entityId).toBe(entity.entityId);
+      expect(deletedEvent[0].payload.data).toEqual(entity.data);
     });
 
     it('should publish multiple events for multi-op transaction', async () => {

@@ -217,9 +217,14 @@ export class TransactionService {
         }
       }),
     );
-    const afterCommits: (() => Promise<unknown>)[] = [];
+    const afterCommits: {
+      run: () => Promise<unknown>;
+      link?: ProcessedOperation['newLink'];
+    }[] = [];
     // biome-ignore lint/suspicious/noExplicitAny: a link between any two types
     const newLinks: Mutual<any, any, any>[] = [];
+    // biome-ignore lint/suspicious/noExplicitAny: a link between any two types
+    const linkOfEvent = new Map<PendingEvent, Mutual<any, any, any>>();
     // The operation each item came from, to name it in an error.
     const itemOperations: number[] = [];
     for (const [
@@ -229,8 +234,11 @@ export class TransactionService {
       itemOperations.push(...items.map(() => index));
       allTransactItems.push(...items);
       pendingEvents.push(...events);
-      if (afterCommit) afterCommits.push(afterCommit);
-      if (newLink) newLinks.push(newLink);
+      if (afterCommit) afterCommits.push({ run: afterCommit, link: newLink });
+      if (newLink) {
+        newLinks.push(newLink);
+        for (const event of events) linkOfEvent.set(event, newLink);
+      }
       resultEntries.push(resultEntry);
     }
 
@@ -408,15 +416,23 @@ export class TransactionService {
 
     // Phase 4b: Post-commit hooks. Committed already, so — like event
     // publishing below — a failure is surfaced rather than thrown.
-    if (newLinks.length > 0) {
-      afterCommits.push(async () =>
-        this.mutualService?.refreshNewLinks(newLinks),
-      );
-    }
+    // New links are checked first: one that was removed because an entity it
+    // names is gone isn't announced, and its projection's hook doesn't run.
+    // biome-ignore lint/suspicious/noExplicitAny: a link between any two types
+    const removed = new Set<Mutual<any, any, any>>();
+    const [refreshed] = await Promise.allSettled([
+      newLinks.length > 0
+        ? this.mutualService?.refreshNewLinks(newLinks, (link) =>
+            removed.add(link),
+          )
+        : undefined,
+    ]);
     const afterCommitResults = await Promise.allSettled(
-      afterCommits.map((run) => run()),
+      afterCommits
+        .filter(({ link }) => !link || !removed.has(link))
+        .map(({ run }) => run()),
     );
-    for (const result of afterCommitResults) {
+    for (const result of [refreshed, ...afterCommitResults]) {
       if (result.status === 'rejected') {
         console.error(
           '[monorise] Post-commit hook failed after transaction commit:',
@@ -431,17 +447,21 @@ export class TransactionService {
     // (`[monorise] EVENT_NOT_SENT`, with its payload). The response stays a
     // success: unlike an update, a transaction can't be sent again safely, so
     // failing it would give the client nothing it could do.
+    const events = pendingEvents.filter((event) => {
+      const link = linkOfEvent.get(event);
+      return !link || !removed.has(link);
+    });
     const eventResults = await Promise.allSettled(
-      pendingEvents.map((ev) => this.publishEvent(ev)),
+      events.map((ev) => this.publishEvent(ev)),
     );
     for (const [i, result] of eventResults.entries()) {
       if (result.status === 'rejected') {
         console.error(
           '[monorise] Failed to publish event after transaction commit:',
           {
-            event: pendingEvents[i].event,
+            event: events[i].event,
             // publishEvent has logged it whole.
-            payload: forLog(pendingEvents[i].payload),
+            payload: forLog(events[i].payload),
             reason: forLog(result.reason),
           },
         );
@@ -549,7 +569,7 @@ export class TransactionService {
         };
       }
       case 'deleteEntity': {
-        const items = await this.buildDeleteItems(op);
+        const { items, data } = await this.buildDeleteItems(op);
         return {
           items,
           events: [
@@ -558,6 +578,7 @@ export class TransactionService {
               payload: {
                 entityType: op.entityType,
                 entityId: op.entityId,
+                data,
               },
             },
           ],
@@ -1105,7 +1126,7 @@ export class TransactionService {
   // retry without a row whose guarded delete fails.
   private async buildDeleteItems(
     op: TransactionDeleteEntity,
-  ): Promise<TransactWriteItem[]> {
+  ): Promise<{ items: TransactWriteItem[]; data?: Record<string, unknown> }> {
     const config = this.EntityConfig[op.entityType];
     if (!config) {
       throw new StandardError(
@@ -1114,16 +1135,25 @@ export class TransactionService {
       );
     }
 
+    // Read first for the delete event too: a transaction doesn't return what
+    // it deleted.
+    const data = await this.entityRepository.latestData(
+      op.entityType,
+      op.entityId,
+    );
     const uniqueValues = await this.entityRepository.ownedUniqueValues(
       op.entityType,
       op.entityId,
-      await this.entityRepository.uniqueValuesOf(op.entityType, op.entityId),
+      this.entityRepository.uniqueValuesOf(op.entityType, data),
     );
-    return this.entityRepository.deleteEntityTransactItems(
-      op.entityType,
-      op.entityId,
-      uniqueValues,
-    );
+    return {
+      data,
+      items: this.entityRepository.deleteEntityTransactItems(
+        op.entityType,
+        op.entityId,
+        uniqueValues,
+      ),
+    };
   }
 
   private collectCreateEvents(

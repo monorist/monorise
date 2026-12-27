@@ -167,6 +167,9 @@ export class QFunction {
           period: 60,
           statistic: 'Sum',
           threshold: 1,
+          // SQS stops reporting on a queue nothing has touched for hours, even
+          // with messages in it: the alarm stays as it was, rather than say OK.
+          treatMissingData: 'ignore',
           dimensions: {
             QueueName: this.dlq.nodes.queue.name,
           },
@@ -175,7 +178,7 @@ export class QFunction {
           // Actions to take when the alarm changes to ALARM state.
           alarmActions: [alarmTopic.arn],
           // Actions to take when the alarm changes to OK state.
-          // okActions: [alarmSnsTopic.arn],
+          okActions: [alarmTopic.arn],
         },
       );
     }

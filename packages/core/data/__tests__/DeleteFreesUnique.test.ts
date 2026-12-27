@@ -184,7 +184,10 @@ describe('deleting an entity frees its unique values', () => {
     } as never);
     const transact = vi.spyOn(dynamodbClient, 'transactWriteItems');
 
-    await repo.deleteEntity(PRODUCT, product.entityId as string);
+    // No unique fields to read first, so the delete itself returns the data.
+    expect(await repo.deleteEntity(PRODUCT, product.entityId as string)).toEqual(
+      product.data,
+    );
 
     expect(transact).not.toHaveBeenCalled();
     transact.mockRestore();

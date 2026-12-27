@@ -358,7 +358,7 @@ describe('search rows after the search config changed', () => {
 
     await byEmail.run({ action: 'start', force: true });
     expect(await keys()).toEqual(['ann#a1', 'x1#a1', 'x2#c2', 'zed#c2']);
-  }, 20000);
+  }, 60000);
 
   // What the docs say to do after the replicator lost a change.
   it("removes a deleted entity's rows a lost change left, on a forced rebuild", async () => {

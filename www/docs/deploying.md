@@ -110,6 +110,22 @@ npx sst deploy --stage production # production environment
 
 Each stage has its own `API_KEYS` allow-list and `X_API_KEY` proxy secret, so keys you set for one stage don't work on another. Stages where you haven't set them share the [fallback values](#automatically-created-stages) if you set any, otherwise the public [default keys](#set-api-keys-required).
 
+## Smaller function bundles
+
+SST's docs say it minifies functions by default, but as of 4.17 it only does when `nodejs.minify` is set. To minify your Node.js functions, Core's included, set it at the top of `run()`:
+
+```ts
+$transform(sst.aws.Function, (args) => {
+  if (args.python) return;
+  args.nodejs = $output(args.nodejs).apply((nodejs) => ({
+    minify: true,
+    ...nodejs,
+  }));
+});
+```
+
+This follows SST's source and hasn't been tried on a deployed stage, so check a function's size after the first deploy. Leave out functions that don't run on Node.js, as the Python check does. Minifying shortens class and function names, so check that your code doesn't rely on them, for example by comparing `error.constructor.name`. Stack traces are harder to read too, and logged errors lose their class names, though Core's keep their `code`.
+
 ## Debug logging
 
 Core can trace mutual reads and writes in detail, including their payloads. Those traces are off by default, so they stay out of your logs. To turn them on for a stage, set `MONORISE_DEBUG` on its functions, for example with SST's `$transform` at the top of `run()`:

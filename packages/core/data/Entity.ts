@@ -1269,33 +1269,37 @@ export class EntityRepository extends Repository {
     }
   }
 
-  /**
-   * The values an entity holds for its type's unique fields, read strongly
-   * consistently: what its delete frees. Empty for a type without unique
-   * fields, or an entity that isn't there.
-   */
-  async uniqueValuesOf<T extends EntityType>(
+  /** An entity's data, read strongly consistently, if it's there. */
+  async latestData<T extends EntityType>(
     entityType: T,
     entityId: string,
-  ): Promise<Record<string, string>> {
-    const uniqueFields = (this.EntityConfig[entityType]?.uniqueFields ||
-      []) as string[];
-    if (uniqueFields.length === 0) return {};
-
-    let data: Record<string, unknown>;
+  ): Promise<Record<string, unknown> | undefined> {
     try {
-      data = (
-        await this.getEntity(entityType, entityId, { consistentRead: true })
-      ).data as Record<string, unknown>;
+      const { data } = await this.getEntity(entityType, entityId, {
+        consistentRead: true,
+      });
+      return data as Record<string, unknown>;
     } catch (err) {
       if (
         err instanceof StandardError &&
         err.code === StandardErrorCode.ENTITY_IS_UNDEFINED
       ) {
-        return {};
+        return undefined;
       }
       throw err;
     }
+  }
+
+  /**
+   * The values `data` holds for its type's unique fields: what the entity's
+   * delete frees.
+   */
+  uniqueValuesOf<T extends EntityType>(
+    entityType: T,
+    data: Record<string, unknown> = {},
+  ): Record<string, string> {
+    const uniqueFields = (this.EntityConfig[entityType]?.uniqueFields ||
+      []) as string[];
     return Object.fromEntries(
       uniqueFields.flatMap((field) =>
         typeof data[field] === 'string' ? [[field, data[field] as string]] : [],
@@ -1397,8 +1401,11 @@ export class EntityRepository extends Repository {
   async deleteEntity<T extends EntityType>(
     entityType: T,
     entityId: string,
-  ): Promise<void> {
-    let uniqueValues = await this.uniqueValuesOf(entityType, entityId);
+  ): Promise<Record<string, unknown> | undefined> {
+    const data = this.EntityConfig[entityType]?.uniqueFields?.length
+      ? await this.latestData(entityType, entityId)
+      : undefined;
+    let uniqueValues = this.uniqueValuesOf(entityType, data);
     // Each retry frees at least one value fewer, so this ends.
     while (Object.keys(uniqueValues).length > 0) {
       try {
@@ -1409,7 +1416,7 @@ export class EntityRepository extends Repository {
             uniqueValues,
           ),
         });
-        return;
+        return data;
       } catch (err) {
         if (!(err instanceof TransactionCanceledException)) throw err;
         const [entityErr, ...uniqueErr] = err.CancellationReasons || [];
@@ -1442,11 +1449,18 @@ export class EntityRepository extends Repository {
     try {
       const entity = new Entity(entityType, entityId);
 
-      await this.dynamodbClient.deleteItem({
+      const deleted = await this.dynamodbClient.deleteItem({
         TableName: this.TABLE_NAME,
         Key: entity.keys(),
         ConditionExpression: 'attribute_exists(PK)',
+        ReturnValues: 'ALL_OLD',
       });
+      return deleted?.Attributes
+        ? (Entity.fromItem<T>(deleted.Attributes).data as Record<
+            string,
+            unknown
+          >)
+        : data;
     } catch (err) {
       if (err instanceof ConditionalCheckFailedException) {
         throw new StandardError(
