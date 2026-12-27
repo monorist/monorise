@@ -218,7 +218,7 @@ Core's alarms notify `alarmTopic`, an SNS topic, and nothing is subscribed to it
 ```ts
 const core = new monorise.module.Core('core', { ... });
 
-const slackWebhook = new sst.Secret('SlackWebhook');
+const slackWebhook = new sst.Secret('SlackWebhook'); // npx sst secret set SlackWebhook <url>
 core.alarmTopic.subscribe('AlarmToSlack', {
   handler: 'src/alarm-to-slack.handler', // posts each SNS message to the webhook
   link: [slackWebhook],
@@ -420,7 +420,7 @@ A `QFunction` deployed before Monorise 2.0 had generated names. On its next depl
 2. The **Lambda function** processes messages (with `partialResponses` enabled for batch processing)
 3. Failed messages are retried, then moved to the **DLQ**: by SQS with a queue, by Lambda when delivered directly
 4. If an `alarmTopic` is provided, a **CloudWatch alarm** fires when the DLQ has messages (`ApproximateNumberOfMessagesVisible >= 1`)
-5. The alarm triggers the SNS topic (e.g., Slack notification)
+5. The alarm notifies the SNS topic, and whatever you subscribed to it (see [Getting alarms](#getting-alarms))
 
 ### Use cases
 

@@ -340,7 +340,7 @@ Analytics is opt-in. It creates Athena-queryable current-state and history table
 | `api` | API Gateway v2 with CORS, routing to Hono Lambda |
 | `table` | DynamoDB single table with GSIs and replication indexes |
 | `bus` | EventBridge bus for entity events |
-| `alarmTopic` | SNS topic for processor error alerts |
+| `alarmTopic` | SNS topic for processor error alerts. Nothing is subscribed to it: see [Getting alarms](/sst#getting-alarms) |
 | Mutual processor | SQS + Lambda for mutual relationship sync |
 | Tag processor | SQS + Lambda for tag index sync |
 | Tree processor | SQS + Lambda for computed relationship sync |
