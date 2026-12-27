@@ -233,6 +233,25 @@ describe("MonoriseCore's tag rule", () => {
       });
     },
   );
+
+  it.each([
+    ['queue', 'subscribeQueue'],
+    ['direct', 'subscribe'],
+  ] as const)(
+    'with %s delivery, takes created, updated and upserted entities',
+    (eventDelivery, method) => {
+      new MonoriseCore('core', { eventDelivery });
+
+      const tagRule = busCalls(method).find(
+        ({ args: [name] }) => name === 'core-tag-queue-rule',
+      );
+      expect(tagRule?.args[2].pattern.detailType).toEqual([
+        'entity-created',
+        'entity-updated',
+        'entity-upserted',
+      ]);
+    },
+  );
 });
 
 // Each function's handler is its own generated entry, so its bundle carries

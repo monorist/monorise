@@ -1,6 +1,7 @@
 import type { Entity, createEntityConfig } from '@monorise/base';
 import { createMiddleware } from 'hono/factory';
 import httpStatus from 'http-status';
+import { z } from 'zod';
 import type { EntityRepository } from '../../data/Entity';
 import { StandardError, StandardErrorCode } from '../../errors/standard-error';
 import { flattenZodError, isZodError } from '../../errors/zod-error';
@@ -8,8 +9,67 @@ import {
   ignoreEventNotSent,
   type publishEvent as publishEventType,
 } from '../../helpers/event';
+import { hasTags } from '../../helpers/has-tags';
 import { EVENT } from '../../types/event';
 import { jsonBody } from '../json-body';
+
+type EntityConfigOf = ReturnType<typeof createEntityConfig>;
+
+// Built once per entity config, as finalSchema is.
+const storedSchemas = new WeakMap<object, z.AnyZodObject>();
+const overwriteFinalSchemas = new WeakMap<object, z.ZodTypeAny>();
+
+/**
+ * The fields an upsert stores: `createSchema`, plus the fields only
+ * `baseSchema` names, with their `baseSchema` rules. `createSchema` alone
+ * would drop those, which an update keeps. An upsert can't tell an insert
+ * from an overwrite before it writes, so it keeps them in both.
+ */
+const storedSchema = (config: EntityConfigOf): z.AnyZodObject => {
+  const { baseSchema, createSchema } = config;
+  if (!createSchema) return baseSchema;
+  // Only a config built by hand gets here without a ZodObject.
+  if (typeof createSchema.extend !== 'function') return createSchema;
+  let schema = storedSchemas.get(config);
+  if (!schema) {
+    const baseOnly = Object.fromEntries(
+      Object.entries(baseSchema.shape).filter(
+        ([field]) => !(field in createSchema.shape),
+      ),
+    );
+    // createSchema's own handling of unknown keys stays as it was.
+    schema = createSchema.extend(baseOnly);
+    storedSchemas.set(config, schema);
+  }
+  return schema;
+};
+
+/**
+ * The schema an upsert checks its whole body against first, as create checks
+ * finalSchema, so the type's `effect` applies. finalSchema holds
+ * `createMutualSchema`, so an overwrite of a type that has one is checked
+ * against the same schema built with `mutualSchema`: a relationship required
+ * only on create isn't required there.
+ */
+const finalSchemaFor = (
+  config: EntityConfigOf,
+  isCreate: boolean,
+): z.ZodTypeAny => {
+  if ((isCreate || !config.mutual?.createMutualSchema) && config.finalSchema) {
+    return config.finalSchema;
+  }
+  let schema = overwriteFinalSchemas.get(config);
+  if (!schema) {
+    const merged = z.object({
+      ...config.baseSchema.shape,
+      ...config.createSchema?.shape,
+      ...config.mutual?.mutualSchema?.shape,
+    });
+    schema = config.effect ? config.effect(merged) : merged;
+    overwriteFinalSchemas.set(config, schema);
+  }
+  return schema;
+};
 
 export class UpsertEntityController {
   constructor(
@@ -26,13 +86,12 @@ export class UpsertEntityController {
 
     try {
       const entityConfig = this.EntityConfig[entityType];
-      const entitySchema = entityConfig.createSchema || entityConfig.baseSchema;
       const mutual = entityConfig.mutual;
       const mutualSchema = mutual?.mutualSchema;
 
       // A type with no relationships has no mutualSchema, and is upserted
       // like any other: only its entity fields are validated and written.
-      if (!entitySchema) {
+      if (!entityConfig.baseSchema) {
         throw new StandardError(
           StandardErrorCode.INVALID_ENTITY_TYPE,
           'Invalid entity type',
@@ -97,7 +156,8 @@ export class UpsertEntityController {
         ? (entityConfig.effectiveMutualSchema ?? mutualSchema)
         : mutualSchema;
 
-      const parsedEntityPayload = entitySchema.parse(body);
+      finalSchemaFor(entityConfig, isCreate).parse(body);
+      const parsedEntityPayload = storedSchema(entityConfig).parse(body);
       const parsedMutualPayload = effectiveMutualSchema?.parse(body);
 
       const entity = await this.entityRepository.upsertEntity(
@@ -154,12 +214,15 @@ export class UpsertEntityController {
         }
       }
 
+      // The tag processor takes this event as it takes entity-created and
+      // entity-updated, and its rule skips the ones with hasTags: false.
       await this.publishEvent({
         event: EVENT.CORE.ENTITY_UPSERTED,
         payload: {
           entityType,
           entityId: entity.entityId,
           payload: body,
+          hasTags: hasTags(this.EntityConfig, entityType),
         },
       }).catch(ignoreEventNotSent);
 

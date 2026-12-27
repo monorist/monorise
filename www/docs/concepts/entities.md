@@ -162,7 +162,7 @@ await adjustEntity(Entity.EVENT, eventId, { seatsTaken: 1 }, {
 
 ## Advanced validation
 
-Use `effect` when validation depends on the final merged entity schema rather than one individual field:
+Use `effect` when validation depends on the final merged entity schema rather than one individual field. It checks the body of a create and of an upsert (`PUT`), whether the upsert creates the entity or overwrites it. A partial update (`PATCH`) isn't checked against it:
 
 ```ts
 const config = createEntityConfig({
