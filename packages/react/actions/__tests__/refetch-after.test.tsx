@@ -259,6 +259,40 @@ describe.each(Object.entries(hooks))('%s with refetchAfterMs', (_, hook) => {
   });
 });
 
+// Such as a provider in the app shell, above the screens that come and go.
+describe('beside a hook that stays mounted without the option', () => {
+  it.each(Object.entries(hooks))(
+    '%s still reads old data again when it mounts',
+    async (_name, { request, use }) => {
+      const h = makeHarness();
+      const Screen = () => {
+        use(h, { refetchAfterMs: MINUTE });
+        return null;
+      };
+      const Shell = ({ isOpen }: { isOpen: boolean }) => {
+        use(h);
+        return isOpen ? <Screen /> : null;
+      };
+      const view = render(<Shell isOpen />);
+      await settle();
+      expect(h[request]).toHaveBeenCalledTimes(1);
+
+      const reopen = async () => {
+        view.rerender(<Shell isOpen={false} />);
+        await settle();
+        view.rerender(<Shell isOpen />);
+        await settle();
+      };
+      pass(MINUTE - 1);
+      await reopen();
+      expect(h[request]).toHaveBeenCalledTimes(1);
+      pass(1);
+      await reopen();
+      expect(h[request]).toHaveBeenCalledTimes(2);
+    },
+  );
+});
+
 describe('the age of cached data', () => {
   const mount = async (use: () => unknown) => {
     const view = renderHook(use);
