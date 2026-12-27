@@ -116,6 +116,16 @@ export class UpsertEntityController {
         for (const [fieldKey, config] of Object.entries(
           mutual?.mutualFields || {},
         )) {
+          // As EntityService.updateEntity: only the fields the body names.
+          // The processor takes an event's list as the whole set of links, so
+          // an event for a field left out would remove every link in it. An
+          // empty list is still sent: it's how a body removes them.
+          const mutualPayload = (
+            parsedMutualPayload as Record<string, unknown>
+          )[fieldKey];
+          if (!mutualPayload) continue;
+          const toMutualIds = config.toMutualIds;
+
           publishEventPromises.push(
             this.publishEvent({
               event: EVENT.CORE.ENTITY_MUTUAL_TO_UPDATE,
@@ -124,7 +134,10 @@ export class UpsertEntityController {
                 byEntityId,
                 entityType: config.entityType,
                 field: fieldKey,
-                mutualIds: (parsedMutualPayload as any)[fieldKey],
+                mutualIds: toMutualIds
+                  ? toMutualIds(mutualPayload)
+                  : mutualPayload,
+                customContext: toMutualIds ? mutualPayload : {},
                 publishedAt: entity.updatedAt || new Date().toISOString(),
               },
             }),
