@@ -1,3 +1,4 @@
+import { ApiGatewayManagementApiClient } from '@aws-sdk/client-apigatewaymanagementapi';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -30,7 +31,8 @@ function makeWsRepo(opts: {
   feedEntityTypes?: string[];
   feedSubs: Record<
     string,
-    { connectionId: string; feedTypes?: string[] }[] | undefined
+    | { connectionId: string; feedTypes?: string[]; subscribedAt?: string }[]
+    | undefined
   >;
 }) {
   return {
@@ -351,5 +353,92 @@ describe('mutualEventType', () => {
       'mutual.deleted',
     );
     expect(mutualEventType('INSERT', live, undefined)).toBe('mutual.created');
+  });
+});
+
+// API Gateway opens a connection only once its $connect handler returns. A
+// broadcast that picks it in between gets 410, as for a connection that's
+// gone. Deleting its rows then would leave it open with no feed: it would
+// get ephemerals, but never another record.
+describe('a 410 for a connection that may still be opening', () => {
+  const gone = Object.assign(new Error('Gone'), {
+    name: 'GoneException',
+    $metadata: { httpStatusCode: 410 },
+  });
+  const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+
+  const feedCase = async (subscribedAt?: string) => {
+    const managementApi = { send: vi.fn().mockRejectedValue(gone) };
+    const wsRepo = makeWsRepo({
+      feedSubs: {
+        'course:c1': [
+          { connectionId: 'conn-1', ...(subscribedAt && { subscribedAt }) },
+        ],
+      },
+    });
+    await broadcastToFeedSubscribers(
+      managementApi as never,
+      wsRepo as never,
+      'course',
+      'c1',
+      'course',
+      message,
+    );
+    expect(managementApi.send).toHaveBeenCalledTimes(1);
+    return wsRepo.deleteSubscription;
+  };
+
+  it('keeps a feed subscription written moments ago', async () => {
+    expect(await feedCase(ago(1_000))).not.toHaveBeenCalled();
+  });
+
+  it('removes a feed subscription past the grace period', async () => {
+    expect(await feedCase(ago(60_000))).toHaveBeenCalledWith(
+      'SUB#FEED#course#c1',
+      'conn-1',
+    );
+  });
+
+  it('removes a feed subscription with no subscribedAt, as before', async () => {
+    expect(await feedCase(undefined)).toHaveBeenCalledWith(
+      'SUB#FEED#course#c1',
+      'conn-1',
+    );
+  });
+
+  const typeCase = async (subscribedAt: string) => {
+    const { container, wsRepo } = makeContainer(['student']);
+    wsRepo.querySubscriptionsByKey.mockResolvedValue([
+      {
+        PK: 'SUB#ENTITY#student',
+        SK: 'CONN#conn-2',
+        connectionId: 'conn-2',
+        subscriptionType: 'entity-type',
+        subscribedAt,
+      },
+    ]);
+    const send = vi
+      .spyOn(ApiGatewayManagementApiClient.prototype, 'send')
+      .mockRejectedValue(gone as never);
+    try {
+      await broadcast(container as never)({
+        Records: [makeBroadcastRecord('student#s1', '#METADATA#')],
+      } as never);
+      expect(send).toHaveBeenCalled();
+    } finally {
+      send.mockRestore();
+    }
+    return wsRepo.deleteSubscription;
+  };
+
+  it('keeps an entity-type subscription written moments ago', async () => {
+    expect(await typeCase(ago(1_000))).not.toHaveBeenCalled();
+  });
+
+  it('removes an entity-type subscription past the grace period', async () => {
+    expect(await typeCase(ago(60_000))).toHaveBeenCalledWith(
+      'SUB#ENTITY#student',
+      'conn-2',
+    );
   });
 });
