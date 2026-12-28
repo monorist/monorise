@@ -46,6 +46,8 @@ The build names any config that isn't valid.
 | `userConfig.finalSchema`, `.baseSchema` | `Schemas[Entity.USER].stored`, which has no rules |
 | `EntityConfig as Record<Entity, MonoriseEntityConfig>` | `EntityConfig as Record<Entity, AnyEntity>` |
 | `config.tags.find((tag) => tag.name === 'status').processor` | `config.tags.status` |
+| `EntitySchemaMap[Entity.USER]` for a body to create | `EntityCreateMap[Entity.USER]`. The first is what a read returns, which has no relations |
+| `config.updateConditions as { publish: … }` | `config.updateConditions as unknown as { publish: … }`. Its type no longer lists the names |
 | `enrollments: [{ courseId, role }]` with `toMutualIds` | `courseIds: [{ id, data: { role } }]` |
 
 Zod 4 has changes of its own. The ones you're most likely to meet:
@@ -53,6 +55,8 @@ Zod 4 has changes of its own. The ones you're most likely to meet:
 - `z.record(value)` needs its key too: `z.record(z.string(), value)`.
 - `{ required_error: '…' }` is now `{ error: '…' }`.
 - `z.string().email()` and `z.string().datetime()` still work, but `z.email()` and `z.iso.datetime()` are preferred.
+- `.required()` on an object wraps each optional field instead of unwrapping it, so `.shape.name.min(1)` no longer works on the result and a missing value gets Zod's own message. Use `.shape.name.unwrap()`, or pick a field that's already required.
+- `z.ZodTypeDef` is gone: `z.ZodType<Output, z.ZodTypeDef, Input>` is now `z.ZodType<Output, Input>`.
 - `z.string().transform(Number)`, `z.date()` and `z.custom()` can't be fields: their values can't be stored as they're described. Transform in your own code, and store dates as ISO strings.
 - A `z.record()` with an enum as its key needs every key. Use `z.partialRecord()` when some can be missing.
 
