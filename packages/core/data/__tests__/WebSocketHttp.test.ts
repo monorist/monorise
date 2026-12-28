@@ -671,16 +671,18 @@ describe('WebSocket tickets, connections and feeds', () => {
       };
     };
 
-    it('writes a follower row per feed type before the feed row, outliving the connection', async () => {
-      const createSubscription = wsRepo.createSubscription.bind(wsRepo);
-      const seenAtFeedRow: string[][] = [];
+    it('writes a follower row per feed type after the feed row, outliving the connection', async () => {
+      const addFeedFollowers = wsRepo.addFeedFollowers.bind(wsRepo);
+      const feedRowsSeen: string[][] = [];
       const spy = vi
-        .spyOn(wsRepo, 'createSubscription')
-        .mockImplementation(async (subKey, ...rest) => {
-          if (subKey.startsWith('SUB#FEED#')) {
-            seenAtFeedRow.push(await followers('fol-order'));
-          }
-          return createSubscription(subKey, ...rest);
+        .spyOn(wsRepo, 'addFeedFollowers')
+        .mockImplementation(async (...args) => {
+          feedRowsSeen.push(
+            (
+              await wsRepo.queryFeedSubscriptions('workspace', 'w-fol-order')
+            ).map((row) => row.connectionId),
+          );
+          return addFeedFollowers(...args);
         });
       const connectionId = await connectFeed('w-fol-order', [
         'fol-order',
@@ -688,7 +690,8 @@ describe('WebSocket tickets, connections and feeds', () => {
       ]);
       spy.mockRestore();
 
-      expect(seenAtFeedRow).toEqual([[connectionId]]);
+      expect(feedRowsSeen).toEqual([[connectionId]]);
+      expect(await followers('fol-order')).toEqual([connectionId]);
       expect(await followers('fol-order-2')).toEqual([connectionId]);
       const [row] = await wsRepo.querySubscriptionsByKey(
         'SUB#FEEDTYPE#fol-order#workspace',
@@ -700,6 +703,76 @@ describe('WebSocket tickets, connections and feeds', () => {
       expect(await wsRepo.getConnection(connectionId)).toMatchObject({
         feedTypes: ['fol-order', 'fol-order-2'],
       });
+    });
+
+    // A close can remove a connection's rows while its connect is still
+    // writing them, and not refuse the connect: its ticket was issued just
+    // after the close noted its time. A feed row left without its follower
+    // rows would have broadcasts skip that feed's types, so the connect
+    // writes the feed row first, and removal deletes the follower rows
+    // first. Then a race can leave a follower row without a feed row, which
+    // costs a fan-out until it expires, but never the reverse.
+    it('never leaves a feed row without its follower rows when a close races a connect', async () => {
+      // The close's removal lands just before one of the connect's writes.
+      const removeBefore = async (
+        method: 'createSubscription' | 'addFeedFollowers',
+        workspaceId: string,
+      ) => {
+        const original = (
+          wsRepo[method] as (...args: unknown[]) => Promise<void>
+        ).bind(wsRepo);
+        const spy = vi
+          .spyOn(wsRepo, method)
+          .mockImplementation(async (...args: unknown[]) => {
+            // addFeedFollowers(connectionId, ...), createSubscription(key, connectionId, ...)
+            const [first, second] = args as string[];
+            if (method === 'addFeedFollowers') {
+              await wsRepo.removeConnection(first);
+            } else if (first.startsWith('SUB#FEED#')) {
+              await wsRepo.removeConnection(second);
+            }
+            return original(...args);
+          });
+        await connectFeed(workspaceId, [`race-${workspaceId}`]);
+        spy.mockRestore();
+        return {
+          feedRow:
+            (await wsRepo.queryFeedSubscriptions('workspace', workspaceId))
+              .length > 0,
+          followerRow: (await followers(`race-${workspaceId}`)).length > 0,
+        };
+      };
+
+      expect(await removeBefore('createSubscription', 'w-race-1')).toEqual({
+        feedRow: true,
+        followerRow: true,
+      });
+      // Between the two writes: a follower row with no feed row, the
+      // harmless way round.
+      expect(await removeBefore('addFeedFollowers', 'w-race-2')).toEqual({
+        feedRow: false,
+        followerRow: true,
+      });
+    });
+
+    it('removes follower rows before the feed row', async () => {
+      const connectionId = await connectFeed('w-fol-del', ['fol-del']);
+      const events: string[] = [];
+      const deleteSubscription = wsRepo.deleteSubscription.bind(wsRepo);
+      const spy = vi
+        .spyOn(wsRepo, 'deleteSubscription')
+        .mockImplementation(async (subKey, id) => {
+          events.push(`start ${subKey}`);
+          await deleteSubscription(subKey, id);
+          events.push(`done ${subKey}`);
+        });
+      await wsRepo.removeConnection(connectionId);
+      spy.mockRestore();
+
+      expect(
+        events.indexOf('done SUB#FEEDTYPE#fol-del#workspace'),
+      ).toBeLessThan(events.indexOf('start SUB#FEED#workspace#w-fol-del'));
+      expect(await followers('fol-del')).toEqual([]);
     });
 
     it('stops the fan-out of a type once its last follower disconnects, though its note lasts', async () => {
@@ -746,16 +819,57 @@ describe('WebSocket tickets, connections and feeds', () => {
           }),
         ),
       );
+      // A first page small enough to cost one read unit, then the rest of
+      // the partition at once: only expired rows can be behind that page.
+      const docClient = (
+        wsRepo as unknown as {
+          docClient: { send: (command: unknown) => Promise<unknown> };
+        }
+      ).docClient;
+      const sent = vi.spyOn(docClient, 'send');
       expect(await fanOut('c-stale', 'stale')).toEqual({
         sentTo: [],
         readLinks: false,
       });
+      const pages = sent.mock.calls
+        .map(([command]) => (command as { input: Record<string, never> }).input)
+        .filter(
+          (input) =>
+            input.ExpressionAttributeValues?.[':pk'] ===
+            'SUB#FEEDTYPE#stale#workspace',
+        )
+        .map((input) => input.Limit);
+      sent.mockRestore();
+      expect(pages).toEqual([10, undefined]);
 
       const live = await connectFeed('w-stale', ['stale']);
       expect(await fanOut('c-stale', 'stale')).toEqual({
         sentTo: [live],
         readLinks: true,
       });
+    });
+
+    it('counts a type as followed when the check for a follower fails', async () => {
+      await put({ PK: 'channel#c-fail', SK: 'workspace#w-fail' });
+      await noteWithFollowers('fail-open');
+      const live = await connectFeed('w-fail', ['fail-open']);
+      const check = vi
+        .spyOn(
+          wsRepo as unknown as { hasFeedFollower: () => Promise<boolean> },
+          'hasFeedFollower',
+        )
+        .mockRejectedValueOnce(new Error('throttled'));
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        expect(await fanOut('c-fail', 'fail-open')).toEqual({
+          sentTo: [live],
+          readLinks: true,
+        });
+        expect(warn).toHaveBeenCalled();
+      } finally {
+        check.mockRestore();
+        warn.mockRestore();
+      }
     });
 
     it('checks for a follower once per changed type for a batch', async () => {

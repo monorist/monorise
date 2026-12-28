@@ -217,32 +217,34 @@ export const connect =
       const { entityType, entityId } = record;
       if (entityType && entityId && feedTypes) {
         // The note says a feed of this type may follow each type; a follower
-        // row says this connection's does. Both before the feed row, so the
-        // connection opens with all three. The rows outlive the connection,
-        // as the note does, so no clock skew hides a live one.
+        // row says this connection's does. All are written before the
+        // connection opens. The follower rows go last, as removal deletes
+        // them first, so a close racing this connect can't leave the feed
+        // row without them (see `removeConnection`). They outlive the
+        // connection, as the note does, so no clock skew hides a live one.
         const noteExpiresAt =
           Math.floor(Date.now() / 1000) + FEED_NOTE_TTL_SECONDS;
         await Promise.all([
           wsRepo.noteFeedTypes(entityType, feedTypes, noteExpiresAt),
-          wsRepo.addFeedFollowers(
+          wsRepo.createSubscription(
+            `${SUB_FEED}${entityType}#${entityId}`,
             connectionId,
-            entityType,
-            feedTypes,
-            noteExpiresAt,
+            {
+              subscriptionType: 'feed',
+              entityType,
+              entityId,
+              feedTypes,
+              ...(record.policy && { policy: record.policy }),
+              subscribedAt: new Date().toISOString(),
+              expiresAt,
+            },
           ),
         ]);
-        await wsRepo.createSubscription(
-          `${SUB_FEED}${entityType}#${entityId}`,
+        await wsRepo.addFeedFollowers(
           connectionId,
-          {
-            subscriptionType: 'feed',
-            entityType,
-            entityId,
-            feedTypes,
-            ...(record.policy && { policy: record.policy }),
-            subscribedAt: new Date().toISOString(),
-            expiresAt,
-          },
+          entityType,
+          feedTypes,
+          noteExpiresAt,
         );
       }
 

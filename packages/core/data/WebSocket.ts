@@ -95,11 +95,12 @@ const feedFollowerKeys = (feedEntityType: string, feedTypes: string[]) => [
 ];
 
 /**
- * How many follower rows a check reads at a time. They're small, so this
- * many cost one read unit, as one row does; more than one only helps when
- * rows a failed `$disconnect` left behind have expired ahead of a live one.
+ * How many follower rows a check reads first. They're small, so this many
+ * cost one read unit, as one row does. Behind them, if none is live, are
+ * only rows a failed `$disconnect` left to expire, so the rest are read in
+ * full pages, which cost the same per byte in far fewer requests.
  */
-const FOLLOWER_PAGE = 10;
+const FIRST_FOLLOWER_PAGE = 10;
 
 // A deleted relationship keeps its row, with an expiresAt, until TTL removes
 // it (up to about 48 hours later). Every relationship read leaves such a row
@@ -178,28 +179,33 @@ export class WebSocketRepository extends Repository {
     const subKeys = new Set(
       subscriptions.filter((item) => item.PK && item.SK).map((item) => item.PK),
     );
+    const remove = (subKey: string) =>
+      this.deleteSubscription(subKey, connectionId).catch((e) =>
+        console.warn('Failed to delete subscription:', e),
+      );
     // The rows written on connect aren't in the R1 index. By key, they're
     // found even while the connect is still in progress.
     if (connection?.subscriberId) {
       subKeys.add(`${SUBSCRIBER_PREFIX}${connection.subscriberId}`);
     }
+    let feedRemoval: Promise<unknown> = Promise.resolve();
     if (connection?.entityType && connection.entityId) {
-      subKeys.add(
-        `${FEED_PREFIX}${connection.entityType}#${connection.entityId}`,
-      );
-      for (const key of feedFollowerKeys(
+      const feedKey = `${FEED_PREFIX}${connection.entityType}#${connection.entityId}`;
+      const followerKeys = feedFollowerKeys(
         connection.entityType,
         connection.feedTypes ?? [],
-      )) {
-        subKeys.add(key);
-      }
+      );
+      // The follower rows go first, as a connect writes them last: a close
+      // racing the connect may then leave a follower row without its feed
+      // row, which costs a fan-out until it expires, but never a feed row
+      // without its follower rows, which broadcasts would skip.
+      feedRemoval = Promise.all(followerKeys.map(remove)).then(() =>
+        remove(feedKey),
+      );
     }
     await Promise.all([
-      ...[...subKeys].map((subKey) =>
-        this.deleteSubscription(subKey, connectionId).catch((e) =>
-          console.warn('Failed to delete subscription:', e),
-        ),
-      ),
+      ...[...subKeys].map(remove),
+      feedRemoval,
       this.deleteConnection(connectionId),
     ]);
   }
@@ -504,7 +510,7 @@ export class WebSocketRepository extends Repository {
 
   /**
    * Note that `connectionId`'s feed of `feedEntityType` follows each of
-   * `feedTypes`, until `expiresAt`. Written on connect, before the feed
+   * `feedTypes`, until `expiresAt`. Written on connect, after the feed
    * subscription, and removed with the connection, so once the last
    * connection that follows a type closes, a broadcast of that type skips
    * the feed fan-out, though its note lasts longer.
@@ -564,7 +570,7 @@ export class WebSocketRepository extends Repository {
             ':now': now,
           },
           Select: 'COUNT',
-          Limit: FOLLOWER_PAGE,
+          ...(!lastKey && { Limit: FIRST_FOLLOWER_PAGE }),
           // A connect writes the row before it returns, so a broadcast after
           // that must see it.
           ConsistentRead: true,
@@ -600,10 +606,20 @@ export class WebSocketRepository extends Repository {
         const feedEntityType = item.SK as string;
         const from = item.followersCompleteFrom;
         const complete = typeof from === 'number' && from <= now;
-        return !complete ||
-          (await this.hasFeedFollower(changedEntityType, feedEntityType))
-          ? feedEntityType
-          : undefined;
+        if (!complete) return feedEntityType;
+        // A check that fails counts as followed, so an error can only make a
+        // broadcast look further, never skip a feed.
+        const followedNow = await this.hasFeedFollower(
+          changedEntityType,
+          feedEntityType,
+        ).catch((error) => {
+          console.warn(
+            `Couldn't check for a live ${feedEntityType} feed that follows ${changedEntityType}, so it counts as followed:`,
+            error,
+          );
+          return true;
+        });
+        return followedNow ? feedEntityType : undefined;
       }),
     );
     return followed.filter((type): type is string => !!type);
