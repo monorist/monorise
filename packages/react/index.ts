@@ -75,6 +75,9 @@ const initMonorise = () => {
     refetchMutuals: coreActions.refetchMutuals,
     // An entity event's copy is remembered and kept only as the newest.
     receiveServerCopy: coreActions.receiveServerCopy,
+    // So is a relationship event's copy of its entity, when it says which
+    // version it is.
+    receiveLinkedCopy: coreActions.receiveLinkedCopy,
     noteDelete: coreActions.noteDelete,
     isDeletedCopy: coreActions.isDeletedCopy,
     listEntities: async (entityType, params) => {
@@ -293,5 +296,8 @@ export type {
   TransactionResult,
   TransactionResultEntry,
 } from './helpers/transactional';
-export type { RequestError } from './types/api.type';
+export type {
+  RequestError,
+  RequestErrorDetails,
+} from './types/api.type';
 export type { ServerData } from './types/server-data.type';

@@ -294,6 +294,8 @@ export const handler =
                       ':publishedAt': { S: publishedAt },
                     },
                     createAndUpdateDatetime: new Date(publishedAt),
+                    dataUpdatedAt: entity.updatedAt,
+                    byDataUpdatedAt: byEntity.updatedAt,
                   },
                 );
                 newLinks.push(link);
@@ -331,6 +333,9 @@ export const handler =
                 currentDatetime,
                 currentDatetime,
                 currentDatetime,
+                undefined,
+                entity.updatedAt,
+                byEntity.updatedAt,
               );
 
               const mutualTransactItems =

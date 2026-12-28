@@ -1,27 +1,45 @@
 import request, { type AxiosRequestConfig, type AxiosResponse } from 'axios';
 
 /**
+ * What the server said of an error beyond its code and message, when it said
+ * more. Core sends:
+ * - for `UNIQUE_VALUE_EXISTS`, the `field` whose value another entity holds,
+ *   and in a transaction the `operationIndex` of the operation that claimed it
+ * - for `API_VALIDATION_ERROR`, zod's `formErrors` and `fieldErrors`
+ */
+export type RequestErrorDetails = {
+  field?: string;
+  operationIndex?: number;
+  formErrors?: string[];
+  fieldErrors?: Record<string, string[]>;
+  [key: string]: unknown;
+};
+
+/**
  * The error a hook reports for its last request. When the server answered,
  * `code` and `message` are its own (e.g. `'UNIQUE_VALUE_EXISTS'`), or the
- * HTTP status text when its body has none, and `data` is the whole body.
+ * HTTP status text when its body has none, `details` are its own when it sent
+ * them, and `data` is the whole body.
  */
 export type ApplicationRequestError = {
   status: number;
   code: string;
   message: string;
+  details?: RequestErrorDetails;
   data?: unknown;
 };
 
 /**
  * The error a failed request resolves with. When the server answered,
- * `status`, `code` and `data` come from its response, e.g. `409` and
- * `'UNIQUE_VALUE_EXISTS'`, so callers don't need to read the HTTP client's
- * error.
+ * `status`, `code`, `details` and `data` come from its response, e.g. `409`,
+ * `'UNIQUE_VALUE_EXISTS'` and `{ field: 'email' }`, so callers don't need to
+ * read the HTTP client's error or parse the message.
  */
 export type RequestError = Error & {
   originalError?: unknown;
   status?: number;
   code?: string;
+  details?: RequestErrorDetails;
   data?: unknown;
 };
 

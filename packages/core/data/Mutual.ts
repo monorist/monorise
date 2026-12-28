@@ -39,6 +39,12 @@ export class Mutual<
     private _updatedAt?: Date,
     private _mutualUpdatedAt?: Date,
     private _expiresAt?: Date,
+    // The version of each copy: the copied entity's `updatedAt` when its
+    // data was read. A link's own `updatedAt` can be later, the time it was
+    // made, so it doesn't say which version its copy is. A row holds one
+    // side's copy, so it stores one of them, as `dataUpdatedAt`.
+    public dataUpdatedAt?: string,
+    public byDataUpdatedAt?: string,
   ) {}
 
   static fromItem<
@@ -70,6 +76,7 @@ export class Mutual<
         : undefined,
       // expiresAt is stored as epoch seconds (DynamoDB TTL requires type N)
       parsedItem.expiresAt ? new Date(parsedItem.expiresAt * 1000) : undefined,
+      parsedItem.dataUpdatedAt,
     );
   }
 
@@ -142,6 +149,7 @@ export class Mutual<
       entityType: item.byEntityType,
       entityId: item.byEntityId,
       data: this.byData,
+      dataUpdatedAt: this.byDataUpdatedAt,
     };
 
     return {
@@ -162,6 +170,7 @@ export class Mutual<
       createdAt: this.createdAt,
       updatedAt: this.updatedAt,
       mutualUpdatedAt: this.mutualUpdatedAt,
+      dataUpdatedAt: this.dataUpdatedAt,
       expiresAt: this.expiresAt,
     };
   }
@@ -500,6 +509,9 @@ export class MutualRepository extends Repository {
       ExpressionAttributeNames?: Record<string, string>;
       ExpressionAttributeValues?: Record<string, AttributeValue>;
       createAndUpdateDatetime?: Date;
+      // The `updatedAt` of the entities `data` and `byData` were read from.
+      dataUpdatedAt?: string;
+      byDataUpdatedAt?: string;
     },
   ): Promise<Mutual<B, T, M>> {
     const errorContext: Record<string, unknown> = {};
@@ -516,6 +528,9 @@ export class MutualRepository extends Repository {
       currentDatetime,
       currentDatetime,
       currentDatetime,
+      undefined,
+      opts?.dataUpdatedAt,
+      opts?.byDataUpdatedAt,
     );
     const TransactItems = this.createMutualTransactItems(mutual, {
       ConditionExpression: opts?.ConditionExpression,
@@ -534,7 +549,8 @@ export class MutualRepository extends Repository {
    * as the link was created, or older than the entity: one the replicator has
    * refreshed since is left alone, as is one that has the data already, or a
    * deleted link. The copy's `updatedAt` never goes back, so
-   * readers that keep the newer copy take this one.
+   * readers that keep the newer copy take this one. Its `dataUpdatedAt`
+   * becomes the entity's `updatedAt`, or goes when the entity has none.
    */
   async refreshCopy<
     B extends Entity,
@@ -558,12 +574,15 @@ export class MutualRepository extends Repository {
       await this.dynamodbClient.updateItem({
         TableName: this.TABLE_NAME,
         Key: { PK: { S: PK }, SK: { S: SK } },
-        UpdateExpression: 'SET #data = :data, #updatedAt = :updatedAt',
+        UpdateExpression: entity.updatedAt
+          ? 'SET #data = :data, #updatedAt = :updatedAt, #dataUpdatedAt = :entityStamp'
+          : 'SET #data = :data, #updatedAt = :updatedAt REMOVE #dataUpdatedAt',
         ConditionExpression:
           'attribute_exists(PK) AND attribute_not_exists(#expiresAt) AND #data <> :data AND (#updatedAt = :linkedAt OR #updatedAt < :entityStamp)',
         ExpressionAttributeNames: {
           '#data': 'data',
           '#updatedAt': 'updatedAt',
+          '#dataUpdatedAt': 'dataUpdatedAt',
           '#expiresAt': 'expiresAt',
         },
         ExpressionAttributeValues: marshall(

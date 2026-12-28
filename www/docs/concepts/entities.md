@@ -162,7 +162,7 @@ await adjustEntity(Entity.EVENT, eventId, { seatsTaken: 1 }, {
 
 ## Advanced validation
 
-Use `effect` when validation depends on the final merged entity schema rather than one individual field:
+Use `effect` when validation depends on the final merged entity schema rather than one individual field. It checks the body of a create and of an upsert (`PUT`), whether the upsert creates the entity or overwrites it. A partial update (`PATCH`) isn't checked against it:
 
 ```ts
 const config = createEntityConfig({
@@ -175,6 +175,8 @@ const config = createEntityConfig({
   ),
 });
 ```
+
+Write the check so it allows a field to be missing, as this one does. An upsert that overwrites an entity can leave out a relationship that `createMutualSchema` requires, and the `effect` still runs on it. If the `effect` throws, the upsert answers `400 API_VALIDATION_ERROR` and writes nothing.
 
 ## Unique fields
 
