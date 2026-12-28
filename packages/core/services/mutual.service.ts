@@ -74,10 +74,14 @@ type CreateMutualParams<
   };
 };
 
-/** An entity a transaction creates: its data, and the stamp it's created with. */
+/**
+ * An entity a transaction creates: its data, the stamp it's created with, and
+ * its createdAt, which a link to it keeps.
+ */
 export type EntityInTransaction = {
   data: Record<string, unknown>;
   updatedAt?: string;
+  createdAt?: string;
 };
 
 export const entityInTransactionKey = (
@@ -230,10 +234,17 @@ export class MutualService {
     debugLog('[MONORISE_DEBUG] createMutual payload parsed:', parsedMutualPayload);
 
     debugLog('[MONORISE_DEBUG] createMutual fetching entities...');
+    // The link keeps each entity's createdAt as read here. A lagging read can
+    // return an entity deleted from under the id; the check after the write,
+    // which reads both strongly consistently, corrects it (refreshNewLinks).
     const readEntity = async (
       type: EntityType,
       id: string,
-    ): Promise<{ data: Record<string, unknown>; updatedAt?: string }> =>
+    ): Promise<{
+      data: Record<string, unknown>;
+      updatedAt?: string;
+      createdAt?: string;
+    }> =>
       entitiesInTransaction?.get(entityInTransactionKey(type, id)) ??
       this.entityRepository.getEntity(type, id);
     const [byEntity, linkedEntity] = await Promise.all([
@@ -276,6 +287,8 @@ export class MutualService {
       linkedEntity.updatedAt,
       byEntity.updatedAt,
     );
+    mutual.byEntityCreatedAt = byEntity.createdAt;
+    mutual.entityCreatedAt = linkedEntity.createdAt;
     debugLog('[MONORISE_DEBUG] createMutual mutual object created:', {
       mutualId: mutual.mutualId,
     });

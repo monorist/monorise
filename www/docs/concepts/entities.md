@@ -184,6 +184,10 @@ Fields listed in `uniqueFields` are enforced at the database level. If you try t
 
 Deleting an entity frees its unique values in the same transaction, so another entity can take one straight away. This applies to `DELETE /entity/...` and to a transaction's `deleteEntity`. If another request writes one of those values at the same moment, `DELETE /entity/...` answers `409 TRANSACTION_CONFLICT`; retrying is safe.
 
+An entity created again under a deleted entity's id keeps its unique values, and its other copies, when the replication processor cleans up after the delete late, for example on a retry. Each copy holds the `createdAt` of the entity it was written for, so the clean-up keeps the copies that hold the new entity's `createdAt` and deletes the rest.
+
+A create can set `createdAt`: through the `createdAt` field of a create request's body, or `createAndUpdateDatetime` in a create-entity event. A create that sets the deleted entity's own `createdAt` makes the two impossible to tell apart: a row of the deleted entity that the first clean-up failed to delete then stays. The row that matters most is the deleted entity's `EMAIL#` row, which would keep mapping its old email to the new entity. A relationship written by an earlier version of Monorise doesn't hold its entities' `createdAt`. It counts as the new entity's if it was made at or after the new entity's `createdAt`, which depends on the clocks of the requests involved.
+
 ```ts
 const config = createEntityConfig({
   name: 'user',

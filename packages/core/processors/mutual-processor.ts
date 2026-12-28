@@ -181,15 +181,16 @@ export const handler =
             }),
           });
 
+          const goneAsValue = (err: unknown) => {
+            if (err instanceof EntityGone) return err;
+            throw err;
+          };
           // Fetch related entities in parallel. The links are read strongly
           // consistently: a kept link is written back with what the
           // mutualDataProcessor makes of its stored copy, and a lagging copy
           // would undo a direct update made to it just before.
-          const [byEntity, mutuals] = await Promise.all([
-            readEntity(byEntityType, byEntityId).catch((err: unknown) => {
-              if (err instanceof EntityGone) return err;
-              throw err;
-            }),
+          const [firstRead, mutuals] = await Promise.all([
+            readEntity(byEntityType, byEntityId).catch(goneAsValue),
             mutualRepository.listEntitiesByEntity(
               byEntityType,
               byEntityId,
@@ -197,6 +198,26 @@ export const handler =
               { consistentRead: true },
             ),
           ]);
+
+          // The entity's createdAt tells its links from those of an entity
+          // deleted from under its id. An eventually consistent read can lag
+          // behind such a delete and the new create, so the entity is read
+          // again, strongly consistently, before a link counts as stale. A
+          // new link keeps the createdAt read here; the check after it's
+          // written (refreshNewLinks) reads strongly and corrects it.
+          const newMutualIds = new Set(mutualIds ?? []);
+          const differsFrom =
+            (createdAt?: string) => (link: { byEntityCreatedAt?: string }) =>
+              link.byEntityCreatedAt !== undefined &&
+              createdAt !== undefined &&
+              link.byEntityCreatedAt !== createdAt;
+          const byEntity =
+            firstRead instanceof EntityGone ||
+            !mutuals.items.some(differsFrom(firstRead.createdAt))
+              ? firstRead
+              : await readEntity(byEntityType, byEntityId, [
+                  { consistentRead: true },
+                ]).catch(goneAsValue);
 
           if (byEntity instanceof EntityGone) {
             // Its delete removed its links, but not one an earlier attempt of
@@ -208,11 +229,20 @@ export const handler =
             return warnIfGone(byEntity);
           }
 
+          // A link keeps the createdAt of the entity it's stored under. One
+          // that differs is the link of an entity deleted from under this id,
+          // which its relationship's removal hasn't reached yet. It counts as
+          // absent: one the field keeps is made again, replacing that
+          // relationship, and one it drops goes with that removal. A link
+          // made before links kept it is taken as the entity's.
+          const isStale = differsFrom(byEntity.createdAt);
+          const links = mutuals.items.filter((link) => !isStale(link));
+          const replacedMutualId = (id: string) =>
+            mutuals.items.find((link) => link.entityId === id && isStale(link))
+              ?.mutualId;
+
           // Determine which entities were added, removed, or need updates
-          const existingEntityIds = new Set(
-            mutuals.items.map((m) => m.entityId),
-          );
-          const newMutualIds = new Set(mutualIds ?? []);
+          const existingEntityIds = new Set(links.map((m) => m.entityId));
 
           const addedEntityIds = [...newMutualIds].filter(
             (id) => !existingEntityIds.has(id),
@@ -226,7 +256,7 @@ export const handler =
           // A link the field keeps is given to the mutualDataProcessor as
           // stored, so the processor can keep what the link carries.
           const storedMutuals = new Map(
-            mutuals.items.map((mutual) => [mutual.entityId, mutual]),
+            links.map((mutual) => [mutual.entityId, mutual]),
           );
 
           errorContext.existingEntityIds = [...existingEntityIds];
@@ -296,6 +326,9 @@ export const handler =
                     createAndUpdateDatetime: new Date(publishedAt),
                     dataUpdatedAt: entity.updatedAt,
                     byDataUpdatedAt: byEntity.updatedAt,
+                    byEntityCreatedAt: byEntity.createdAt,
+                    entityCreatedAt: entity.createdAt,
+                    replacesMutualId: replacedMutualId(id),
                   },
                 );
                 newLinks.push(link);
@@ -337,6 +370,8 @@ export const handler =
                 entity.updatedAt,
                 byEntity.updatedAt,
               );
+              mutual.byEntityCreatedAt = byEntity.createdAt;
+              mutual.entityCreatedAt = entity.createdAt;
 
               const mutualTransactItems =
                 mutualRepository.createMutualTransactItems(mutual, {
@@ -348,6 +383,7 @@ export const handler =
                   ExpressionAttributeValues: {
                     ':publishedAt': { S: publishedAt },
                   },
+                  replacesMutualId: replacedMutualId(id),
                 });
 
               // The synthetic entity always goes into the SAME transaction as the mutual: either

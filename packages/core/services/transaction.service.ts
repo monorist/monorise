@@ -203,7 +203,11 @@ export class TransactionService {
       if (resultEntry.operation === 'createEntity' && resultEntry.data) {
         entitiesInTransaction.set(
           entityInTransactionKey(resultEntry.entityType, resultEntry.entityId),
-          { data: resultEntry.data, updatedAt: resultEntry.updatedAt },
+          {
+            data: resultEntry.data,
+            updatedAt: resultEntry.updatedAt,
+            createdAt: resultEntry.createdAt,
+          },
         );
       }
     }

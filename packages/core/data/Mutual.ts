@@ -26,6 +26,15 @@ export class Mutual<
   T extends Entity,
   M extends Record<string, unknown>,
 > {
+  /**
+   * The createdAt of each entity when the link was made. A row's `by` entity
+   * is the one it's stored under, so a link stored under an entity whose
+   * createdAt differs is one of an entity deleted from under that id. Links
+   * made before these were kept have neither.
+   */
+  public byEntityCreatedAt?: string;
+  public entityCreatedAt?: string;
+
   constructor(
     public byEntityType: B,
     public byEntityId: string,
@@ -60,7 +69,7 @@ export class Mutual<
 
     const parsedItem = unmarshall(item);
 
-    return new Mutual<B, T, M>(
+    const mutual = new Mutual<B, T, M>(
       parsedItem.byEntityType,
       parsedItem.byEntityId,
       parsedItem.byData,
@@ -78,6 +87,9 @@ export class Mutual<
       parsedItem.expiresAt ? new Date(parsedItem.expiresAt * 1000) : undefined,
       parsedItem.dataUpdatedAt,
     );
+    mutual.byEntityCreatedAt = parsedItem.byEntityCreatedAt;
+    mutual.entityCreatedAt = parsedItem.entityCreatedAt;
+    return mutual;
   }
 
   public mainKeys(): Record<string, AttributeValue> {
@@ -134,7 +146,14 @@ export class Mutual<
 
   toItem(): Record<string, AttributeValue> {
     return {
-      ...marshall(this.toJSON(), { removeUndefinedValues: true }),
+      ...marshall(
+        {
+          ...this.toJSON(),
+          byEntityCreatedAt: this.byEntityCreatedAt,
+          entityCreatedAt: this.entityCreatedAt,
+        },
+        { removeUndefinedValues: true },
+      ),
       ...this.mainKeys(),
     };
   }
@@ -150,6 +169,8 @@ export class Mutual<
       entityId: item.byEntityId,
       data: this.byData,
       dataUpdatedAt: this.byDataUpdatedAt,
+      byEntityCreatedAt: this.entityCreatedAt,
+      entityCreatedAt: this.byEntityCreatedAt,
     };
 
     return {
@@ -429,6 +450,9 @@ export class MutualRepository extends Repository {
       ConditionExpression?: string;
       ExpressionAttributeNames?: Record<string, string>;
       ExpressionAttributeValues?: Record<string, AttributeValue>;
+      // The relationship whose two rows these replace. Its own item goes in
+      // the same transaction: no row points to it once they're rewritten.
+      replacesMutualId?: string;
     },
   ): TransactWriteItem[] {
     debugLog('[MONORISE_DEBUG] createMutualTransactItems:', {
@@ -487,6 +511,19 @@ export class MutualRepository extends Repository {
           },
         },
       },
+      ...(opts?.replacesMutualId
+        ? [
+            {
+              Delete: {
+                TableName: this.TABLE_NAME,
+                Key: {
+                  PK: { S: `MUTUAL#${opts.replacesMutualId}` },
+                  SK: { S: '#METADATA#' },
+                },
+              },
+            },
+          ]
+        : []),
     ];
 
     return TransactItems;
@@ -512,6 +549,10 @@ export class MutualRepository extends Repository {
       // The `updatedAt` of the entities `data` and `byData` were read from.
       dataUpdatedAt?: string;
       byDataUpdatedAt?: string;
+      // The two entities' createdAt, kept on the link's rows.
+      byEntityCreatedAt?: string;
+      entityCreatedAt?: string;
+      replacesMutualId?: string;
     },
   ): Promise<Mutual<B, T, M>> {
     const errorContext: Record<string, unknown> = {};
@@ -532,10 +573,13 @@ export class MutualRepository extends Repository {
       opts?.dataUpdatedAt,
       opts?.byDataUpdatedAt,
     );
+    mutual.byEntityCreatedAt = opts?.byEntityCreatedAt;
+    mutual.entityCreatedAt = opts?.entityCreatedAt;
     const TransactItems = this.createMutualTransactItems(mutual, {
       ConditionExpression: opts?.ConditionExpression,
       ExpressionAttributeNames: opts?.ExpressionAttributeNames,
       ExpressionAttributeValues: opts?.ExpressionAttributeValues,
+      replacesMutualId: opts?.replacesMutualId,
     });
     errorContext.TransactItems = TransactItems;
 
@@ -632,6 +676,74 @@ export class MutualRepository extends Repository {
             }
           }),
       ),
+    );
+  }
+
+  /**
+   * Sets the createdAt a new link keeps of each entity: `byEntity` for the
+   * entity it's made by, `entity` for the other. Each goes on the row under
+   * that entity as `byEntityCreatedAt`, and on the row under the other as
+   * `entityCreatedAt`; the relationship's own item holds them as the row
+   * under `byEntity` does. An item that is no longer this link's is left
+   * alone.
+   */
+  async restampLink<
+    B extends Entity,
+    T extends Entity,
+    M extends Record<string, unknown>,
+  >(
+    link: Mutual<B, T, M>,
+    createdAt: { byEntity?: string; entity?: string },
+  ): Promise<void> {
+    const rows = [
+      {
+        Key: link.mainKeys(),
+        own: createdAt.byEntity,
+        other: createdAt.entity,
+      },
+      {
+        Key: { PK: { S: link.byFullEntityId }, SK: { S: link.fullEntityId } },
+        own: createdAt.byEntity,
+        other: createdAt.entity,
+      },
+      {
+        Key: { PK: { S: link.fullEntityId }, SK: { S: link.byFullEntityId } },
+        own: createdAt.entity,
+        other: createdAt.byEntity,
+      },
+    ];
+    await Promise.all(
+      rows.map(({ Key, own, other }) => {
+        const values = {
+          ...(own !== undefined && { ':own': { S: own } }),
+          ...(other !== undefined && { ':other': { S: other } }),
+        };
+        const sets = [
+          own !== undefined && '#own = :own',
+          other !== undefined && '#other = :other',
+        ].filter(Boolean);
+        return this.dynamodbClient
+          .updateItem({
+            TableName: this.TABLE_NAME,
+            Key,
+            UpdateExpression: `SET ${sets.join(', ')}`,
+            ConditionExpression: '#mutualId = :mutualId',
+            ExpressionAttributeNames: {
+              '#mutualId': 'mutualId',
+              ...(own !== undefined && { '#own': 'byEntityCreatedAt' }),
+              ...(other !== undefined && { '#other': 'entityCreatedAt' }),
+            },
+            ExpressionAttributeValues: {
+              ':mutualId': { S: link.mutualId as string },
+              ...values,
+            },
+          })
+          .catch((err: unknown) => {
+            if ((err as Error)?.name !== 'ConditionalCheckFailedException') {
+              throw err;
+            }
+          });
+      }),
     );
   }
 
