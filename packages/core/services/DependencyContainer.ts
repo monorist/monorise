@@ -1,4 +1,4 @@
-import { DynamoDB } from '@aws-sdk/client-dynamodb';
+import { DynamoDB, type DynamoDBClientConfig } from '@aws-sdk/client-dynamodb';
 import type {
   ApiKeyPolicies,
   Entity,
@@ -57,6 +57,8 @@ export class DependencyContainer {
       SearchDefaults?: SearchSettings;
       tableName?: string;
     },
+    // Settings for this container's DynamoDB client, such as its retries.
+    private options: { dynamodb?: DynamoDBClientConfig } = {},
   ) {
     this._instanceCache = new Map();
     this._publishEvent = null;
@@ -94,7 +96,7 @@ export class DependencyContainer {
   }
 
   get dynamodbClient(): DynamoDB {
-    return this.createCachedInstance(DynamoDB);
+    return this.createCachedInstance(DynamoDB, this.options.dynamodb ?? {});
   }
 
   get dbUtils(): DbUtils {

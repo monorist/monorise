@@ -3,6 +3,7 @@
 import type { CoreConfig } from '../core-config';
 import {
   $default,
+  BROADCAST_DYNAMODB_RETRIES,
   broadcast,
   connect,
   disconnect,
@@ -16,4 +17,6 @@ export const createWsDisconnect = (config: CoreConfig) =>
 export const createWsDefault = (config: CoreConfig) =>
   $default(new DependencyContainer(config));
 export const createWsBroadcast = (config: CoreConfig) =>
-  broadcast(new DependencyContainer(config));
+  broadcast(
+    new DependencyContainer(config, { dynamodb: BROADCAST_DYNAMODB_RETRIES }),
+  );

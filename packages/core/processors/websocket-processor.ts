@@ -7,6 +7,8 @@ import type {
   AttributeValue,
   APIGatewayProxyResultV2,
   APIGatewayProxyWebsocketEventV2,
+  DynamoDBBatchItemFailure,
+  DynamoDBBatchResponse,
   DynamoDBStreamEvent,
   DynamoDBStreamHandler,
 } from 'aws-lambda';
@@ -25,6 +27,7 @@ import {
   policyLookup,
 } from '../helpers/connection-policy';
 import { getManagementApi } from '../helpers/management-api';
+import { isRetryableError } from '../helpers/retryable-error';
 import type { DependencyContainer } from '../services/DependencyContainer';
 
 // $connect event includes query params and headers, but the base WebSocket type doesn't model them
@@ -614,11 +617,26 @@ export function mutualEventType(
 }
 
 /**
+ * The broadcast function's DynamoDB client: 6 attempts, not the SDK's 3,
+ * with the SDK's exponential backoff, so a brief DynamoDB error doesn't fail
+ * a record. Only that function uses it: the API and the WebSocket routes
+ * answer someone waiting, so they keep the default.
+ */
+export const BROADCAST_DYNAMODB_RETRIES = {
+  maxAttempts: 6,
+  retryMode: 'standard',
+} as const;
+
+/**
  * Broadcast handler - triggered by DynamoDB Streams
+ *
+ * A record that fails because AWS or the network does (see
+ * `isRetryableError`) is reported in `batchItemFailures`, so Lambda runs it
+ * again. Delivery is at least once: a connection can get a change again.
  */
 export const broadcast =
   (container: DependencyContainer) =>
-  async (event: DynamoDBStreamEvent): Promise<void> => {
+  async (event: DynamoDBStreamEvent): Promise<DynamoDBBatchResponse> => {
     const wsRepo = container.websocketRepository;
     const wsEndpoint = getWsEndpoint();
     const managementApi = getManagementApi(wsEndpoint);
@@ -627,6 +645,7 @@ export const broadcast =
     // Feed notes, and the follower rows that confirm them, read once per
     // changed type for the batch.
     const feedEntityTypes = new Map<string, Promise<string[]>>();
+    const batchItemFailures: DynamoDBBatchItemFailure[] = [];
 
     for (const record of event.Records) {
       const isInsert = record.eventName === 'INSERT';
@@ -675,16 +694,16 @@ export const broadcast =
         continue;
       }
 
-      // A relationship's event, and the data it carries: none for a delete.
-      const mutualType = isMutual
-        ? mutualEventType(record.eventName, newImage, oldImage)
-        : undefined;
-      const mutualData =
-        mutualType && mutualType !== 'mutual.deleted'
-          ? publicData(image, isMutual)
-          : undefined;
-
       try {
+        // A relationship's event, and the data it carries: none for a delete.
+        const mutualType = isMutual
+          ? mutualEventType(record.eventName, newImage, oldImage)
+          : undefined;
+        const mutualData =
+          mutualType && mutualType !== 'mutual.deleted'
+            ? publicData(image, isMutual)
+            : undefined;
+
         if (isMutual) {
           // Mutual type broadcast
           const skParts = sk.split('#');
@@ -791,9 +810,23 @@ export const broadcast =
           policies,
         );
       } catch (error) {
-        console.error('Error broadcasting:', error);
+        if (!isRetryableError(error)) {
+          // It would fail the same way every time, so it's skipped.
+          console.error('Error broadcasting:', error);
+          continue;
+        }
+        console.error('Error broadcasting, to be retried:', error);
+        // Lambda retries from the earliest failure, so the records after it
+        // run again, in order: a connection may get them twice. They still
+        // run now, as in the replicator: if this one keeps failing until its
+        // retries run out, Lambda can give up on them along with it.
+        batchItemFailures.push({
+          itemIdentifier: record.dynamodb?.SequenceNumber || '',
+        });
       }
     }
+
+    return { batchItemFailures };
   };
 
 /**
@@ -889,8 +922,15 @@ export async function broadcastToFeedSubscribers(
 ): Promise<void> {
   let noted = feedEntityTypes.get(changedEntityType);
   if (!noted) {
-    noted = wsRepo.queryFeedEntityTypes(changedEntityType);
-    feedEntityTypes.set(changedEntityType, noted);
+    const reading = wsRepo.queryFeedEntityTypes(changedEntityType);
+    noted = reading;
+    feedEntityTypes.set(changedEntityType, reading);
+    // A read that fails is read again by the next record, not failed with it.
+    reading.catch(() => {
+      if (feedEntityTypes.get(changedEntityType) === reading) {
+        feedEntityTypes.delete(changedEntityType);
+      }
+    });
   }
   const feedTypes = await noted;
   if (!feedTypes.length) return;

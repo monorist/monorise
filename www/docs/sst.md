@@ -74,7 +74,7 @@ new monorise.module.Core('core', {
 
 The alarm topic is created either way, so processors of your own can still use it.
 
-Each alarm tells the topic when it fires and again when it returns to OK. For a dead-letter queue, OK means the queue is empty. For the alarms that count failures (events not sent, reindex and backfill errors), it only means there were no new ones in the last five minutes: what failed may still need sending or running again. A new alarm also says it's OK once, when its first data arrives.
+Each alarm tells the topic when it fires and again when it returns to OK. For a dead-letter queue, OK means the queue is empty. The WebSocket broadcast's dead-letter queue is the exception: nothing replays its messages, so its alarm counts the messages sent to it, and OK means none in the last minute. For the alarms that count failures (events not sent, reindex and backfill errors), it only means there were no new ones in the last five minutes: what failed may still need sending or running again. A new alarm also says it's OK once, when its first data arrives.
 
 ### Event delivery
 
@@ -268,6 +268,7 @@ Core's resources share one prefix, `<app>-<stage>-<id>`, so a stage's resources 
 | Alarms | `shop-prod-core-mutual-dlq-alarm`, … |
 | API access logs | `/aws/vendedlogs/apis/shop-prod-core-api` |
 | WebSocket API, when enabled | `shop-prod-core-websocket` |
+| WebSocket broadcast dead-letter queue, when enabled | `shop-prod-core-ws-broadcast-dlq` |
 
 Analytics resources keep their own names.
 
