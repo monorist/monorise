@@ -39,7 +39,8 @@ const project = defineEntity('project', {
     },
     withinBudget: {
       fields: ['budget', 'spent'],
-      check: ({ budget, spent }) => budget === undefined || (spent ?? 0) <= budget,
+      check: ({ budget, spent }) =>
+        budget === undefined || (spent ?? 0) <= budget,
       message: 'spent is over budget',
     },
     publishedLabels: {

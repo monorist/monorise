@@ -28,3 +28,6 @@ tsconfig.tsbuildinfo
 # vitepress
 www/docs/.vitepress/cache
 www/docs/.vitepress/dist
+
+# Left behind by an interrupted CLI test run
+packages/cli/commands/utils/.*-test-fixture-*/
