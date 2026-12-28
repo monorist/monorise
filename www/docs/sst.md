@@ -268,6 +268,7 @@ Core's resources share one prefix, `<app>-<stage>-<id>`, so a stage's resources 
 | Alarms | `shop-prod-core-mutual-dlq-alarm`, … |
 | API access logs | `/aws/vendedlogs/apis/shop-prod-core-api` |
 | WebSocket API, when enabled | `shop-prod-core-websocket` |
+| WebSocket broadcast dead-letter queue, when enabled | `shop-prod-core-ws-broadcast-dlq` |
 
 Analytics resources keep their own names.
 

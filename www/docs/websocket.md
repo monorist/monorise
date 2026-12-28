@@ -387,6 +387,18 @@ A change to a type no note names skips the feed fan-out. For each noted feed ent
 
 That's one small write per feed type at connect, and one small read per noted feed entity type for each changed type in a batch. A note that may stand for a connection with no follower record counts as followed, without the read: one last renewed by a version of Monorise that wrote no follower records, or one within 2 hours and 5 minutes of the first renewal that did (its `followersCompleteFrom`). So a connection opened before an upgrade is never skipped.
 
+## Delivery and retries
+
+The broadcast function reads who to send each change to from DynamoDB. Its DynamoDB client makes up to 6 attempts, with exponential backoff, where the SDK's default is 3, so a brief DynamoDB error doesn't stop a broadcast. The API and the `$connect`, `$disconnect` and `$default` functions keep the default.
+
+If the error lasts beyond those attempts (a 5xx, throttling, a timeout or a dropped connection), the function reports the change as failed and Lambda runs it again, up to 10 times. While it does, later changes from the same part of the stream wait. A change that still fails goes to the broadcast dead-letter queue, `<app>-<stage>-<id>-ws-broadcast-dlq`, which has a CloudWatch alarm. Open connections don't get it: they see it the next time they read (see [Catching up](#catching-up)). A message in the queue names only the failed part of the stream, not the change; the function's logs have the error, as `Error broadcasting, to be retried:`.
+
+A change that fails for any other reason, such as data that can't be read, would fail the same way every time. It's logged as `Error broadcasting:` and skipped.
+
+A send to one connection that fails isn't retried, so one connection's error doesn't send the change again to every other connection. A connection that's gone has its subscription removed, as described in [Connection Cleanup](#connection-cleanup).
+
+Delivery is at least once. When Lambda runs a change again, it also runs the changes after it in the same batch, so a connection can get a change it already has. Each message has a new `id`, so the `id` doesn't show it's a repeat. A repeat carries the same data, and changes run again in their order, so the last message a connection gets about a record is still its latest change. The React hooks keep the newer copy of an entity by its `updatedAt`. A client of your own should accept the same change twice.
+
 ## Connection Cleanup
 
 Three-layer strategy:

@@ -158,6 +158,66 @@ describe("MonoriseCore's replicator", () => {
   });
 });
 
+describe("MonoriseCore's WebSocket broadcast", () => {
+  const withWebSocket = (args: object = {}) =>
+    new MonoriseCore('core', {
+      webSocket: { enabled: true, entityTypes: ['chat'] },
+      ...args,
+    } as never);
+  const subscription = () => {
+    const call = calls.find(
+      (c) =>
+        c.kind === 'sst.aws.Dynamo' &&
+        c.method === 'subscribe' &&
+        c.args[0] === 'core-ws-broadcast',
+    );
+    return { fn: call?.args[1], args: call?.args[2] };
+  };
+
+  // A change the function couldn't send after its client's retries was
+  // logged and dropped, for every connection.
+  it('has Lambda retry the records the handler reports as failed, as the replicator does', () => {
+    withWebSocket();
+    const { fn, args } = subscription();
+    const mapping = args.transform.eventSourceMapping;
+
+    // Without it Lambda ignores batchItemFailures and skips those records.
+    expect(mapping.functionResponseTypes).toEqual(['ReportBatchItemFailures']);
+    expect(mapping.bisectBatchOnFunctionError).toBe(true);
+    expect(mapping.maximumRetryAttempts).toBe(10);
+    expect(`${mapping.destinationConfig.onFailure.destinationArn}`).toBe(
+      'sst.aws.Queue:core-ws-broadcast-dlq.arn',
+    );
+    expect(mapping.startingPosition).toBe('LATEST');
+    // Lambda needs to send to the queue.
+    expect(fn.link.map(String)).toContain('sst.aws.Queue:core-ws-broadcast-dlq');
+    const queue = made.find((m) => m.name === 'core-ws-broadcast-dlq');
+    expect(queue?.args.transform.queue.name).toBe('shop-dev-core-ws-broadcast-dlq');
+  });
+
+  it('alarms on its dead-letter queue, unless alarms are off', () => {
+    withWebSocket();
+    const alarm = made.find(
+      (m) => m.args?.name === 'shop-dev-core-ws-broadcast-dlq-alarm',
+    );
+    expect(`${alarm?.args.dimensions.QueueName}`).toBe(
+      'sst.aws.Queue:core-ws-broadcast-dlq.nodes.queue.name',
+    );
+    expect(alarm?.args.threshold).toBe(1);
+
+    made = [];
+    withWebSocket({ alarms: false });
+    expect(
+      made.filter((m) => m.kind === 'aws.cloudwatch.MetricAlarm'),
+    ).toEqual([]);
+  });
+
+  it('makes no broadcast queue without WebSocket', () => {
+    new MonoriseCore('core');
+    expect(made.find((m) => m.name === 'core-ws-broadcast-dlq')).toBeUndefined();
+  });
+});
+
 describe("MonoriseCore's dead-letter queue alarms", () => {
   const alarmNames = () =>
     made

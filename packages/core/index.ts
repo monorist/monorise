@@ -29,6 +29,7 @@ import { handler as replicationProcessor } from './processors/replication-proces
 import { handler as searchReindexProcessor } from './processors/search-index-processor';
 import { handler as tagProcessor } from './processors/tag-processor';
 import {
+  BROADCAST_DYNAMODB_RETRIES,
   broadcast as wsBroadcast,
   connect as wsConnect,
   $default as wsDefault,
@@ -88,7 +89,13 @@ class CoreFactory {
     this.wsConnect = wsConnect(dependencyContainer);
     this.wsDisconnect = wsDisconnect(dependencyContainer);
     this.wsDefault = wsDefault(dependencyContainer);
-    this.wsBroadcast = wsBroadcast(dependencyContainer);
+    // Its own container, whose DynamoDB client retries more (see
+    // BROADCAST_DYNAMODB_RETRIES), so the other handlers keep the default.
+    this.wsBroadcast = wsBroadcast(
+      new DependencyContainer(this.config, {
+        dynamodb: BROADCAST_DYNAMODB_RETRIES,
+      }),
+    );
   }
 }
 

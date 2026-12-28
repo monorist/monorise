@@ -524,6 +524,32 @@ export class MonoriseCore {
       this.websocket.route('$disconnect', disconnectHandler.arn);
       this.websocket.route('$default', defaultHandler.arn);
 
+      // Where Lambda records a stream batch it gave up broadcasting.
+      const broadcastDlq = new sst.aws.Queue(`${id}-ws-broadcast-dlq`, {
+        transform: { queue: { name: `${namePrefix}-ws-broadcast-dlq` } },
+      });
+
+      // A message here is a change live connections never got.
+      if (alarms) {
+        new aws.cloudwatch.MetricAlarm(`${id}-ws-broadcast-dlq-alarm`, {
+          name: `${namePrefix}-ws-broadcast-dlq-alarm`,
+          namespace: 'AWS/SQS',
+          metricName: 'ApproximateNumberOfMessagesVisible',
+          dimensions: { QueueName: broadcastDlq.nodes.queue.name },
+          statistic: 'Sum',
+          period: 60,
+          evaluationPeriods: 1,
+          threshold: 1,
+          comparisonOperator: 'GreaterThanOrEqualToThreshold',
+          // As in QFunction: a queue that isn't reporting may still hold messages.
+          treatMissingData: 'ignore',
+          alarmDescription:
+            'Alarm when the WebSocket broadcast could not send a change after retrying it.',
+          alarmActions: [this.alarmTopic.arn],
+          okActions: [this.alarmTopic.arn],
+        });
+      }
+
       // Subscribe broadcast handler to DynamoDB Stream
       this.table.table.subscribe(
         `${id}-ws-broadcast`,
@@ -539,7 +565,7 @@ export class MonoriseCore {
               WEBSOCKET_ENTITY_TYPES: broadcastTypes.join(','),
             }),
           },
-          link: [this.table.table, this.websocket],
+          link: [this.table.table, this.websocket, broadcastDlq],
         },
         {
           ...(typePrefixes && {
@@ -555,10 +581,21 @@ export class MonoriseCore {
             ],
           }),
           transform: {
+            // As the replicator's: the handler reports a record that failed
+            // because AWS or the network did, and Lambda runs it again.
             eventSourceMapping: {
               startingPosition: 'LATEST',
+              // Lambda reads the handler's batchItemFailures only with this;
+              // without it, a failed record counts as delivered.
+              functionResponseTypes: ['ReportBatchItemFailures'],
               bisectBatchOnFunctionError: true,
-              maximumRetryAttempts: 1,
+              // Rides out a DynamoDB error that outlasts the client's own
+              // retries. A record that keeps failing holds up its shard's
+              // broadcasts until these run out, then goes to the DLQ.
+              maximumRetryAttempts: 10,
+              destinationConfig: {
+                onFailure: { destinationArn: broadcastDlq.arn },
+              },
             },
           },
         },
