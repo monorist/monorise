@@ -544,6 +544,25 @@ describe('mutual-processor handler — asEntity (declarative mutualFields path)'
     );
     expect(createEntityEventCalls(publishEvent)).toHaveLength(0);
   });
+
+  it("stores the version of each entity's copy on the link", async () => {
+    const getEntity = vi.fn(async (type: string) => ({
+      data: {},
+      updatedAt:
+        type === TestEntity.STUDENT
+          ? '2026-01-01T00:00:00.001Z'
+          : '2026-01-01T00:00:00.002Z',
+    }));
+    const { container, mutualRepository } = buildContainer(mutualWithAsEntity, {
+      getEntity,
+    });
+
+    await handler(container)(buildEvent());
+
+    const [link] = mutualRepository.createMutualTransactItems.mock.calls[0];
+    expect(link.dataUpdatedAt).toBe('2026-01-01T00:00:00.002Z');
+    expect(link.byDataUpdatedAt).toBe('2026-01-01T00:00:00.001Z');
+  });
 });
 
 describe('mutual-processor handler — its lock', () => {

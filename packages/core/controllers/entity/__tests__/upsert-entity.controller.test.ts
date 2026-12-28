@@ -226,3 +226,44 @@ describe('UpsertEntityController — errors', () => {
     });
   });
 });
+
+describe('UpsertEntityController — a config built by hand', () => {
+  it('upserts a type whose baseSchema has no shape, as before', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const config = createEntityConfig({
+      name: TestEntity.PROJECT,
+      displayName: 'Project',
+      // Not a ZodObject: no .shape and no .partial().
+      baseSchema: z
+        .object({ name: z.string() })
+        .partial()
+        .refine(() => true) as never,
+      createSchema: z.object({ name: z.string() }),
+    });
+    const entityRepository = {
+      getEntity: vi.fn(),
+      upsertEntity: vi.fn().mockResolvedValue({
+        entityId: 'project-1',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      }),
+    };
+    const { controller } = new UpsertEntityController(
+      { [TestEntity.PROJECT]: config } as never,
+      entityRepository as never,
+      vi.fn().mockResolvedValue(undefined),
+    );
+
+    const result = await controller(
+      fakeContext('project-1', { name: 'New Website' }),
+      async () => {},
+    );
+
+    expect(result).toMatchObject({ status: 200 });
+    expect(entityRepository.upsertEntity).toHaveBeenCalledWith(
+      TestEntity.PROJECT,
+      'project-1',
+      { name: 'New Website' },
+    );
+    warn.mockRestore();
+  });
+});

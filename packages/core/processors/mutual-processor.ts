@@ -331,6 +331,8 @@ export const handler =
                       ':publishedAt': { S: publishedAt },
                     },
                     createAndUpdateDatetime: new Date(publishedAt),
+                    dataUpdatedAt: entity.updatedAt,
+                    byDataUpdatedAt: byEntity.updatedAt,
                     byEntityCreatedAt: byEntity.createdAt,
                     entityCreatedAt: entity.createdAt,
                     replacesMutualId: replacedMutualId(id),
@@ -371,6 +373,9 @@ export const handler =
                 currentDatetime,
                 currentDatetime,
                 currentDatetime,
+                undefined,
+                entity.updatedAt,
+                byEntity.updatedAt,
               );
               mutual.byEntityCreatedAt = byEntity.createdAt;
               mutual.entityCreatedAt = entity.createdAt;

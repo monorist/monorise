@@ -70,8 +70,14 @@ type CreateMutualParams<
     // Entities a transaction creates alongside this mutual, keyed by
     // `entityInTransactionKey`. They aren't in the table until it commits, so
     // their data comes from here instead of a read.
-    entitiesInTransaction?: ReadonlyMap<string, Record<string, unknown>>;
+    entitiesInTransaction?: ReadonlyMap<string, EntityInTransaction>;
   };
+};
+
+/** An entity a transaction creates: its data, and the stamp it's created with. */
+export type EntityInTransaction = {
+  data: Record<string, unknown>;
+  updatedAt?: string;
 };
 
 export const entityInTransactionKey = (
@@ -227,16 +233,24 @@ export class MutualService {
     // The link keeps each entity's createdAt as read here. A lagging read can
     // return an entity deleted from under the id; the check after the write,
     // which reads both strongly consistently, corrects it (refreshNewLinks).
-    const readEntity = async (type: EntityType, id: string) => {
-      const data = entitiesInTransaction?.get(entityInTransactionKey(type, id));
-      return data ? { data } : this.entityRepository.getEntity(type, id);
-    };
-    const [byEntity, targetEntity] = await Promise.all([
+    // An entity this transaction creates has none here: its link then counts
+    // as the entity's, as one made before links kept it.
+    const readEntity = async (
+      type: EntityType,
+      id: string,
+    ): Promise<{
+      data: Record<string, unknown>;
+      updatedAt?: string;
+      createdAt?: string;
+    }> =>
+      entitiesInTransaction?.get(entityInTransactionKey(type, id)) ??
+      this.entityRepository.getEntity(type, id);
+    const [byEntity, linkedEntity] = await Promise.all([
       readEntity(byEntityType, byEntityId),
       readEntity(entityType, entityId),
     ]);
-    const { data: byEntityData } = byEntity;
-    const { data: entityData } = targetEntity;
+    const byEntityData = byEntity.data;
+    const entityData = linkedEntity.data;
     debugLog('[MONORISE_DEBUG] createMutual entities fetched:', {
       hasByEntityData: !!byEntityData,
       hasEntityData: !!entityData,
@@ -267,11 +281,12 @@ export class MutualService {
       currentDatetime,
       currentDatetime,
       currentDatetime,
+      undefined,
+      linkedEntity.updatedAt,
+      byEntity.updatedAt,
     );
-    // Unknown for an entity this transaction creates: its link then counts
-    // as the entity's, as one made before links kept it.
-    mutual.byEntityCreatedAt = (byEntity as { createdAt?: string }).createdAt;
-    mutual.entityCreatedAt = (targetEntity as { createdAt?: string }).createdAt;
+    mutual.byEntityCreatedAt = byEntity.createdAt;
+    mutual.entityCreatedAt = linkedEntity.createdAt;
     debugLog('[MONORISE_DEBUG] createMutual mutual object created:', {
       mutualId: mutual.mutualId,
     });

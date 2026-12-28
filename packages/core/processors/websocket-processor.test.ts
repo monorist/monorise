@@ -2,6 +2,7 @@ import { ApiGatewayManagementApiClient } from '@aws-sdk/client-apigatewaymanagem
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  $default,
   broadcast,
   broadcastToFeedSubscribers,
   mayFollow,
@@ -441,4 +442,159 @@ describe('a 410 for a connection that may still be opening', () => {
       'conn-2',
     );
   });
+});
+
+// A sender can disconnect before $default replies to it. Its ack, pong or
+// error reply then gets a 410, which isn't the message's failure: $default
+// returns as it would have, and leaves the connection's rows to $disconnect.
+describe('$default replying to a sender that is gone', () => {
+  const goneException = Object.assign(new Error('Gone'), {
+    name: 'GoneException',
+    $metadata: { httpStatusCode: 410 },
+  });
+  // A 410 the SDK didn't name GoneException.
+  const bare410 = Object.assign(new Error('Gone'), {
+    $metadata: { httpStatusCode: 410 },
+  });
+
+  const makeRepo = () => ({
+    getConnection: vi.fn().mockResolvedValue({
+      connectionId: 'conn-1',
+      subscriberId: 'u1',
+      grants: { entityTypes: ['student'], channels: ['typing:*'] },
+    }),
+    createSubscription: vi.fn().mockResolvedValue(undefined),
+    deleteSubscription: vi.fn().mockResolvedValue(undefined),
+    deleteConnection: vi.fn().mockResolvedValue(undefined),
+    removeConnection: vi.fn().mockResolvedValue(undefined),
+    querySubscriptionsByKey: vi.fn().mockResolvedValue([]),
+  });
+
+  const send = (action: string, payload?: unknown, repo = makeRepo()) => {
+    const handle = $default({ websocketRepository: repo } as never);
+    const result = handle({
+      requestContext: { connectionId: 'conn-1' },
+      body: JSON.stringify({ action, id: 'm1', payload }),
+    } as never) as Promise<{ statusCode: number; body: string }>;
+    return { repo, result };
+  };
+
+  const rejectSendsWith = (error: unknown) =>
+    vi
+      .spyOn(ApiGatewayManagementApiClient.prototype, 'send')
+      .mockRejectedValue(error as never);
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('returns normally when the subscribe ack finds the sender gone', async () => {
+    const post = rejectSendsWith(goneException);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const { repo, result } = send('subscribe', { entityType: 'student' });
+
+    expect(await result).toEqual({ statusCode: 200, body: 'Subscribed' });
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(repo.createSubscription).toHaveBeenCalledTimes(1);
+    expect(repo.deleteSubscription).not.toHaveBeenCalled();
+    expect(repo.removeConnection).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  it('returns normally when the unsubscribe ack gets a bare 410', async () => {
+    rejectSendsWith(bare410);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const { repo, result } = send('unsubscribe', { entityType: 'student' });
+
+    expect(await result).toEqual({ statusCode: 200, body: 'Unsubscribed' });
+    // Only the unsubscribe's own delete.
+    expect(repo.deleteSubscription).toHaveBeenCalledTimes(1);
+    expect(repo.removeConnection).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  it('returns normally when the pong finds the sender gone', async () => {
+    rejectSendsWith(goneException);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const { result } = send('ping');
+
+    expect(await result).toEqual({ statusCode: 200, body: 'Pong' });
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  it('still refuses when the refusal finds the sender gone', async () => {
+    rejectSendsWith(goneException);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const { repo, result } = send('subscribe', { entityType: 'course' });
+
+    expect((await result).statusCode).toBe(403);
+    expect(repo.createSubscription).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  it('still answers 500 when the ack fails for another reason', async () => {
+    const throttled = Object.assign(new Error('Rate exceeded'), {
+      name: 'LimitExceededException',
+      $metadata: { httpStatusCode: 429 },
+    });
+    const post = rejectSendsWith(throttled);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const { result } = send('ping');
+
+    expect(await result).toEqual({
+      statusCode: 500,
+      body: 'Internal server error',
+    });
+    expect(error).toHaveBeenCalledWith('Error handling message:', throttled);
+    // The pong, then the error reply.
+    expect(post).toHaveBeenCalledTimes(2);
+  });
+
+  it('still answers 500 when a write fails, even if the sender is gone', async () => {
+    rejectSendsWith(goneException);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const failure = new Error('write failed');
+
+    const repo = makeRepo();
+    repo.createSubscription.mockRejectedValue(failure);
+
+    const { result } = send('subscribe', { entityType: 'student' }, repo);
+
+    expect((await result).statusCode).toBe(500);
+    expect(repo.createSubscription).toHaveBeenCalledTimes(1);
+    expect(error).toHaveBeenCalledWith('Error handling message:', failure);
+  });
+});
+
+// A frame that's valid JSON but not an object (`null`, a string, an array, a
+// number) is no message. Reading `message.id` off `null` used to throw again
+// in the error path, failing the invocation instead of answering it.
+describe('$default with a frame that is not a JSON object', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it.each(['null', '"text"', '[]', '5', 'true'])(
+    'answers 400 to %s without throwing or replying',
+    async (body) => {
+      const post = vi
+        .spyOn(ApiGatewayManagementApiClient.prototype, 'send')
+        .mockResolvedValue({} as never);
+      const repo = { getConnection: vi.fn() };
+
+      const result = await $default({ websocketRepository: repo } as never)({
+        requestContext: { connectionId: 'conn-1' },
+        body,
+      } as never);
+
+      expect(result).toEqual({ statusCode: 400, body: 'Invalid message' });
+      expect(repo.getConnection).not.toHaveBeenCalled();
+      expect(post).not.toHaveBeenCalled();
+    },
+  );
 });

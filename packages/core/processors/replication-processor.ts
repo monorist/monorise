@@ -231,10 +231,13 @@ export const handler =
           };
 
           const updateExpession = {
-            // A relationship row written by an older version has R2SK, which
-            // keeps it in MUTUAL_REPLICATION_INDEX for nothing. No entity
-            // copy needs it, so it goes with the next refresh.
-            UpdateExpression: `SET #updatedAt = :updatedAt, #data = :data${isEntity ? ' REMOVE R2SK' : ''}`,
+            // An entity's copy also keeps the version it copies, as
+            // `dataUpdatedAt`: a relationship row's own `updatedAt` can be
+            // later, the time the link was made. A relationship row written
+            // by an older version has R2SK, which keeps it in
+            // MUTUAL_REPLICATION_INDEX for nothing. No entity copy needs it,
+            // so it goes with the next refresh.
+            UpdateExpression: `SET #updatedAt = :updatedAt, #data = :data${isEntity ? ', #dataUpdatedAt = :updatedAt REMOVE R2SK' : ''}`,
             // Only a copy that is still this item's: a UNIQUE# row found by
             // key can be another entity's.
             ConditionExpression: '#updatedAt < :updatedAt AND #RPK = :RPK',
@@ -242,6 +245,7 @@ export const handler =
               '#data': 'data',
               '#updatedAt': 'updatedAt',
               '#RPK': targetRPK,
+              ...(isEntity && { '#dataUpdatedAt': 'dataUpdatedAt' }),
             },
             ExpressionAttributeValues: {
               ':data': data,

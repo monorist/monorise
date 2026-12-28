@@ -370,6 +370,9 @@ export class MonoriseCore {
         detailType: [
           EVENT.CORE.ENTITY_CREATED.DetailType,
           EVENT.CORE.ENTITY_UPDATED.DetailType,
+          // An upsert sends only this one, whether it created the entity or
+          // overwrote it.
+          EVENT.CORE.ENTITY_UPSERTED.DetailType,
         ],
         // Not the events of entity types without tags. One that doesn't say,
         // from an older Core or an app's own code, is still delivered.

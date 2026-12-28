@@ -52,9 +52,9 @@ With `eventDelivery: 'direct'`, there is no SQS queue: EventBridge invokes the L
 ### Key behaviors
 
 - **Mutual processor**: creates/updates/removes relationship items in both directions with conditional checks and locking.
-- **Tag processor**: calculates tag diffs and syncs tag items. Its rule skips events with `hasTags: false`, which Core sets on `entity-created` and `entity-updated` for entity types without tags.
+- **Tag processor**: calculates tag diffs and syncs tag items. It takes `entity-created`, `entity-updated` and `entity-upserted`. Its rule skips events with `hasTags: false`, which Core sets on all three for entity types without tags.
 - **Tree processor**: walks configured relationship paths and publishes derived mutual updates.
-- **Replication processor**: keeps denormalized copies aligned via stream updates (uses replication indexes). It refreshes a copy only with a later `updatedAt`, and the relationship processor orders a record's events by it too. So an entity's `updatedAt` follows commit order: a write may only raise it, and one that started earlier but commits later, after a slower path or on a Lambda whose clock runs behind, is stamped just past the stored value instead of storing an older one. Under heavy contention on one entity, such as many concurrent adjustments to a counter, a write that keeps losing to others is written without that guarantee after a few tries, as before, rather than failing.
+- **Replication processor**: keeps denormalized copies aligned via stream updates (uses replication indexes). It refreshes a copy only with a later `updatedAt`, and the relationship processor orders a record's events by it too. So an entity's `updatedAt` follows commit order: a write may only raise it, and one that started earlier but commits later, after a slower path or on a Lambda whose clock runs behind, is stamped just past the stored value instead of storing an older one. Under heavy contention on one entity, such as many concurrent adjustments to a counter, a write that keeps losing to others is written without that guarantee after a few tries, as before, rather than failing. The replicator also sets each copy's `dataUpdatedAt` to the entity's `updatedAt`. A relationship row needs it to say which version its copy is, since creating or removing the link moves the row's own `updatedAt` too. Every write of a relationship's copy sets it: creating the link, in a transaction too, and bringing a new link up to date. A row written before Core stored it doesn't have it until its copy is next written. While an older Core still runs, during a deploy or after a rollback, its replicator refreshes a copy's data and leaves `dataUpdatedAt` as it was, so the version is older than the data: a client can take that copy as older than it is, never as newer.
 - **Analytics delivery**: captures canonical stream changes into durable S3 history and refreshes Athena current-state tables daily when enabled.
 
 ### When copies catch up
@@ -83,6 +83,7 @@ Every error answers JSON with a `code`, so a client can branch on it:
 
 - `400 API_VALIDATION_ERROR`: the body isn't a JSON object, or it or a query parameter fails validation
 - An error about one operation of a transaction also has its `operationIndex`, counted from 0. If several are refused, it names one of them
+- `409 UNIQUE_VALUE_EXISTS` also has `details`, with the `field` whose value is taken, and in a transaction the `operationIndex`. It names the field, never the value: `{ "code": "UNIQUE_VALUE_EXISTS", "message": "email 'ann@example.com' already exists", "details": { "field": "email" } }`. An `API_VALIDATION_ERROR`'s `details` has zod's `formErrors` and `fieldErrors`
 - `400 INVALID_ENTITY_ID`: a create, upsert or transaction chose an `entityId` that no route could read: one that contains `/`, `\`, `?`, `#`, `%` or a control character, ends in a space, or is `.` or `..`
 - `401 UNAUTHORIZED`: the `x-api-key` header is missing or the key is unknown
 - `403 FORBIDDEN`: the key's policy doesn't grant the request (see [API keys](/api-keys))
@@ -100,7 +101,7 @@ When a write is saved but an event that follows it can't be sent, even after Cor
 | `POST` | `/entity/:entityType` | Create entity |
 | `GET` | `/entity/:entityType/unique/:field/:value` | Get entity by unique field. This reads the unique value's copy of the entity, which can lag a write by a moment. `?latest=true` reads the entity that holds the value now, strongly consistently (about four times the read capacity) |
 | `GET` | `/entity/:entityType/:entityId` | Get entity by ID. `?latest=true` reads the latest write (a strongly consistent read, at twice the read capacity) |
-| `PUT` | `/entity/:entityType/:entityId` | Upsert entity: sets the given fields, creating the entity if it doesn't exist. Always unconditional: `$condition` or `$where` answers `400 API_VALIDATION_ERROR` |
+| `PUT` | `/entity/:entityType/:entityId` | Upsert entity: sets the given fields, creating the entity if it doesn't exist. The body is validated as a create's is, `effect` included, and keeps the fields only `baseSchema` names, as an update does. Always unconditional: `$condition` or `$where` answers `400 API_VALIDATION_ERROR` |
 | `PATCH` | `/entity/:entityType/:entityId` | Update entity (partial); supports optional named `$condition` |
 | `DELETE` | `/entity/:entityType/:entityId` | Delete entity |
 | `POST` | `/entity/:entityType/:entityId/adjust` | Atomic numeric adjustment (body: `{ field: delta }`) |
@@ -160,7 +161,7 @@ Response behavior for `PATCH`:
 
 - `200 OK`: update applied
 - `409 CONFLICT`: condition failed (`CONDITIONAL_CHECK_FAILED`); a static condition on a missing entity also lands here
-- `409 CONFLICT`: a unique field's value is taken (`UNIQUE_VALUE_EXISTS`), as on create and in transactions
+- `409 CONFLICT`: a unique field's value is taken (`UNIQUE_VALUE_EXISTS`), as on create and in transactions. `details.field` names the field
 - `409 CONFLICT`: another request wrote the same data at the same time (`TRANSACTION_CONFLICT`). Core has already run the write again twice, with a short backoff, so this is rare; retrying is safe
 - `404 NOT_FOUND`: entity missing without a condition or while resolving a function condition
 - `400 BAD_REQUEST`: validation errors, or an unknown/undefined condition name

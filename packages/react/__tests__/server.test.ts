@@ -57,7 +57,26 @@ describe('createServerReader', () => {
 
     expect(data).toBeUndefined();
     expect(error).toMatchObject({ status: 404, code: 'ENTITY_NOT_FOUND' });
+    expect(error).not.toHaveProperty('details');
     expect(reader.serverData().reads).toEqual([]);
+  });
+
+  it("carries a refusal's details", async () => {
+    const details = { formErrors: [], fieldErrors: { limit: ['Too big'] } };
+    const reader = createServerReader({
+      proxy: {
+        handle: async () =>
+          Response.json(
+            { code: 'API_VALIDATION_ERROR', message: 'Invalid', details },
+            { status: 400 },
+          ),
+        basePath: '/api/core',
+      },
+    });
+
+    const { error } = await reader.getEntity(TEAM, 't1');
+
+    expect(error).toMatchObject({ code: 'API_VALIDATION_ERROR', details });
   });
 
   it.each(['', '.', '..', 'a/b', 'a?b', '%2e%2e', undefined])(
