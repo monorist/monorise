@@ -755,6 +755,14 @@ const initCoreActions = (
   // its slot on its own. A read of page one keeps a link one shows, on its
   // own beside the list, as the link may be on a later page.
   const linkWatchers = new Map<string, number>();
+  // A relationship's cached copy: in its list, or on its own.
+  const cachedLink = (listKey: string, id: string): Mutual | undefined => {
+    const { mutual } = monoriseStore.getState();
+    return (
+      mutual[listKey]?.dataMap?.get(id) ??
+      mutual[aloneKey(listKey, id)]?.dataMap?.get(id)
+    );
+  };
 
   const rememberTagCreate = (entityType: Entity, entityId: string) => {
     if (!monoriseStore.getState().config[entityType]?.tags?.length) return;
@@ -2223,8 +2231,6 @@ const initCoreActions = (
     const forceFetch = opts.forceFetch ?? opts.latest;
     const selfKey = getMutualStateKey(byEntityType, byEntityId, entityType);
     const mutualService = makeMutualService(byEntityType, entityType);
-    const store = monoriseStore.getState();
-    const mutualState = store.mutual[selfKey] || {};
     const requestKey = getMutualRequestKey(
       'get',
       byEntityType,
@@ -2236,8 +2242,7 @@ const initCoreActions = (
     const error = getError(requestKey);
     const onError = opts.onError ?? defaultOnError;
     const linkKey = aloneKey(selfKey, entityId);
-    const cached = (mutualState.dataMap?.get(entityId) ??
-      store.mutual[linkKey]?.dataMap?.get(entityId)) as Mutual<B, T>;
+    const cached = cachedLink(selfKey, entityId) as Mutual<B, T>;
 
     if (!byEntityId) {
       return { data: cached };
@@ -2410,10 +2415,10 @@ const initCoreActions = (
       entityId,
       mutualData,
       data as EntitySchemaMap[T],
-      monoriseStore
-        .getState()
-        .mutual[getMutualStateKey(byEntityType, byEntityId, entityType)]
-        ?.dataMap.get(entityId),
+      cachedLink(
+        getMutualStateKey(byEntityType, byEntityId, entityType),
+        entityId,
+      ),
     );
 
     monoriseStore.setState(
@@ -2496,10 +2501,10 @@ const initCoreActions = (
       entityId,
       mutualData,
       data as EntitySchemaMap[T],
-      monoriseStore
-        .getState()
-        .mutual[getMutualStateKey(byEntityType, byEntityId, entityType)]
-        ?.dataMap.get(entityId),
+      cachedLink(
+        getMutualStateKey(byEntityType, byEntityId, entityType),
+        entityId,
+      ),
     );
 
     monoriseStore.setState(
@@ -3488,6 +3493,29 @@ const initCoreActions = (
     );
   };
 
+  // Reads a cached relationship that was due, unless a read of its list
+  // covers it. One held on its own is covered only by a list read that lists
+  // it: a page that leaves it out doesn't read it.
+  const readLinkUnlessListed = (
+    listKey: string,
+    id: string,
+    read: () => unknown,
+  ) => {
+    const list = readRef.mutualList(listKey);
+    const isListed = () =>
+      !!monoriseStore.getState().mutual[listKey]?.dataMap?.has(id);
+    if (isListed()) {
+      return readUnlessListed(
+        listKey,
+        [readRef.mutual(listKey, id), list],
+        read,
+      );
+    }
+    const listReadAt = readTimes.get(list.key)?.at;
+    return readUnlessListed(listKey, [readRef.mutual(listKey, id)], () => {
+      if (!isListed() || readTimes.get(list.key)?.at === listReadAt) read();
+    });
+  };
   const useMutual = <B extends Entity, T extends Entity>(
     byEntityType: B,
     entityType: T,
@@ -3546,9 +3574,8 @@ const initCoreActions = (
           ...opts,
           forceFetch: !!force,
         });
-      const refs = force === 'due' && cachedLinkRefs(stateKey, id);
-      if (refs) {
-        void readUnlessListed(stateKey, refs, read);
+      if (force === 'due') {
+        void readLinkUnlessListed(stateKey, id, read);
       } else if (force || !mutual) {
         read();
       }

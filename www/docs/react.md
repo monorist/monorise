@@ -397,7 +397,7 @@ const {
 
 `refetch()` and `forceFetch` read the list again from its first page and replace it, so a relationship removed elsewhere drops out. `listMore()` adds the next page. A refresh shows page one only, so pages loaded with `listMore()` before it are dropped. A refresh made while `listMore()`, or another read of the list such as `useMutualSocket`'s, is loading waits for it, then reads page one.
 
-`useMutuals` shows only what its pages read. A relationship read on its own, with [`useMutual`](#usemutual) or `getMutual`, in the browser or on the [server](#server-rendering), is kept beside the list, not in it.
+Reading a relationship on its own, with [`useMutual`](#usemutual) or `getMutual`, in the browser or on the [server](#server-rendering), doesn't add it to the list: it's kept beside it. Writes such as `createMutual`, `editMutual` and `upsertLocalMutual`, and live updates, still put the relationship in the list, even one beyond the pages read.
 
 To include writes this client hasn't seen, pass [`latest: true`](#useentity) to `useMutuals`, `useMutual` or `getMutual`. The links are then the latest. The entity data in each is still a copy, which can lag the entity by a moment.
 
@@ -443,7 +443,7 @@ const {
 
 When the list `useMutuals` fills for the same pair holds the relationship, `useMutual` shows it from there, with no request of its own unless `forceFetch` or `refetchAfterMs` asks for one. Otherwise it reads the relationship on its own and keeps it beside the list, where `useMutuals` doesn't show it. Its read time for `refetchAfterMs` is then its own: reading the list doesn't count.
 
-While a `useMutual` is mounted, a refresh of the list's first page doesn't take its relationship away, even one that has moved to a later page. As with a cached entity, it shows what it read until it reads again, with `refetch()`, or with `refetchAfterMs` when mounted again. It goes once the server shows it's gone: a refresh reads the whole list (there's no `lastKey`) and it isn't there, a read of it answers `404`, or the relationship or its entity was deleted, by this client or a live update. Once no `useMutual` shows it, the next refresh of the list's first page drops it, as it drops pages loaded with `listMore()`, so a `useMutual` mounted after that reads it again.
+While a `useMutual` is mounted, a refresh of the list's first page doesn't take its relationship away, even one that has moved to a later page. As with a cached entity, it shows what it read until it reads again, with `refetch()`, or with `refetchAfterMs` when mounted again. It goes once the server shows it's gone: a refresh reads the whole list (there's no `lastKey`) and it isn't there, or the relationship or its entity was deleted, by this client or a live update. One kept on its own also goes when a read of it answers `404`. One shown from the list stays then, as the list does. A list read with `params` or `customUrl` is stored under the same key, so its first page with no `lastKey` counts as the whole list. Once no `useMutual` shows it, the next refresh of the list's first page drops it, as it drops pages loaded with `listMore()`, so a `useMutual` mounted after that reads it again.
 
 ### `useTaggedEntities`
 

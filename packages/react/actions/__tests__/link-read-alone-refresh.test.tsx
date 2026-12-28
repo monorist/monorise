@@ -336,6 +336,62 @@ describe('a relationship useMutual shows, when its list refreshes', () => {
     });
   });
 
+  it('is read once when due while a refresh that lists it runs', async () => {
+    const h = makeHarness(teamIds(1, 40));
+    const list = h.useList();
+    await settle();
+    h.useOne('t30');
+    await settle();
+    await pass(10_000);
+    // It has moved onto page one.
+    h.server.ids = ['t30', ...h.server.ids.filter((id) => id !== 't30')];
+    let release!: () => void;
+    h.server.holdList = new Promise((resolve) => {
+      release = resolve;
+    });
+    let refresh: Promise<unknown> | undefined;
+    act(() => {
+      refresh = list.result.current.refetch?.();
+    });
+
+    const again = h.useOne('t30', { refetchAfterMs: 5_000 });
+    release();
+    await act(async () => {
+      await refresh;
+    });
+    await settle();
+
+    expect(h.listIds(list)[0]).toBe('t30');
+    expect(h.linkReads('t30')).toBe(1);
+    expect(again.hook.result.current.mutual?.entityId).toBe('t30');
+  });
+
+  it('is read when due while a refresh that leaves it out runs', async () => {
+    const h = makeHarness(teamIds(1, 40));
+    const list = h.useList();
+    await settle();
+    h.useOne('t30');
+    await settle();
+    await pass(10_000);
+    let release!: () => void;
+    h.server.holdList = new Promise((resolve) => {
+      release = resolve;
+    });
+    let refresh: Promise<unknown> | undefined;
+    act(() => {
+      refresh = list.result.current.refetch?.();
+    });
+
+    h.useOne('t30', { refetchAfterMs: 5_000 });
+    release();
+    await act(async () => {
+      await refresh;
+    });
+    await settle();
+
+    expect(h.linkReads('t30')).toBe(2);
+  });
+
   it('is read again when mounted after its list refreshed', async () => {
     const h = makeHarness(teamIds(1, 40));
     const list = h.useList();
@@ -561,6 +617,53 @@ describe('a relationship useMutual shows, when its list refreshes', () => {
     expect(one.hook.result.current.mutual).toBeUndefined();
     expect(h.listIds(list)).toEqual(teamIds(1, 20));
   });
+});
+
+describe('a local change to a relationship read on its own', () => {
+  const change = {
+    upsertLocalMutual: (h: ReturnType<typeof makeHarness>) =>
+      h.actions.upsertLocalMutual(USER, TEAM, 'u1', 't30', {
+        role: 'captain',
+      } as never),
+    createLocalMutual: (h: ReturnType<typeof makeHarness>) =>
+      h.actions.createLocalMutual(
+        USER,
+        TEAM,
+        'u1',
+        't30',
+        { role: 'captain' } as never,
+        { name: 't30' },
+      ),
+  };
+
+  it.each([
+    ['upsertLocalMutual', 'with no list loaded', false],
+    ['upsertLocalMutual', 'beyond the pages its list read', true],
+    ['createLocalMutual', 'with no list loaded', false],
+    ['createLocalMutual', 'beyond the pages its list read', true],
+  ] as const)(
+    '%s keeps its ID and times, %s',
+    async (action, _case, withList) => {
+      const h = makeHarness(teamIds(1, 40));
+      if (withList) h.useList();
+      const one = h.useOne('t30');
+      await settle();
+      expect(one.hook.result.current.mutual?.createdAt).toBe(T1);
+
+      await act(async () => {
+        await change[action](h);
+      });
+
+      const shown = one.hook.result.current.mutual;
+      expect(shown?.mutualData).toEqual({ role: 'captain' });
+      expect(shown).toMatchObject({
+        mutualId: 'm-t30',
+        createdAt: T1,
+        updatedAt: T1,
+        mutualUpdatedAt: T1,
+      });
+    },
+  );
 });
 
 describe('useMutuals, beside relationships read on their own', () => {
