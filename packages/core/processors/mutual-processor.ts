@@ -20,6 +20,12 @@ import {
 } from '../helpers/entity-config';
 import { linkRules, relationLinkData } from '../services/link-data';
 import { refreshNewLinks } from '../services/refresh-new-links';
+import {
+  GUARD_ATTEMPTS,
+  assertChange,
+  guardConflict,
+  planGuardedChange,
+} from '../services/rule-guard';
 import type { DependencyContainer } from '../services/DependencyContainer';
 import { EVENT } from '../types/event';
 import { forLog, jsonForLog } from '../helpers/debug';
@@ -51,6 +57,10 @@ const isConditionFailed = (err: unknown) =>
   !!err.CancellationReasons?.some(
     ({ Code }) => Code === 'ConditionalCheckFailed',
   );
+
+const isLinkNotFound = (err: unknown) =>
+  err instanceof StandardError &&
+  err.code === StandardErrorCode.MUTUAL_NOT_FOUND;
 
 // An entity the event names doesn't exist, so no retry can link it: there's
 // nothing left to do for it, as for an event that arrives out of order.
@@ -433,6 +443,100 @@ export const handler =
             },
           );
 
+          // Gives a kept link what the relation's `data` makes of it. When
+          // the link is also stored as an entity, that entity's rules are
+          // checked on the link as read, and the write holds only while it
+          // stays so: one changed meanwhile is read and checked again.
+          const updateKeptLink = async (
+            id: string,
+            read?: { mutualData?: unknown; mutualUpdatedAt?: string },
+          ) => {
+            let kept = read;
+            for (let attempt = 1; ; attempt++) {
+              const current = kept?.mutualData as
+                | Record<string, unknown>
+                | undefined;
+              // `{}` changes nothing: a relation with no data of its own, for a
+              // link the body sent none for.
+              const storedMutualData = rules.parsePatch(
+                linkData(id, current),
+                'server',
+              );
+
+              // A link that keeps its data isn't written, unless the other
+              // side edits it too: then it gets this event's mutualUpdatedAt,
+              // which stops an older event of theirs that arrives late from
+              // deleting it. updateMutual writes only the keys it's given.
+              const unchanged = Object.entries(storedMutualData).every(
+                ([key, value]) => isDeepStrictEqual(value, current?.[key]),
+              );
+              if (unchanged && !otherSideEdits) return;
+
+              const change =
+                rules.asEntity && !unchanged
+                  ? planGuardedChange(
+                      rules.asEntity,
+                      'update',
+                      storedMutualData,
+                      {
+                        allowImmutable: true,
+                      },
+                    )
+                  : undefined;
+              if (change) assertChange(change, current);
+              const guardedAt = change?.needs.length
+                ? kept?.mutualUpdatedAt
+                : undefined;
+
+              try {
+                await mutualRepository.updateMutual(
+                  byEntityType,
+                  byEntityId,
+                  entityType,
+                  id,
+                  {
+                    mutualData: storedMutualData,
+                    mutualUpdatedAt: publishedAt,
+                  },
+                  {
+                    ConditionExpression: `attribute_exists(PK) AND #mutualUpdatedAt < :publishedAt${
+                      guardedAt ? ' AND #mutualUpdatedAt = :guardedAt' : ''
+                    }`,
+                    ExpressionAttributeNames: {
+                      '#mutualUpdatedAt': 'mutualUpdatedAt',
+                    },
+                    ExpressionAttributeValues: {
+                      ':publishedAt': { S: publishedAt },
+                      ...(guardedAt && { ':guardedAt': { S: guardedAt } }),
+                    },
+                  },
+                );
+                return;
+              } catch (err) {
+                if (!guardedAt) throw err;
+                if (!isConditionFailed(err) && !isLinkNotFound(err)) throw err;
+                const latest = await mutualRepository
+                  .getMutual(byEntityType, byEntityId, entityType, id, {
+                    consistentRead: true,
+                  })
+                  .catch((readErr) => {
+                    if (
+                      readErr instanceof StandardError &&
+                      readErr.code === StandardErrorCode.MUTUAL_IS_UNDEFINED
+                    ) {
+                      return undefined;
+                    }
+                    throw readErr;
+                  });
+                const latestAt = latest?.mutualUpdatedAt;
+                // Gone, or written by something newer than this event.
+                if (!latestAt || latestAt >= publishedAt) throw err;
+                if (attempt === GUARD_ATTEMPTS) throw guardConflict(err);
+                kept = latest;
+              }
+            }
+          };
+
           const updateEntities = await processEntities(
             toUpdateEntityIds,
             async (id) => {
@@ -461,43 +565,7 @@ export const handler =
                 return;
               }
 
-              // `{}` changes nothing: a relation with no data of its own, for a
-              // link the body sent none for.
-              const storedMutualData = rules.parsePatch(
-                linkData(id, kept?.mutualData as Record<string, unknown>),
-                'server',
-              );
-
-              // A link that keeps its data isn't written, unless the other
-              // side edits it too: then it gets this event's mutualUpdatedAt,
-              // which stops an older event of theirs that arrives late from
-              // deleting it. updateMutual writes only the keys it's given.
-              const unchanged = Object.entries(storedMutualData).every(
-                ([key, value]) =>
-                  isDeepStrictEqual(value, kept?.mutualData?.[key]),
-              );
-              if (unchanged && !otherSideEdits) return;
-
-              await mutualRepository.updateMutual(
-                byEntityType,
-                byEntityId,
-                entityType,
-                id,
-                {
-                  mutualData: storedMutualData,
-                  mutualUpdatedAt: publishedAt,
-                },
-                {
-                  ConditionExpression:
-                    'attribute_exists(PK) AND #mutualUpdatedAt < :publishedAt',
-                  ExpressionAttributeNames: {
-                    '#mutualUpdatedAt': 'mutualUpdatedAt',
-                  },
-                  ExpressionAttributeValues: {
-                    ':publishedAt': { S: publishedAt },
-                  },
-                },
-              );
+              await updateKeptLink(id, kept);
             },
           );
 
@@ -521,8 +589,7 @@ export const handler =
                 !(
                   isConditionFailed(res.reason) ||
                   res.reason instanceof EntityGone ||
-                  (res.reason instanceof StandardError &&
-                    res.reason.code === StandardErrorCode.MUTUAL_NOT_FOUND)
+                  isLinkNotFound(res.reason)
                 ),
             )
           ) {

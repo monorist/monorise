@@ -836,6 +836,88 @@ describe('mutual-processor handler — links the update keeps', () => {
     expect(mutualRepository.updateMutual).not.toHaveBeenCalled();
   });
 
+  describe('stored as an entity with rules', () => {
+    const asEnrollment = defineLink({
+      name: 'student-course',
+      between: ['student', 'course'],
+      asEntity: 'enrollment',
+    });
+    const enrollment = defineEntity('enrollment', {
+      fields: { role: z.string(), grade: z.string().optional() },
+      rules: {
+        auditorsHaveNoGrade: {
+          fields: ['role', 'grade'],
+          check: ({ role, grade }) => role !== 'auditor' || !grade,
+          message: "An auditor can't have a grade",
+        },
+      },
+    });
+    const build = (grade?: string) =>
+      buildContainer(asEnrollment, {
+        data: () => ({ role: 'auditor' }),
+        asEntityConfig: enrollment,
+        listEntitiesByEntity: vi.fn().mockResolvedValue({
+          items: [stored('a', { role: 'student', ...(grade && { grade }) })],
+        }),
+      });
+    const lost = new StandardError(
+      StandardErrorCode.MUTUAL_NOT_FOUND,
+      'Mutual not found',
+    );
+
+    it('writes nothing, and fails the event, when a rule of it breaks', async () => {
+      const { container, mutualRepository } = build('B');
+      const result = await handler(container)(buildEvent({ mutualIds: ['a'] }));
+
+      expect(result.batchItemFailures).toHaveLength(1);
+      expect(mutualRepository.updateMutual).not.toHaveBeenCalled();
+    });
+
+    it('writes only while the link stays as it was checked', async () => {
+      const { container, mutualRepository } = build();
+      const result = await handler(container)(buildEvent({ mutualIds: ['a'] }));
+
+      expect(result.batchItemFailures).toHaveLength(0);
+      const [, , , , , opts] = mutualRepository.updateMutual.mock.calls[0];
+      expect(opts.ConditionExpression).toContain(
+        '#mutualUpdatedAt = :guardedAt',
+      );
+      expect(opts.ExpressionAttributeValues[':guardedAt']).toEqual({
+        S: '2025-08-01T00:00:00.000Z',
+      });
+    });
+
+    it('checks a link changed meanwhile again', async () => {
+      const { container, mutualRepository } = build();
+      mutualRepository.updateMutual.mockRejectedValueOnce(lost);
+      const getMutual = vi.fn().mockResolvedValue({
+        ...stored('a', { role: 'student', grade: 'B' }),
+        mutualUpdatedAt: '2025-09-01T00:00:00.000Z',
+      });
+      Object.assign(mutualRepository, { getMutual });
+      const result = await handler(container)(buildEvent({ mutualIds: ['a'] }));
+
+      expect(getMutual).toHaveBeenCalledTimes(1);
+      expect(mutualRepository.updateMutual).toHaveBeenCalledTimes(1);
+      expect(result.batchItemFailures).toHaveLength(1);
+    });
+
+    it('leaves a link written by something newer alone', async () => {
+      const { container, mutualRepository } = build();
+      mutualRepository.updateMutual.mockRejectedValueOnce(lost);
+      Object.assign(mutualRepository, {
+        getMutual: vi.fn().mockResolvedValue({
+          ...stored('a', { role: 'student' }),
+          mutualUpdatedAt: '2026-02-01T00:00:00.000Z',
+        }),
+      });
+      const result = await handler(container)(buildEvent({ mutualIds: ['a'] }));
+
+      expect(result.batchItemFailures).toHaveLength(0);
+      expect(mutualRepository.updateMutual).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('gives the processor each kept link as stored, so it can keep its data', async () => {
     const data = vi.fn(({ current }: LinkData) =>
       current?.role ? current : { role: 'student' },
