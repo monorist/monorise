@@ -1,3 +1,5 @@
+import type { EntityConfigs } from '../helpers/entity-config';
+import { withDefaults } from '../helpers/stored-defaults';
 import type {
   AttributeValue,
   DynamoDB,
@@ -125,6 +127,7 @@ export class TagRepository extends Repository {
   constructor(
     private readonly TABLE_NAME: string,
     private readonly dynamodbClient: DynamoDB,
+    private readonly EntityConfig?: EntityConfigs,
   ) {
     super();
   }
@@ -478,7 +481,9 @@ export class TagRepository extends Repository {
     );
 
     return {
-      items: (items || []).map(Entity.fromItem<T>),
+      items: (items || []).map((item) =>
+        withDefaults(this.EntityConfig, Entity.fromItem<T>(item)),
+      ),
       totalCount: items.length,
       lastKey,
     };

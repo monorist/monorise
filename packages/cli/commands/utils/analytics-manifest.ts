@@ -2,18 +2,23 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
+import type { AnyEntity, Link, Relation } from '@monorise/base';
+import { linkFields } from './link-fields';
+
+// The parts of a zod schema read here.
 type ZodSchema = {
-  _def?: {
-    typeName?: string;
-    innerType?: ZodSchema;
-    schema?: ZodSchema;
-    type?: ZodSchema;
-    effect?: { type?: string };
-    values?: Record<string, unknown>;
-    value?: unknown;
-    checks?: { kind?: string }[];
+  _zod: {
+    def: {
+      type?: string;
+      innerType?: ZodSchema;
+      in?: ZodSchema;
+      out?: ZodSchema;
+      entries?: Record<string, unknown>;
+      values?: unknown[];
+      checks?: { _zod: { def: { format?: string } } }[];
+      format?: string;
+    };
   };
-  shape?: Record<string, ZodSchema>;
 };
 
 export type AnalyticsColumn = {
@@ -54,22 +59,7 @@ export type AnalyticsManifest = {
   removedColumns?: Record<string, AnalyticsColumn[]>;
 };
 
-export type AnalyticsConfig = {
-  name: string;
-  finalSchema: ZodSchema;
-  mutual?: {
-    mutualFields?: Record<
-      string,
-      { entityType: string; mutual?: AnalyticsMutual }
-    >;
-  };
-};
-
-type AnalyticsMutual = {
-  name?: string;
-  entities?: [string, string];
-  mutualDataSchema: ZodSchema;
-};
+export type AnalyticsConfig = AnyEntity;
 
 const lowerKebabCase = /^[a-z]+(?:-[a-z]+)*$/;
 
@@ -82,88 +72,69 @@ export function normalizeSqlIdentifier(name: string): string {
   return /^[a-z_]/.test(normalized) ? normalized : `_${normalized}`;
 }
 
-function athenaType(schema: ZodSchema, path: string): AnalyticsColumn['type'] {
-  let current = schema;
-  for (;;) {
-    const typeName = current._def?.typeName;
-    if (typeName === 'ZodEffects') {
-      // Refinements do not change the persisted shape. Transforms can, so retain
-      // their value as JSON instead of inferring an incorrect scalar type.
-      if (current._def?.effect?.type !== 'refinement') return 'json';
-      if (!current._def.schema) return 'json';
-      current = current._def.schema;
-      continue;
-    }
-    if (
-      typeName === 'ZodOptional' ||
-      typeName === 'ZodNullable' ||
-      typeName === 'ZodDefault' ||
-      typeName === 'ZodCatch' ||
-      typeName === 'ZodReadonly'
-    ) {
-      if (!current._def?.innerType) return 'json';
-      current = current._def.innerType;
-      continue;
-    }
-    if (typeName === 'ZodBranded') {
-      if (!current._def?.type) return 'json';
-      current = current._def.type;
-      continue;
-    }
-    break;
+// Types whose value is stored as their inner type's is.
+const WRAPPERS = new Set([
+  'optional',
+  'nullable',
+  'default',
+  'prefault',
+  'catch',
+  'readonly',
+  'nonoptional',
+]);
+
+const typeOfValues = (values: unknown[]): AnalyticsColumn['type'] => {
+  if (values.every((value) => typeof value === 'string')) return 'string';
+  if (values.every((value) => typeof value === 'number')) return 'double';
+  if (values.every((value) => typeof value === 'boolean')) return 'boolean';
+  return 'json';
+};
+
+function athenaType(schema: ZodSchema): AnalyticsColumn['type'] {
+  let { def } = schema._zod;
+  while (WRAPPERS.has(def.type ?? '')) {
+    if (!def.innerType) return 'json';
+    def = def.innerType._zod.def;
   }
 
-  switch (current._def?.typeName) {
-    case 'ZodString':
-      return current._def.checks?.some((check) => check.kind === 'datetime')
+  switch (def.type) {
+    case 'string':
+      // `z.iso.datetime()` is a check itself; `z.string().datetime()` holds one.
+      return [def, ...(def.checks ?? []).map(({ _zod }) => _zod.def)].some(
+        ({ format }) => format === 'datetime',
+      )
         ? 'timestamp'
         : 'string';
-    case 'ZodNumber':
-      return 'double';
-    case 'ZodBoolean':
-      return 'boolean';
-    case 'ZodDate':
-      return 'timestamp';
-    case 'ZodEnum':
+    case 'template_literal':
       return 'string';
-    case 'ZodNativeEnum': {
-      const values = current._def.values ?? {};
-      const validValues = Object.keys(values)
-        .filter((key) => typeof values[String(values[key])] !== 'number')
-        .map((key) => values[key]);
-      if (validValues.every((value) => typeof value === 'string')) return 'string';
-      if (validValues.every((value) => typeof value === 'number')) return 'double';
-      return 'json';
+    case 'number':
+      return 'double';
+    case 'boolean':
+      return 'boolean';
+    case 'enum': {
+      const entries = def.entries ?? {};
+      // A numeric TypeScript enum maps its values back to its names too.
+      return typeOfValues(
+        Object.keys(entries)
+          .filter((key) => typeof entries[String(entries[key])] !== 'number')
+          .map((key) => entries[key]),
+      );
     }
-    case 'ZodLiteral':
-      return typeof current._def.value === 'string'
-        ? 'string'
-        : typeof current._def.value === 'number'
-          ? 'double'
-          : typeof current._def.value === 'boolean'
-            ? 'boolean'
-            : 'json';
-    case 'ZodArray':
-    case 'ZodObject':
-      return 'json';
+    case 'literal':
+      return typeOfValues(def.values ?? []);
     default:
-      // Keep every valid Zod field queryable without assigning an unsafe type.
+      // Every field stays queryable, without a type its values may not have:
+      // a transform's result, for one, isn't known.
       return 'json';
   }
 }
 
-function columns(schema: ZodSchema, path: string): AnalyticsColumn[] {
-  let objectSchema = schema;
-  // Entity effects commonly add superRefine validation around the final object.
-  while (!objectSchema.shape && objectSchema._def?.typeName === 'ZodEffects') {
-    const innerSchema = objectSchema._def.schema;
-    if (!innerSchema) break;
-    objectSchema = innerSchema;
-  }
-  if (!objectSchema.shape) return [];
-
+function columns(
+  fields: Record<string, ZodSchema>,
+  path: string,
+): AnalyticsColumn[] {
   const names = new Map<string, string>();
-  return Object.entries(objectSchema.shape).map(([sourceName, field]) => {
+  return Object.entries(fields).map(([sourceName, field]) => {
     const name = normalizeSqlIdentifier(sourceName);
     const existing = names.get(name);
     if (existing) {
@@ -175,7 +146,7 @@ function columns(schema: ZodSchema, path: string): AnalyticsColumn[] {
     return {
       name,
       sourceName,
-      type: athenaType(field, `${path}.${sourceName}`),
+      type: athenaType(field),
     };
   });
 }
@@ -190,12 +161,10 @@ function endpoints(entities: [string, string]): AnalyticsEndpoint[] {
     ];
   }
 
-  return [first, second]
-    .sort()
-    .map((entityName) => ({
-      entityName,
-      column: `${normalizeSqlIdentifier(entityName)}_id`,
-    }));
+  return [first, second].sort().map((entityName) => ({
+    entityName,
+    column: `${normalizeSqlIdentifier(entityName)}_id`,
+  }));
 }
 
 function fingerprint(datasets: AnalyticsDataset[]): string {
@@ -280,7 +249,8 @@ export function validateSchemaEvolution(
     const stillRemoved = removed.filter(
       (old) => !nextDataset.columns.some((column) => column.name === old.name),
     );
-    if (stillRemoved.length) removedColumns[nextDataset.identifier] = stillRemoved;
+    if (stillRemoved.length)
+      removedColumns[nextDataset.identifier] = stillRemoved;
     else delete removedColumns[nextDataset.identifier];
   }
   return { warnings, removedColumns };
@@ -290,7 +260,10 @@ export function writeAnalyticsManifest(
   monoriseOutputDir: string,
   configs: AnalyticsConfig[],
 ): void {
-  const analyticsManifestPath = path.join(monoriseOutputDir, 'analytics-manifest.json');
+  const analyticsManifestPath = path.join(
+    monoriseOutputDir,
+    'analytics-manifest.json',
+  );
   const manifest = createAnalyticsManifest(configs);
   if (manifest.unnamedMutuals.length) {
     console.warn(
@@ -302,7 +275,9 @@ export function writeAnalyticsManifest(
   let removedColumns: Record<string, AnalyticsColumn[]> = {};
   if (fs.existsSync(analyticsManifestPath)) {
     const evolution = validateSchemaEvolution(
-      JSON.parse(fs.readFileSync(analyticsManifestPath, 'utf8')) as AnalyticsManifest,
+      JSON.parse(
+        fs.readFileSync(analyticsManifestPath, 'utf8'),
+      ) as AnalyticsManifest,
       manifest,
     );
     for (const warning of evolution.warnings) console.warn(warning);
@@ -311,7 +286,10 @@ export function writeAnalyticsManifest(
   const written: AnalyticsManifest = Object.keys(removedColumns).length
     ? { ...manifest, removedColumns }
     : manifest;
-  fs.writeFileSync(analyticsManifestPath, `${JSON.stringify(written, null, 2)}\n`);
+  fs.writeFileSync(
+    analyticsManifestPath,
+    `${JSON.stringify(written, null, 2)}\n`,
+  );
 }
 
 export function createAnalyticsManifest(
@@ -320,13 +298,16 @@ export function createAnalyticsManifest(
   const datasets: AnalyticsDataset[] = [];
   const unnamedMutuals = new Set<string>();
   const identifiers = new Map<string, string>();
-  const mutuals = new Set<AnalyticsMutual>();
+  const links = new Set<Link>();
+  const entities = Object.fromEntries(
+    configs.map((config) => [config.name, config]),
+  );
   const mutualPairs = new Map<string, string>();
 
   const addDataset = (
     kind: AnalyticsDataset['kind'],
     name: string,
-    schema: ZodSchema,
+    fields: unknown,
     mutualEntities?: [string, string],
   ) => {
     if (!lowerKebabCase.test(name)) {
@@ -345,7 +326,10 @@ export function createAnalyticsManifest(
     const idColumn = `${identifier}_id`;
     const datasetEndpoints =
       kind === 'mutual' && mutualEntities ? endpoints(mutualEntities) : [];
-    const datasetColumns = columns(schema, `${kind} ${name}`);
+    const datasetColumns = columns(
+      fields as Record<string, ZodSchema>,
+      `${kind} ${name}`,
+    );
     const reservedNames = new Set([
       idColumn,
       ...datasetEndpoints.map((endpoint) => endpoint.column),
@@ -380,30 +364,26 @@ export function createAnalyticsManifest(
   };
 
   for (const config of configs) {
-    addDataset('entity', config.name, config.finalSchema);
-    for (const field of Object.values(config.mutual?.mutualFields ?? {})) {
-      const mutual = field.mutual;
-      if (!mutual?.name) {
-        unnamedMutuals.add(`${config.name}.${field.entityType}`);
+    addDataset('entity', config.name, config.fields);
+    for (const { target, link } of Object.values(
+      config.relations as Record<string, Relation>,
+    )) {
+      if (!link) {
+        unnamedMutuals.add(`${config.name}.${target}`);
         continue;
       }
-      if (mutuals.has(mutual)) continue;
-      mutuals.add(mutual);
-      const entities: [string, string] = mutual.entities ?? [config.name, field.entityType];
-      const pair = [...entities].sort().join('::');
+      if (links.has(link)) continue;
+      links.add(link);
+      const between = [...link.between] as [string, string];
+      const pair = [...between].sort().join('::');
       const existing = mutualPairs.get(pair);
       if (existing) {
         throw new Error(
-          `Analytics mutual ${mutual.name} conflicts with ${existing}: both use the ${pair} entity pair.`,
+          `Analytics mutual ${link.name} conflicts with ${existing}: both use the ${pair} entity pair.`,
         );
       }
-      mutualPairs.set(pair, mutual.name);
-      addDataset(
-        'mutual',
-        mutual.name,
-        mutual.mutualDataSchema,
-        entities,
-      );
+      mutualPairs.set(pair, link.name);
+      addDataset('mutual', link.name, linkFields(link, entities), between);
     }
   }
 

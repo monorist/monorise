@@ -24,9 +24,9 @@ function makeFixtureDir() {
   return root;
 }
 
-// base's utils, not its index: the index imports types as values, which tsx
+// base's own files, not its index: the index imports types as values, which tsx
 // rejects at runtime.
-const BASE_UTILS = '../../../../base/utils';
+const BASE_ENTITY = '../../../../base/entity/define';
 const BASE_POLICY_UTILS = '../../../../base/utils/api-key-policy';
 
 function writeGeneratedConfig(root: string) {
@@ -35,12 +35,10 @@ function writeGeneratedConfig(root: string) {
     configPath,
     `
     import { z } from 'zod';
-    import { createEntityConfig } from '${BASE_UTILS}';
-    const course = createEntityConfig({
-      name: 'course',
+    import { defineEntity } from '${BASE_ENTITY}';
+    const course = defineEntity('course', {
       displayName: 'Course',
-      baseSchema: z.object({ title: z.string() }).partial(),
-      createSchema: z.object({ title: z.string() }),
+      fields: { title: z.string() },
     });
     export default { EntityConfig: { course } };
     `,

@@ -165,7 +165,7 @@ export class MutualService {
       createdAt?: string;
     }> =>
       entitiesInTransaction?.get(entityInTransactionKey(type, id)) ??
-      this.entityRepository.getEntity(type, id);
+      this.entityRepository.getEntity(type, id, { raw: true });
     const [byEntity, linkedEntity] = await Promise.all([
       readEntity(byEntityType, byEntityId),
       readEntity(entityType, entityId),

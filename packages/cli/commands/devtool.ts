@@ -1,3 +1,4 @@
+import type { AnyEntity } from '@monorise/base';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -71,7 +72,7 @@ async function loadProject(rootPath?: string): Promise<{
       !file.endsWith('.d.ts') &&
       !/^index\./.test(file),
   );
-  const entities: DevtoolEntity[] = [];
+  const configs: Record<string, AnyEntity> = {};
 
   for (const file of configFiles) {
     const module = await importModule(path.join(configDir, file));
@@ -80,8 +81,16 @@ async function loadProject(rootPath?: string): Promise<{
         `${path.relative(root, path.join(configDir, file))} must default export an entity config.`,
       );
     }
-    entities.push(entityMetadata(module.default));
+    if (typeof module.default.fields !== 'object') {
+      throw new Error(
+        `${path.relative(root, path.join(configDir, file))} must export what defineEntity() returns.`,
+      );
+    }
+    configs[module.default.name] = module.default;
   }
+  const entities: DevtoolEntity[] = Object.values(configs).map((entity) =>
+    entityMetadata(entity, configs),
+  );
 
   entities.sort((left, right) =>
     left.displayName.localeCompare(right.displayName),

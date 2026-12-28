@@ -115,7 +115,12 @@ const policies = {
 };
 const API_KEYS = JSON.stringify({ full: ['server'], app: ['client'] });
 const app = new Hono()
-  .use(createApiKeyAuth(parseApiKeys(API_KEYS, ['full', 'app']), policies as never))
+  .use(
+    createApiKeyAuth(
+      parseApiKeys(API_KEYS, ['full', 'app']),
+      policies as never,
+    ),
+  )
   .route('/', setupCommonRoutes(container));
 
 const send = async (
@@ -368,6 +373,40 @@ describe('an adjustment', () => {
     const stored = await read(id);
     expect(answers.filter(({ status }) => status === 200)).toHaveLength(1);
     expect(stored.sold).toBe(2);
+  });
+});
+
+describe('an entity stored before a field was added', () => {
+  it('has its default wherever it is read, and is not written with it', async () => {
+    const id = await create();
+    const Key = { PK: { S: `event#${id}` }, SK: { S: '#METADATA#' } };
+    await client.updateItem({
+      TableName: TABLE_NAME,
+      Key,
+      UpdateExpression: 'REMOVE #data.#status',
+      ExpressionAttributeNames: { '#data': 'data', '#status': 'status' },
+    });
+    const stored = async () =>
+      (
+        await client.getItem({
+          TableName: TABLE_NAME,
+          Key,
+          ConsistentRead: true,
+        })
+      ).Item?.data.M ?? {};
+
+    const path = `/entity/event/${id}`;
+    const fetched = await send('client', 'GET', `${path}?latest=true`);
+    expect(fetched.body.data.status).toBe('draft');
+    const patched = await send('client', 'PATCH', path, { title: 'Ball' });
+    expect(patched.body.data).toMatchObject({ title: 'Ball', status: 'draft' });
+    expect(await stored()).not.toHaveProperty('status');
+
+    // A rule's guard compares the raw value.
+    expect(
+      (await send('client', 'PATCH', path, { endsAt: '2026-03-01' })).status,
+    ).toBe(200);
+    expect(await stored()).not.toHaveProperty('status');
   });
 });
 

@@ -1,19 +1,33 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {
+  type Relation,
+  defineEntity,
+  defineLink,
+  relation,
+} from '@monorise/base';
+import * as z from 'zod';
 import { apiKeyTypeDeclarations } from './api-key-types';
 
-const schema = (...fields: string[]) => ({
-  shape: Object.fromEntries(fields.map((field) => [field, {}])),
+const config = (
+  name: string,
+  relations: Record<string, Relation> = {},
+  tags: Record<string, () => []> = {},
+): Parameters<typeof apiKeyTypeDeclarations>[0][number] => ({
+  name,
+  enumKey: name.toUpperCase().replace(/-/g, '_'),
+  config: defineEntity(name, {
+    displayName: name,
+    fields: {},
+    relations,
+    tags,
+  }),
 });
 
 test('apiKeyTypeDeclarations declares tag names, and never for an entity without tags', () => {
   const declarations = apiKeyTypeDeclarations([
-    {
-      name: 'order',
-      enumKey: 'ORDER',
-      config: { tags: [{ name: 'region' }, { name: 'placed-at' }] },
-    },
-    { name: 'user-profile', enumKey: 'USER_PROFILE', config: {} },
+    config('order', {}, { region: () => [], 'placed-at': () => [] }),
+    config('user-profile'),
   ]);
 
   assert.match(
@@ -23,25 +37,19 @@ test('apiKeyTypeDeclarations declares tag names, and never for an entity without
 });
 
 test('apiKeyTypeDeclarations declares mutualData fields for both directions of a configured pair', () => {
+  const enrollment = defineLink({
+    name: 'enrollment',
+    between: ['learner', 'course'],
+    data: z.object({ role: z.string(), appliedAt: z.string() }),
+  });
   const declarations = apiKeyTypeDeclarations([
-    {
-      name: 'learner',
-      enumKey: 'LEARNER',
-      config: {
-        mutual: {
-          mutualFields: {
-            courseIds: {
-              entityType: 'course',
-              mutual: { mutualDataSchema: schema('role', 'appliedAt') },
-            },
-            // No mutual config: free-form mutualData, left untyped.
-            organisationIds: { entityType: 'organisation' },
-          },
-        },
-      },
-    },
-    { name: 'course', enumKey: 'COURSE', config: {} },
-    { name: 'organisation', enumKey: 'ORGANISATION', config: {} },
+    config('learner', {
+      courseIds: relation(enrollment),
+      // A plain relation has no data.
+      organisationIds: relation('organisation'),
+    }),
+    config('course'),
+    config('organisation'),
   ]);
 
   assert.match(
@@ -51,64 +59,17 @@ test('apiKeyTypeDeclarations declares mutualData fields for both directions of a
   assert.doesNotMatch(declarations, /ORGANISATION\]: \{/);
 });
 
-test("apiKeyTypeDeclarations prefers each side's own mutual config for its direction", () => {
-  const declarations = apiKeyTypeDeclarations([
-    {
-      name: 'learner',
-      enumKey: 'LEARNER',
-      config: {
-        mutual: {
-          mutualFields: {
-            courseIds: {
-              entityType: 'course',
-              mutual: { mutualDataSchema: schema('role') },
-            },
-          },
-        },
-      },
-    },
-    {
-      name: 'course',
-      enumKey: 'COURSE',
-      config: {
-        mutual: {
-          mutualFields: {
-            learnerIds: {
-              entityType: 'learner',
-              mutual: { mutualDataSchema: schema('seat') },
-            },
-          },
-        },
-      },
-    },
-  ]);
-
-  assert.match(
-    declarations,
-    /\[Entity\.LEARNER\]: \{\n {6}\[Entity\.COURSE\]: "role";/,
-  );
-  assert.match(
-    declarations,
-    /\[Entity\.COURSE\]: \{\n {6}\[Entity\.LEARNER\]: "seat";/,
-  );
-});
-
 test('apiKeyTypeDeclarations skips a relationship to an entity that has no config', () => {
   const declarations = apiKeyTypeDeclarations([
-    {
-      name: 'learner',
-      enumKey: 'LEARNER',
-      config: {
-        mutual: {
-          mutualFields: {
-            ghostIds: {
-              entityType: 'ghost',
-              mutual: { mutualDataSchema: schema('x') },
-            },
-          },
-        },
-      },
-    },
+    config('learner', {
+      ghostIds: relation(
+        defineLink({
+          name: 'haunting',
+          between: ['learner', 'ghost'],
+          data: z.object({ x: z.string() }),
+        }),
+      ),
+    }),
   ]);
 
   assert.doesNotMatch(declarations, /ghost|undefined/i);

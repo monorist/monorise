@@ -1,3 +1,4 @@
+import type { AnyEntity } from '@monorise/base';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -19,6 +20,7 @@ import { detectCombinedPackage } from './detect-package';
 import {
   searchDefaultsDeclaration,
   writeSearchManifest,
+  loadProjectBase,
 } from './search-manifest';
 
 // The one generator for monorise's .monorise files: the shipped CLI
@@ -122,20 +124,17 @@ export default {};
 
   const enumEntries: string[] = [];
   const typeEntries: string[] = [];
+  const nameEntries: string[] = [];
   const schemaMapEntries: string[] = [];
+  const createMapEntries: string[] = [];
+  const updateMapEntries: string[] = [];
   const configEntries: string[] = [];
   const schemaEntries: string[] = [];
   const allowedEntityEntries: string[] = [];
-  const entityWithEmailAuthEntries: string[] = [];
+  const entities: Record<string, AnyEntity> = {};
   const analyticsConfigs: AnalyticsConfig[] = [];
   const apiKeyTypeEntities: Parameters<typeof apiKeyTypeDeclarations>[0] = [];
   const searchConfigs: { name: string; search?: unknown }[] = [];
-
-  // Map of normalized pair key → first seen mutualRef for duplicate detection
-  const seenMutualPairs = new Map<
-    string,
-    { mutualRef: any; file: string; fieldKey: string }
-  >();
 
   const relativePathToConfigDir = path.relative(monoriseOutputDir, configDir);
   const importPathPrefix = relativePathToConfigDir
@@ -165,7 +164,13 @@ export default {};
         `Duplicate name found: ${config.name} in ${file} and ${firstFile}`,
       );
     }
+    if (typeof config.fields !== 'object') {
+      throw new Error(
+        `${file} must export what defineEntity() returns. Configs made with createEntityConfig() are from before monorise 2.0: run \`npx monorise codemod\` to convert them.`,
+      );
+    }
     names.set(config.name, file);
+    entities[config.name] = config;
     analyticsConfigs.push(config as AnalyticsConfig);
     searchConfigs.push(config);
 
@@ -180,117 +185,33 @@ export default {};
 
     const enumKey = config.name.toUpperCase().replace(/-/g, '_');
     enumEntries.push(`${enumKey} = '${config.name}'`);
+    const typeName = kebabToPascal(config.name);
     typeEntries.push(
-      `export type ${kebabToPascal(config.name)}Type = z.infer<(typeof ${variableName})['finalSchema']>;`,
+      `export type ${typeName}Type = EntityData<typeof ${variableName}>;`,
     );
-    schemaMapEntries.push(
-      `[Entity.${enumKey}]: ${kebabToPascal(config.name)}Type;`,
+    nameEntries.push(`'${config.name}': true;`);
+    schemaMapEntries.push(`[Entity.${enumKey}]: ${typeName}Type;`);
+    createMapEntries.push(
+      `[Entity.${enumKey}]: EntityCreate<typeof ${variableName}>;`,
+    );
+    updateMapEntries.push(
+      `[Entity.${enumKey}]: EntityUpdate<typeof ${variableName}>;`,
     );
 
     configEntries.push(`[Entity.${enumKey}]: ${variableName},`);
-    schemaEntries.push(`[Entity.${enumKey}]: ${variableName}.finalSchema,`);
+    schemaEntries.push(`[Entity.${enumKey}]: deriveSchemas(${variableName}),`);
 
     allowedEntityEntries.push(`Entity.${enumKey}`);
     apiKeyTypeEntities.push({ name: config.name, enumKey, config });
+  }
 
-    if (config.authMethod?.email) {
-      entityWithEmailAuthEntries.push(`Entity.${enumKey}`);
-    }
-
-    // Check each mutual config, and the pairs they're wired for
-    if (config.mutual?.mutualFields) {
-      for (const [fieldKey, fieldConfig] of Object.entries(
-        config.mutual.mutualFields,
-      ) as [string, any][]) {
-        // Entered whenever there's something to validate: either a `mutualDataSchema` (the
-        // common case) or an `asEntity` (which — when the config was actually built through
-        // createMutualConfig — always implies a derived `mutualDataSchema` too, but a hand-rolled
-        // config bypassing the factory could set `asEntity` alone). Gating on `mutualDataSchema`
-        // alone (as before) let exactly that hand-rolled shape — `asEntity` set,
-        // `mutualDataSchema` entirely omitted — skip this whole block silently, with no
-        // build-time error. The check immediately below closes that gap.
-        if (
-          fieldConfig.mutual?.mutualDataSchema ||
-          fieldConfig.mutual?.asEntity
-        ) {
-          const targetName = fieldConfig.entityType as string;
-
-          // A hand-rolled `MutualConfig` object (bypassing `createMutualConfig`) can set
-          // `asEntity` while leaving `mutualDataSchema` out entirely — not merely mismatched,
-          // just absent. `createMutualConfig` itself always derives and populates
-          // `mutualDataSchema` from `asEntity.finalSchema` when `asEntity` is set, so a config
-          // reaching here with `asEntity` but no `mutualDataSchema` could only have been built by
-          // hand. Every check below assumes `mutualDataSchema` exists, so this must fire before
-          // any of them run.
-          if (
-            fieldConfig.mutual.asEntity &&
-            !fieldConfig.mutual.mutualDataSchema
-          ) {
-            throw new Error(
-              `Mutual config has 'asEntity' set but 'mutualDataSchema' is missing in ${file} ` +
-                `(field: ${fieldKey}): when built through createMutualConfig, mutualDataSchema is ` +
-                `always derived automatically from asEntity.finalSchema. This config was built by ` +
-                `hand, bypassing that factory — use createMutualConfig instead of constructing the ` +
-                `MutualConfig object directly.`,
-            );
-          }
-
-          // `asEntity` and an independently-authored `mutualDataSchema` are mutually
-          // exclusive (createMutualConfig derives mutualDataSchema from asEntity.finalSchema
-          // when asEntity is set — see packages/base/utils). createMutualConfig itself already
-          // guards this at config-definition time, but that guard only fires when the config
-          // was actually built through the factory — a hand-rolled config object satisfying
-          // the MutualConfig shape without calling createMutualConfig would bypass it, so this
-          // build-time check catches that case too, with file/field context the factory's own
-          // error can't provide (a shared mutual config doesn't know which entity file/field
-          // imported it). Detected by reference: a factory-built config's mutualDataSchema IS
-          // asEntity.finalSchema (same object) whenever asEntity is set — a mismatch means an
-          // independent mutualDataSchema also exists.
-          if (
-            fieldConfig.mutual.asEntity &&
-            fieldConfig.mutual.mutualDataSchema !==
-              fieldConfig.mutual.asEntity.finalSchema
-          ) {
-            throw new Error(
-              `Mutual config has both 'asEntity' and an independently-authored 'mutualDataSchema' ` +
-                `in ${file} (field: ${fieldKey}): when 'asEntity' is set, mutualDataSchema is derived ` +
-                `automatically from asEntity.finalSchema — remove one of them.`,
-            );
-          }
-
-          // Validate declared entities match how the mutual is actually wired,
-          // so the two can't silently drift apart.
-          const declaredEntities = fieldConfig.mutual.entities as
-            | [string, string]
-            | undefined;
-          if (
-            declaredEntities &&
-            [...declaredEntities].sort().join('::') !==
-              [config.name, targetName].sort().join('::')
-          ) {
-            throw new Error(
-              `Mutual config entities mismatch in ${file} (field: ${fieldKey}): ` +
-                `declared entities [${declaredEntities.join(', ')}] but wired as [${config.name}, ${targetName}].`,
-            );
-          }
-
-          // Duplicate detection: normalize pair alphabetically
-          const pairKey = [config.name, targetName].sort().join('::');
-          const existing = seenMutualPairs.get(pairKey);
-          if (existing && existing.mutualRef !== fieldConfig.mutual) {
-            throw new Error(
-              `Conflicting mutual configs for entity pair [${config.name}, ${targetName}]: ` +
-                `found in ${file} (field: ${fieldKey}) and ${existing.file} (field: ${existing.fieldKey}). ` +
-                `Use the same createMutualConfig instance for both sides.`,
-            );
-          }
-          seenMutualPairs.set(pairKey, {
-            mutualRef: fieldConfig.mutual,
-            file,
-            fieldKey,
-          });
-        }
-      }
+  // What one config can't tell on its own, such as a relation to an entity
+  // that doesn't exist.
+  if (files.length) {
+    const { validateEntities } = await loadProjectBase(projectRoot);
+    const errors: string[] = validateEntities(entities);
+    if (errors.length) {
+      throw new Error(`Invalid entity configs:\n  - ${errors.join('\n  - ')}`);
     }
   }
 
@@ -298,6 +219,7 @@ export default {};
   const usesCombinedPackage = detectCombinedPackage(projectRoot);
 
   // Build module augmentation block
+  const baseModule = usesCombinedPackage ? 'monorise/base' : '@monorise/base';
   const augmentationBlock = (moduleName: string) => `
 declare module '${moduleName}' {
   export enum Entity {
@@ -306,19 +228,30 @@ declare module '${moduleName}' {
 
   ${typeEntries.join('\n  ')}
 
+  export interface EntityNames {
+    ${nameEntries.join('\n    ')}
+  }
+
   export interface EntitySchemaMap {
     ${schemaMapEntries.join('\n    ')}
+  }
+
+  export interface EntityCreateMap {
+    ${createMapEntries.join('\n    ')}
+  }
+
+  export interface EntityUpdateMap {
+    ${updateMapEntries.join('\n    ')}
   }
 ${apiKeyTypeDeclarations(apiKeyTypeEntities)}
 }`;
 
   // Augment the correct module based on which package is installed
-  const moduleAugmentations = usesCombinedPackage
-    ? augmentationBlock('monorise/base')
-    : augmentationBlock('@monorise/base');
+  const moduleAugmentations = augmentationBlock(baseModule);
 
   const configOutputContent = `
-import type { z } from 'zod';
+import { deriveSchemas } from '${baseModule}';
+import type { EntityCreate, EntityData, EntityUpdate } from '${baseModule}';
 ${imports.join('\n')}
 
 export enum Entity {
@@ -331,11 +264,20 @@ export interface EntitySchemaMap {
   ${schemaMapEntries.join('\n  ')}
 }
 
+export interface EntityCreateMap {
+  ${createMapEntries.join('\n  ')}
+}
+
+export interface EntityUpdateMap {
+  ${updateMapEntries.join('\n  ')}
+}
+
 const EntityConfig = {
   ${configEntries.join('\n  ')}
 };
 
-const FormSchema = {
+/** Each entity's zod schemas: stored, and one for each kind of write. */
+const Schemas = {
   ${schemaEntries.join('\n  ')}
 };
 
@@ -343,13 +285,13 @@ const AllowedEntityTypes = [
   ${allowedEntityEntries.join(',\n  ')}
 ];
 
-const EmailAuthEnabledEntities: Entity[] = [${entityWithEmailAuthEntries.join(', ')}];
+const EmailAuthEnabledEntities: Entity[] = [];
 
 ${searchDefaultsDeclaration(searchDefaults)}
 
 export {
   EntityConfig,
-  FormSchema,
+  Schemas,
   AllowedEntityTypes,
   EmailAuthEnabledEntities,
   SearchDefaults,
@@ -357,7 +299,7 @@ export {
 
 const config = {
   EntityConfig,
-  FormSchema,
+  Schemas,
   AllowedEntityTypes,
   EmailAuthEnabledEntities,
   SearchDefaults,

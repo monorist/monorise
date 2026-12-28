@@ -134,6 +134,7 @@ export class DependencyContainer {
       this.coreTable,
       this.dynamodbClient,
       this.dbUtils,
+      this.config.EntityConfig,
     );
   }
 
@@ -175,6 +176,7 @@ export class DependencyContainer {
       TagRepository,
       this.coreTable,
       this.dynamodbClient,
+      this.config.EntityConfig,
     );
   }
 

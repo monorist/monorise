@@ -144,8 +144,28 @@ export interface MutualConfig<MD extends z.ZodRawShape = z.ZodRawShape>
   mutualDataSchema: z.ZodObject<MD>;
 }
 
+/**
+ * What each entity takes on a create, by name: its fields apart from the
+ * `serverOnly` ones, and its relations. The CLI augments it from the configs.
+ */
+// biome-ignore lint/suspicious/noEmptyInterface: augmented by the generated config
+export interface EntityCreateMap {}
+
+/** What each entity takes on an update, by name. */
+// biome-ignore lint/suspicious/noEmptyInterface: augmented by the generated config
+export interface EntityUpdateMap {}
+
+/** What a client sends to create an entity. */
 export type DraftEntity<T extends Entity = Entity> =
-  T extends keyof EntitySchemaMap ? EntitySchemaMap[T] : never;
+  T extends keyof EntityCreateMap
+    ? EntityCreateMap[T]
+    : T extends keyof EntitySchemaMap
+      ? EntitySchemaMap[T]
+      : never;
+
+/** What a client sends to update an entity: only what changes. */
+export type EntityPatch<T extends Entity = Entity> =
+  T extends keyof EntityUpdateMap ? EntityUpdateMap[T] : Partial<DraftEntity<T>>;
 
 export type NumericFields<T> = {
   [K in keyof T as T[K] extends number ? K : never]?: number;

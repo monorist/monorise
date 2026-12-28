@@ -3,6 +3,7 @@ import type {
   DynamoDB,
   TransactWriteItem,
 } from '@aws-sdk/client-dynamodb';
+import { adjustStart } from '../helpers/stored-defaults';
 import { TransactionCanceledException } from '@aws-sdk/client-dynamodb';
 import type { EntitySchemaMap, Entity as EntityType } from '@monorise/base';
 import { ulid } from 'ulid';
@@ -998,8 +999,11 @@ export class TransactionService {
         hasTtl || change.needs.length
           ? this.entityRepository.getEntity(op.entityType, op.entityId, {
               consistentRead: true,
+              raw: true,
             })
-          : this.entityRepository.getEntity(op.entityType, op.entityId);
+          : this.entityRepository.getEntity(op.entityType, op.entityId, {
+              raw: true,
+            });
       return storedEntity;
     };
     const guard = await this.checkChange(
@@ -1150,6 +1154,7 @@ export class TransactionService {
         (
           await this.entityRepository.getEntity(op.entityType, op.entityId, {
             consistentRead: true,
+            raw: true,
           })
         ).data as Record<string, unknown>,
     );
@@ -1158,7 +1163,9 @@ export class TransactionService {
       UpdateExpression,
       ExpressionAttributeNames,
       ExpressionAttributeValues,
-    } = this.entityRepository.toAdjustUpdate(op.adjustments);
+    } = this.entityRepository.toAdjustUpdate(op.adjustments, (field) =>
+      adjustStart(config, field),
+    );
 
     // Past any stamp an earlier run of this call lost to.
     const currentDatetime = stampAfter(
@@ -1194,6 +1201,7 @@ export class TransactionService {
           const entity = await this.entityRepository.getEntity(
             op.entityType,
             op.entityId,
+            { raw: true },
           );
           return entity?.data ?? {};
         },

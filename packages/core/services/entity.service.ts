@@ -44,8 +44,12 @@ export class EntityService {
   private readData =
     (entityType: EntityType, entityId: string) =>
     async (opts?: { consistentRead: boolean }) =>
-      (await this.entityRepository.getEntity(entityType, entityId, opts))
-        .data as Record<string, unknown>;
+      (
+        await this.entityRepository.getEntity(entityType, entityId, {
+          ...opts,
+          raw: true,
+        })
+      ).data as Record<string, unknown>;
 
   private assertEmailAvailable = async (
     entityType: EntityType,

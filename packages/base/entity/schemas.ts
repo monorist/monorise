@@ -215,7 +215,7 @@ const hasDefault = (schema: z.ZodType): boolean =>
         ? hasDefault(schema.def.in as z.ZodType)
         : false;
 
-const defaulted = new WeakMap<AnyEntity, [string, z.ZodType][]>();
+const defaulted = new WeakMap<object, [string, z.ZodType][]>();
 
 /**
  * @description Fills in the defaults of fields stored data lacks, as an entity
@@ -225,7 +225,7 @@ const defaulted = new WeakMap<AnyEntity, [string, z.ZodType][]>();
  * different value each time, such as a new ID, reads differently each time.
  */
 export function fillDefaults<T extends Record<string, unknown>>(
-  entity: AnyEntity,
+  entity: { fields: unknown },
   data: T,
 ): T {
   let fields = defaulted.get(entity);

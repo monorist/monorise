@@ -88,7 +88,10 @@ export const handler =
     ) => {
       for (const opts of reads) {
         try {
-          return await entityRepository.getEntity(type, id, opts);
+          return await entityRepository.getEntity(type, id, {
+            ...opts,
+            raw: true,
+          });
         } catch (err) {
           if (
             !(err instanceof StandardError) ||

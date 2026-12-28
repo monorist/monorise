@@ -91,10 +91,8 @@ const create = async (type: EntityType, data: object) =>
   (await container.entityRepository.createEntity(type, data as never))
     .entityId as string;
 const read = async (type: EntityType, id: string) =>
-  (await container.entityRepository.getEntity(type, id)).data as Record<
-    string,
-    unknown
-  >;
+  (await container.entityRepository.getEntity(type, id, { raw: true }))
+    .data as Record<string, unknown>;
 
 const ways = {
   standalone: (type: EntityType, id: string, adjustments: object) =>
@@ -171,6 +169,9 @@ describe.each(Object.entries(ways))('adjust, %s', (_way, adjust) => {
     ['up to its max', { taken: 9 }, { taken: 1 }, { taken: 10 }],
     ['down to its min', { taken: 1 }, { taken: -1 }, { taken: 0 }],
     ['that is missing', {}, { taken: 10 }, { taken: 10 }],
+    // From the default a read shows, not 0.
+    ['that is missing but has a default', {}, { rating: 2 }, { rating: 3 }],
+    ['down from its default', {}, { rating: -0.5 }, { rating: 0.5 }],
     ['back towards its limit', { taken: 20 }, { taken: -5 }, { taken: 15 }],
     ['to a fractional min', { price: 0.3 }, { price: -0.2 }, { price: 0.1 }],
     [

@@ -3,37 +3,45 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { z } from 'zod';
+import {
+  type AnyEntity,
+  type Relation,
+  defineEntity,
+  defineLink,
+  relation,
+} from '@monorise/base';
+import * as z from 'zod';
 import {
   createAnalyticsManifest,
   validateSchemaEvolution,
   writeAnalyticsManifest,
 } from './analytics-manifest';
 
-const entity = (name: string, shape: z.ZodRawShape) => ({
-  name,
-  finalSchema: z.object(shape),
-});
+const entity = (
+  name: string,
+  fields: Record<string, z.ZodType>,
+  relations: Record<string, Relation> = {},
+): AnyEntity => defineEntity(name, { displayName: name, fields, relations });
 
 test('generates normalized entity and named mutual datasets', () => {
-  const enrollment = {
+  const enrollment = defineLink({
     name: 'enrollment',
-    mutualDataSchema: z.object({ enrolledAt: z.string().datetime() }),
-  };
+    between: ['learning-activity', 'course'],
+    data: z.object({ enrolledAt: z.string().datetime() }),
+  });
   const manifest = createAnalyticsManifest([
-    {
-      ...entity('learning-activity', {
+    entity(
+      'learning-activity',
+      {
         active: z.boolean(),
         attributes: z.object({ source: z.string() }),
         scores: z.array(z.number()),
-        startedAt: z.string().datetime(),
-      }),
-      mutual: {
-        mutualFields: {
-          enrollments: { entityType: 'course', mutual: enrollment },
-        },
+        startedAt: z.iso.datetime().nullable().default(null),
       },
-    },
+      { enrollments: relation(enrollment) },
+    ),
+    // Declared on both sides: one dataset.
+    entity('course', {}, { enrollments: relation(enrollment) }),
   ]);
 
   assert.deepEqual(manifest.datasets[0], {
@@ -52,6 +60,7 @@ test('generates normalized entity and named mutual datasets', () => {
     ],
     partition: { granularity: 'day' },
   });
+  assert.equal(manifest.datasets.length, 3);
   assert.deepEqual(manifest.datasets[1], {
     kind: 'mutual',
     name: 'enrollment',
@@ -63,37 +72,52 @@ test('generates normalized entity and named mutual datasets', () => {
     ],
     currentTable: 'enrollment_mutuals',
     historyTable: 'enrollment_mutual_changes',
-    columns: [{ name: 'enrolled_at', sourceName: 'enrolledAt', type: 'timestamp' }],
+    columns: [
+      { name: 'enrolled_at', sourceName: 'enrolledAt', type: 'timestamp' },
+    ],
     partition: { granularity: 'day' },
   });
 });
 
-test('generates fields from an entity schema wrapped by an effect', () => {
+test("generates a link's fields from the entity it's stored as", () => {
   const manifest = createAnalyticsManifest([
-    {
-      name: 'activity',
-      finalSchema: z
-        .object({ actionType: z.string(), scheduledAt: z.string().datetime() })
-        .superRefine(() => undefined),
-    },
+    entity(
+      'student',
+      {},
+      {
+        courseIds: relation(
+          defineLink({
+            name: 'enrollment-link',
+            between: ['student', 'course'],
+            asEntity: 'enrollment',
+          }),
+        ),
+      },
+    ),
+    entity('enrollment', { grade: z.number() }),
   ]);
 
-  assert.deepEqual(manifest.datasets[0]?.columns, [
-    { name: 'action_type', sourceName: 'actionType', type: 'string' },
-    { name: 'scheduled_at', sourceName: 'scheduledAt', type: 'timestamp' },
-  ]);
+  assert.deepEqual(
+    manifest.datasets.find(({ name }) => name === 'enrollment-link')?.columns,
+    [{ name: 'grade', sourceName: 'grade', type: 'double' }],
+  );
 });
 
 test('maps common scalar schemas and stores complex schemas as JSON', () => {
-  enum StringStatus { OPEN = 'open' }
-  enum NumericPriority { LOW, HIGH }
+  enum StringStatus {
+    OPEN = 'open',
+  }
+  enum NumericPriority {
+    LOW,
+    HIGH,
+  }
   const manifest = createAnalyticsManifest([
     entity('item', {
       status: z.nativeEnum(StringStatus),
       priority: z.nativeEnum(NumericPriority),
       fixed: z.literal('fixed'),
       variant: z.union([z.string(), z.number()]),
-      metadata: z.record(z.string()),
+      metadata: z.record(z.string(), z.string()),
       transformed: z.string().transform((value) => value.length),
     }),
   ]);
@@ -110,23 +134,20 @@ test('maps common scalar schemas and stores complex schemas as JSON', () => {
 
 test('skips unnamed mutual datasets without blocking entity analytics', () => {
   const manifest = createAnalyticsManifest([
-    {
-      ...entity('role', { title: z.string() }),
-      mutual: {
-        mutualFields: {
-          projects: { entityType: 'project' },
-        },
-      },
-    },
+    entity('role', { title: z.string() }, { projects: relation('project') }),
   ]);
 
-  assert.deepEqual(manifest.datasets.map((dataset) => dataset.name), ['role']);
+  assert.deepEqual(
+    manifest.datasets.map((dataset) => dataset.name),
+    ['role'],
+  );
   assert.deepEqual(manifest.unnamedMutuals, ['role.project']);
 });
 
 test('rejects invalid names and normalized columns', () => {
   assert.throws(
-    () => createAnalyticsManifest([entity('Not-valid', {})]),
+    () =>
+      createAnalyticsManifest([{ ...entity('item', {}), name: 'Not-valid' }]),
     /lower-kebab-case/,
   );
   assert.throws(
@@ -137,22 +158,19 @@ test('rejects invalid names and normalized columns', () => {
     /collision/,
   );
   assert.throws(
-    () => createAnalyticsManifest([entity('student', { studentId: z.string() })]),
+    () =>
+      createAnalyticsManifest([entity('student', { studentId: z.string() })]),
     /conflicts with generated column student_id/,
   );
 });
 
 test('names same-type relation endpoints by source and target', () => {
-  const mentor = {
+  const mentor = defineLink({
     name: 'mentor-link',
-    entities: ['student', 'student'] as [string, string],
-    mutualDataSchema: z.object({}),
-  };
+    between: ['student', 'student'],
+  });
   const manifest = createAnalyticsManifest([
-    {
-      ...entity('student', {}),
-      mutual: { mutualFields: { mentors: { entityType: 'student', mutual: mentor } } },
-    },
+    entity('student', {}, { mentors: relation(mentor) }),
   ]);
 
   assert.deepEqual(manifest.datasets[1]?.endpoints, [
@@ -163,23 +181,33 @@ test('names same-type relation endpoints by source and target', () => {
 
 test('rejects multiple named mutuals for one entity pair', () => {
   assert.throws(
-    () => createAnalyticsManifest([
-      {
-        ...entity('student', {}),
-        mutual: {
-          mutualFields: {
-            enrollments: {
-              entityType: 'course',
-              mutual: { name: 'enrollment', mutualDataSchema: z.object({}) },
-            },
-            applications: {
-              entityType: 'course',
-              mutual: { name: 'application', mutualDataSchema: z.object({}) },
-            },
+    () =>
+      createAnalyticsManifest([
+        entity(
+          'student',
+          {},
+          {
+            enrollments: relation(
+              defineLink({
+                name: 'enrollment',
+                between: ['student', 'course'],
+              }),
+            ),
           },
-        },
-      },
-    ]),
+        ),
+        entity(
+          'course',
+          {},
+          {
+            applicants: relation(
+              defineLink({
+                name: 'application',
+                between: ['course', 'student'],
+              }),
+            ),
+          },
+        ),
+      ]),
     /both use the course::student entity pair/,
   );
 });
@@ -209,15 +237,16 @@ test('warns, rather than fails, when a field or dataset is removed, and remember
     entity('item', { title: z.string(), count: z.number() }),
     entity('note', { body: z.string() }),
   ]);
-  const next = createAnalyticsManifest([
-    entity('item', { title: z.string() }),
-  ]);
+  const next = createAnalyticsManifest([entity('item', { title: z.string() })]);
 
   const { warnings, removedColumns } = validateSchemaEvolution(previous, next);
 
   assert.equal(warnings.length, 2);
   assert.match(warnings[0], /item\.count was removed or renamed/);
-  assert.match(warnings[0], /in the current table existing rows keep their last value/);
+  assert.match(
+    warnings[0],
+    /in the current table existing rows keep their last value/,
+  );
   assert.match(warnings[1], /dataset note was removed/);
   assert.deepEqual(
     Object.fromEntries(
@@ -254,10 +283,7 @@ test('rejects a removed field that comes back with another type, in a later buil
     /item\.count was removed earlier as double.*can't come back as string/,
   );
   // The same type is fine, and the column is live again.
-  assert.deepEqual(
-    validateSchemaEvolution(second, first).removedColumns,
-    {},
-  );
+  assert.deepEqual(validateSchemaEvolution(second, first).removedColumns, {});
 });
 
 test('rejects a removed dataset that comes back with another column type', () => {

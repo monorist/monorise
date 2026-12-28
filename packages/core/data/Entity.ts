@@ -13,7 +13,7 @@ import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
 import type { EntitySchemaMap, Entity as EntityType } from '@monorise/base';
 import { ulid } from 'ulid';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
-import type { EntityConfigs } from '../helpers/entity-config';
+import { type EntityConfigs, entityConfigOf } from '../helpers/entity-config';
 import { fromLastKeyQuery } from '../helpers/fromLastKeyQuery';
 import { retryOnConflict } from '../helpers/retry-on-conflict';
 import { toLastKeyResponse } from '../helpers/toLastKeyResponse';
@@ -28,6 +28,7 @@ import {
   storedStamp,
   withCommitOrderedStamp,
 } from './utils/commit-ordered-stamp';
+import { adjustStart, withDefaults } from '../helpers/stored-defaults';
 import { assertEntityId } from './utils/entity-id';
 
 // DynamoDB cancels one of two transactions that write the same item at the
@@ -156,6 +157,11 @@ export class EntityRepository extends Repository {
     super();
   }
 
+  /** A stored entity as a reader gets it. */
+  private read = <T extends EntityType>(
+    item?: Record<string, AttributeValue>,
+  ): Entity<T> => withDefaults(this.EntityConfig, Entity.fromItem<T>(item));
+
   /**
    * Computes the `expiresAt` Date for an entity via its `ttl.processor` config, if any.
    * When `mergeWithExisting` is true, the processor receives the previous entity's data
@@ -179,7 +185,7 @@ export class EntityRepository extends Repository {
       let previous = opts.previousEntity;
       if (!previous) {
         try {
-          previous = await this.getEntity(entityType, entityId);
+          previous = await this.getEntity(entityType, entityId, { raw: true });
         } catch (err) {
           if (
             !(
@@ -194,7 +200,13 @@ export class EntityRepository extends Repository {
       }
 
       if (previous) {
-        data = { ...previous.data, ...incomingData };
+        data = {
+          ...withDefaults(this.EntityConfig, {
+            entityType,
+            data: previous.data,
+          }).data,
+          ...incomingData,
+        };
         createdAt = previous.createdAt || updatedAt;
       }
     }
@@ -305,16 +317,20 @@ export class EntityRepository extends Repository {
     );
 
     return {
-      items: (items || []).map(Entity.fromItem<T>),
+      items: (items || []).map((item) => this.read<T>(item)),
       totalCount: items.length,
       lastKey,
     };
   }
 
+  /**
+   * Fields stored without a value have their defaults, unless `raw`: then the
+   * data is what's stored, to compare a write with or to copy.
+   */
   async getEntity<T extends EntityType>(
     entityType: T,
     entityId: string,
-    opts?: { consistentRead?: boolean },
+    opts?: { consistentRead?: boolean; raw?: boolean },
   ): Promise<Entity<T>> {
     const entity = new Entity(entityType, entityId);
     const resp = await this.dynamodbClient.getItem({
@@ -323,7 +339,7 @@ export class EntityRepository extends Repository {
       ...(opts?.consistentRead && { ConsistentRead: true }),
     });
 
-    return Entity.fromItem(resp.Item);
+    return opts?.raw ? Entity.fromItem(resp.Item) : this.read(resp.Item);
   }
 
   async getEntityByEmail<T extends EntityType>(
@@ -343,7 +359,7 @@ export class EntityRepository extends Repository {
       },
     });
 
-    return Entity.fromItem(resp.Items?.[0]);
+    return this.read(resp.Items?.[0]);
   }
 
   async getEmailAvailability<T extends EntityType>(
@@ -402,7 +418,7 @@ export class EntityRepository extends Repository {
       ...(opts?.consistentRead && { ConsistentRead: true }),
     });
 
-    const row = Entity.fromItem<T>(resp.Items?.[0]);
+    const row = this.read<T>(resp.Items?.[0]);
     if (!opts?.consistentRead) return row;
 
     const entity = await this.getEntity(entityType, row.entityId as string, {
@@ -718,7 +734,7 @@ export class EntityRepository extends Repository {
 
         try {
           const resp = await this.dynamodbClient.updateItem(params);
-          return Entity.fromItem<T>(resp.Attributes);
+          return this.read<T>(resp.Attributes);
         } catch (err) {
           if (!(err instanceof ConditionalCheckFailedException)) {
             throw err;
@@ -945,6 +961,7 @@ export class EntityRepository extends Repository {
           // of a just-created entity into a duplicate create.
           previousEntity = await this.getEntity(entityType, entityId, {
             consistentRead: hasUniqueFields,
+            raw: true,
           });
         } catch (err) {
           if (
@@ -1175,8 +1192,7 @@ export class EntityRepository extends Repository {
       }
 
       const resp = await this.dynamodbClient.updateItem(params);
-      const updatedEntity = Entity.fromItem<T>(resp.Attributes);
-      return updatedEntity;
+      return this.read<T>(resp.Attributes);
     } catch (err) {
       if (err instanceof ConditionalCheckFailedException) {
         this.throwIfStampLost(key, stamp, ordered, err, err.Item);
@@ -1255,7 +1271,9 @@ export class EntityRepository extends Repository {
       UpdateExpression,
       ExpressionAttributeNames,
       ExpressionAttributeValues,
-    } = this.toAdjustUpdate(adjustments);
+    } = this.toAdjustUpdate(adjustments, (field) =>
+      adjustStart(entityConfigOf(this.EntityConfig, entityType), field),
+    );
 
     const updatedAtExpression = ', #updatedAt = :updatedAt';
     ExpressionAttributeNames['#updatedAt'] = 'updatedAt';
@@ -1283,7 +1301,7 @@ export class EntityRepository extends Repository {
         ReturnValues: 'ALL_NEW',
       });
 
-      return Entity.fromItem<T>(resp.Attributes);
+      return this.read<T>(resp.Attributes);
     } catch (err) {
       // Lost only on the stamp: written again past it. Any other failed
       // condition goes to the caller as before.
@@ -1302,6 +1320,7 @@ export class EntityRepository extends Repository {
     try {
       const { data } = await this.getEntity(entityType, entityId, {
         consistentRead: true,
+        raw: true,
       });
       return data as Record<string, unknown>;
     } catch (err) {

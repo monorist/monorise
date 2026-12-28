@@ -1,3 +1,4 @@
+import { withDefaults } from '../helpers/stored-defaults';
 import {
   type AttributeValue,
   ConditionalCheckFailedException,
@@ -439,7 +440,9 @@ export class SearchRepository {
       lastKey = resp.LastEvaluatedKey;
     } while (lastKey);
 
-    return items.map(Entity.fromItem<T>);
+    return items.map((item) =>
+      withDefaults(this.EntityConfig, Entity.fromItem<T>(item)),
+    );
   }
 
   /**

@@ -273,7 +273,7 @@ describe('ttl.processor in a transaction', () => {
       ] as never);
 
       expect(readsBeforeCommit).toEqual([
-        [TICKET, id, { consistentRead: true }],
+        [TICKET, id, { consistentRead: true, raw: true }],
       ]);
       expect(await mainExpiresAt(id)).toBe(ENDS_AT_SECONDS + 120);
     });

@@ -1,3 +1,5 @@
+import type { EntityConfigs } from '../helpers/entity-config';
+import { withLinkDefaults } from '../helpers/stored-defaults';
 import {
   type AttributeValue,
   BatchStatementErrorCodeEnum,
@@ -208,6 +210,7 @@ export class MutualRepository extends Repository {
     private readonly TABLE_NAME: string,
     private readonly dynamodbClient: DynamoDB,
     private readonly ddbUtils: DbUtils,
+    private readonly EntityConfig?: EntityConfigs,
   ) {
     super();
   }
@@ -282,7 +285,9 @@ export class MutualRepository extends Repository {
       });
 
       items = items.concat(
-        resp.Items?.map((item) => Mutual.fromItem(item)) || [],
+        resp.Items?.map((item) =>
+          withLinkDefaults(this.EntityConfig, Mutual.fromItem<B, T, M>(item)),
+        ) || [],
       );
 
       lastKey = toLastKeyResponse(resp.LastEvaluatedKey);
@@ -388,7 +393,7 @@ export class MutualRepository extends Repository {
       byEntityType: result.byEntityType,
       entityType: result.entityType,
     });
-    return result;
+    return withLinkDefaults(this.EntityConfig, result);
   }
 
   async checkMutualExist<B extends Entity, T extends Entity>(

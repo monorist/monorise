@@ -15,6 +15,7 @@ import {
 } from '../helpers/event';
 import type { DependencyContainer } from '../services/DependencyContainer';
 import type { Tag } from '../types/entity.type';
+import { withDefaults } from '../helpers/stored-defaults';
 import { forLog, jsonForLog } from '../helpers/debug';
 
 export type EventDetailBody = {
@@ -223,7 +224,10 @@ export const handler =
         // Only acknowledge a missing entity after reading its canonical row.
         const readEntity = () =>
           container.entityRepository
-            .getEntity(entityType, entityId, { consistentRead: true })
+            .getEntity(entityType, entityId, {
+              consistentRead: true,
+              raw: true,
+            })
             .catch((err: unknown) => {
               if (
                 err instanceof StandardError &&
@@ -250,7 +254,11 @@ export const handler =
             errorContext.existingTags = existingTags;
 
             const newTags = await tagsOf(
-              entity.toJSON() as StoredEntity<Fields>,
+              withDefaults(container.config.EntityConfig, {
+                ...entity.toJSON(),
+                entityType,
+                data: entity.data,
+              }) as unknown as StoredEntity<Fields>,
             );
             errorContext.newTags = newTags;
 

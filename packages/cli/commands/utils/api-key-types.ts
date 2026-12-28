@@ -1,19 +1,7 @@
-type ApiKeyTypeEntity = {
-  name: string;
-  enumKey: string;
-  config: {
-    tags?: { name: string }[];
-    mutual?: {
-      mutualFields?: Record<
-        string,
-        {
-          entityType: string;
-          mutual?: { mutualDataSchema?: { shape?: Record<string, unknown> } };
-        }
-      >;
-    };
-  };
-};
+import type { AnyEntity, Relation } from '@monorise/base';
+import { linkFields } from './link-fields';
+
+type ApiKeyTypeEntity = { name: string; enumKey: string; config: AnyEntity };
 
 const literalUnion = (names: string[]) =>
   names.length
@@ -32,13 +20,16 @@ export function apiKeyTypeDeclarations(entities: ApiKeyTypeEntity[]): string {
     entities.map((entity) => [entity.name, entity.enumKey]),
   );
 
-  const tagEntries = entities.map(
-    ({ enumKey, config }) =>
-      `[Entity.${enumKey}]: ${literalUnion((config.tags ?? []).map((tag) => tag.name))};`,
+  const configs = Object.fromEntries(
+    entities.map(({ name, config }) => [name, config]),
   );
 
-  // A pair's mutual config can be declared on either side and covers both
-  // directions; each side's own declaration wins for its direction.
+  const tagEntries = entities.map(
+    ({ enumKey, config }) =>
+      `[Entity.${enumKey}]: ${literalUnion(Object.keys(config.tags))};`,
+  );
+
+  // A pair's link can be declared on either side and covers both directions.
   const mutualFields = new Map<string, Map<string, string[]>>();
   const setDirection = (from: string, to: string, fields: string[]) => {
     const targets = mutualFields.get(from) ?? new Map<string, string[]>();
@@ -47,12 +38,13 @@ export function apiKeyTypeDeclarations(entities: ApiKeyTypeEntity[]): string {
   };
   for (const pass of ['own', 'reverse'] as const) {
     for (const { name, config } of entities) {
-      for (const field of Object.values(config.mutual?.mutualFields ?? {})) {
-        const shape = field.mutual?.mutualDataSchema?.shape;
-        if (!shape || !enumKeys.has(field.entityType)) continue;
-        const fields = Object.keys(shape);
-        if (pass === 'own') setDirection(name, field.entityType, fields);
-        else setDirection(field.entityType, name, fields);
+      for (const { target, link } of Object.values(
+        config.relations as Record<string, Relation>,
+      )) {
+        if (!link || !enumKeys.has(target)) continue;
+        const fields = Object.keys(linkFields(link, configs));
+        if (pass === 'own') setDirection(name, target, fields);
+        else setDirection(target, name, fields);
       }
     }
   }

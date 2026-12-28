@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 import { detectCombinedPackage } from './detect-package';
 import {
   generateConfigFile,
@@ -26,157 +27,81 @@ function makeFixtureDirs() {
   const outDir = path.join(root, 'out');
   fs.mkdirSync(configDir, { recursive: true });
   fs.mkdirSync(outDir, { recursive: true });
+  // The project's own `monorise`, with this repository's base build in it.
+  const installed = path.join(root, 'node_modules', 'monorise');
+  fs.cpSync(
+    path.dirname(fileURLToPath(import.meta.resolve('@monorise/base'))),
+    path.join(installed, 'base'),
+    { recursive: true },
+  );
+  fs.writeFileSync(
+    path.join(installed, 'package.json'),
+    JSON.stringify({
+      name: 'monorise',
+      type: 'module',
+      exports: {
+        './base': { types: './base/index.d.ts', default: './base/index.js' },
+      },
+    }),
+  );
   return { root, configDir, outDir };
 }
 
-test('generateConfigFile throws when a mutual config has both asEntity and an independently-authored mutualDataSchema (bypassing createMutualConfig)', async () => {
+test('generateConfigFile names every problem between configs', async () => {
   const { root, configDir, outDir } = makeFixtureDirs();
 
   try {
     fs.writeFileSync(
       path.join(configDir, 'student.ts'),
       `
-      import { z } from 'zod';
-      // Hand-rolled mutual object bypassing createMutualConfig's own runtime guard — this
-      // exercises generate.ts's own build-time defense-in-depth check, which must catch a
-      // mutual config that satisfies the MutualConfig shape without going through the factory.
-      const badMutual = {
-        entities: ['student', 'course'],
-        mutualDataSchema: z.object({ role: z.string() }),
-        asEntity: { name: 'enrollment', finalSchema: z.object({ role: z.string() }) },
-      };
-      export default {
-        name: 'student',
+      import { defineEntity, defineLink, relation } from 'monorise/base';
+      import * as z from 'zod';
+      export default defineEntity('student', {
         displayName: 'Student',
-        baseSchema: z.object({ name: z.string() }).partial(),
-        mutual: {
-          mutualSchema: z.object({ courseIds: z.string().array() }).partial(),
-          mutualFields: {
-            courseIds: { entityType: 'course', mutual: badMutual },
-          },
+        fields: { joined: z.date() },
+        relations: {
+          teacherIds: relation('teacher'),
+          courseIds: relation(
+            defineLink({ name: 'taking', between: ['student', 'course'], asEntity: 'enrollment' }),
+          ),
         },
-      };
+      });
       `,
     );
-    fs.writeFileSync(
-      path.join(configDir, 'course.ts'),
-      `
-      import { z } from 'zod';
-      export default {
-        name: 'course',
-        displayName: 'Course',
-        baseSchema: z.object({ title: z.string() }).partial(),
-      };
-      `,
-    );
+    writeEntity(configDir, 'course.ts', 'course');
 
     await assert.rejects(
-      () => generateConfigFile(configDir, outDir),
-      /both 'asEntity' and an independently-authored 'mutualDataSchema'/,
+      () => generateConfigFile(configDir, outDir, root),
+      (error: Error) => {
+        assert.match(
+          error.message,
+          /relation 'teacherIds': unknown entity 'teacher'/,
+        );
+        assert.match(
+          error.message,
+          /'asEntity' names unknown entity 'enrollment'/,
+        );
+        assert.match(error.message, /field 'joined' can't be stored as JSON/);
+        return true;
+      },
     );
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
 
-test('generateConfigFile throws when a mutual config has asEntity set but mutualDataSchema is entirely omitted (bypassing createMutualConfig)', async () => {
+test('generateConfigFile points a config from before 2.0 to the codemod', async () => {
   const { root, configDir, outDir } = makeFixtureDirs();
 
   try {
     fs.writeFileSync(
-      path.join(configDir, 'student.ts'),
-      `
-      import { z } from 'zod';
-      // Hand-rolled mutual object bypassing createMutualConfig's own runtime guard — asEntity is
-      // set but mutualDataSchema is not just mismatched, it's OMITTED entirely. This must still
-      // be caught at build time (and must not silently skip mutualPairs codegen either).
-      const badMutual = {
-        entities: ['student', 'course'],
-        asEntity: { name: 'enrollment', finalSchema: z.object({ role: z.string() }) },
-      };
-      export default {
-        name: 'student',
-        displayName: 'Student',
-        baseSchema: z.object({ name: z.string() }).partial(),
-        mutual: {
-          mutualSchema: z.object({ courseIds: z.string().array() }).partial(),
-          mutualFields: {
-            courseIds: { entityType: 'course', mutual: badMutual },
-          },
-        },
-      };
-      `,
-    );
-    fs.writeFileSync(
       path.join(configDir, 'course.ts'),
-      `
-      import { z } from 'zod';
-      export default {
-        name: 'course',
-        displayName: 'Course',
-        baseSchema: z.object({ title: z.string() }).partial(),
-      };
-      `,
+      "export default { name: 'course', baseSchema: {} };",
     );
-
     await assert.rejects(
-      () => generateConfigFile(configDir, outDir),
-      /'asEntity' set but 'mutualDataSchema' is missing/,
+      () => generateConfigFile(configDir, outDir, root),
+      /course\.ts must export what defineEntity\(\) returns.*monorise codemod/,
     );
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test('generateConfigFile does not throw for a mutual config built through createMutualConfig with asEntity set (mutualDataSchema === asEntity.finalSchema by reference)', async () => {
-  const { root, configDir, outDir } = makeFixtureDirs();
-
-  try {
-    fs.writeFileSync(
-      path.join(configDir, 'student.ts'),
-      `
-      import { z } from 'zod';
-      // Mirrors what createMutualConfig itself produces: mutualDataSchema is the exact SAME
-      // object reference as asEntity.finalSchema, not an independently-authored one.
-      const enrollmentFinalSchema = z.object({ role: z.string() });
-      const goodMutual = {
-        entities: ['student', 'course'],
-        asEntity: { name: 'enrollment', finalSchema: enrollmentFinalSchema },
-        mutualDataSchema: enrollmentFinalSchema,
-      };
-      export default {
-        name: 'student',
-        displayName: 'Student',
-        baseSchema: z.object({ name: z.string() }).partial(),
-        // generateConfigFile also feeds every config into the analytics manifest writer, which
-        // expects a real createEntityConfig(...)-shaped module (i.e. carrying finalSchema) —
-        // matching the fixture style analytics-manifest.test.ts itself uses.
-        finalSchema: z.object({ name: z.string() }).partial(),
-        mutual: {
-          mutualSchema: z.object({ courseIds: z.string().array() }).partial(),
-          mutualFields: {
-            courseIds: { entityType: 'course', mutual: goodMutual },
-          },
-        },
-      };
-      `,
-    );
-    fs.writeFileSync(
-      path.join(configDir, 'course.ts'),
-      `
-      import { z } from 'zod';
-      export default {
-        name: 'course',
-        displayName: 'Course',
-        baseSchema: z.object({ title: z.string() }).partial(),
-        finalSchema: z.object({ title: z.string() }).partial(),
-      };
-      `,
-    );
-
-    const outputPath = await generateConfigFile(configDir, outDir);
-    assert.equal(outputPath, path.join(outDir, 'config.ts'));
-    assert.ok(fs.existsSync(outputPath));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -188,13 +113,12 @@ function writeEntity(configDir: string, file: string, name: string) {
   fs.writeFileSync(
     fullPath,
     `
-    import { z } from 'zod';
-    export default {
-      name: '${name}',
+    import { defineEntity } from 'monorise/base';
+    import * as z from 'zod';
+    export default defineEntity('${name}', {
       displayName: '${name}',
-      baseSchema: z.object({ title: z.string() }).partial(),
-      finalSchema: z.object({ title: z.string() }).partial(),
-    };
+      fields: { title: z.string().optional() },
+    });
     `,
   );
 }
@@ -216,7 +140,7 @@ test('generateConfigFile loads entity configs from subdirectories of configDir',
       `export { default as order } from './order';\n`,
     );
 
-    const outputPath = await generateConfigFile(configDir, outDir);
+    const outputPath = await generateConfigFile(configDir, outDir, root);
     const output = fs.readFileSync(outputPath, 'utf8');
     assert.match(
       output,
@@ -254,7 +178,7 @@ test('generateConfigFile names both files when two configs in different director
     writeEntity(configDir, 'cart/item.ts', 'item');
 
     await assert.rejects(
-      () => generateConfigFile(configDir, outDir),
+      () => generateConfigFile(configDir, outDir, root),
       /Duplicate name found: item in payment\/item\.ts and cart\/item\.ts/,
     );
   } finally {
@@ -273,7 +197,7 @@ test('generateConfigFile explains that a shared module in a subdirectory is load
     );
 
     await assert.rejects(
-      () => generateConfigFile(configDir, outDir),
+      () => generateConfigFile(configDir, outDir, root),
       /payment\/schemas\.ts must default export an entity config\. .*keep shared modules outside configDir/,
     );
   } finally {
@@ -298,77 +222,29 @@ function makeProject(files: Record<string, string>) {
   return root;
 }
 
-test('generateFiles, as the CLI runs it, refuses conflicting mutual configs for one pair', async () => {
+const sideOf = (name: string, target: string, link: string) => `
+  import { defineEntity, defineLink, relation } from 'monorise/base';
+  import * as z from 'zod';
+  const link = defineLink({
+    name: '${link}',
+    between: ['${name}', '${target}'],
+    data: z.object({ role: z.string() }),
+  });
+  export default defineEntity('${name}', {
+    displayName: '${name}',
+    fields: {},
+    relations: { otherIds: relation(link) },
+  });
+`;
+
+test('generateFiles, as the CLI runs it, refuses two links for one pair', async () => {
   const root = makeProject({
-    'student.ts': `
-      import { z } from 'zod';
-      const studentSide = { entities: ['student', 'course'], mutualDataSchema: z.object({ role: z.string() }) };
-      export default {
-        name: 'student',
-        displayName: 'Student',
-        baseSchema: z.object({ name: z.string() }).partial(),
-        mutual: {
-          mutualSchema: z.object({ courseIds: z.string().array() }).partial(),
-          mutualFields: { courseIds: { entityType: 'course', mutual: studentSide } },
-        },
-      };
-    `,
-    // In a subdirectory, so the error names the file by its path in configDir.
-    'catalog/course.ts': `
-      import { z } from 'zod';
-      const courseSide = { entities: ['course', 'student'], mutualDataSchema: z.object({ role: z.string() }) };
-      export default {
-        name: 'course',
-        displayName: 'Course',
-        baseSchema: z.object({ title: z.string() }).partial(),
-        mutual: {
-          mutualSchema: z.object({ studentIds: z.string().array() }).partial(),
-          mutualFields: { studentIds: { entityType: 'student', mutual: courseSide } },
-        },
-      };
-    `,
+    'student.ts': sideOf('student', 'course', 'enrollment'),
+    'catalog/course.ts': sideOf('course', 'student', 'attendance'),
   });
 
   try {
-    await assert.rejects(
-      generateFiles(root),
-      /Conflicting mutual configs for entity pair \[student, course\]: found in student\.ts \(field: courseIds\) and catalog\/course\.ts \(field: studentIds\)\. Use the same createMutualConfig instance for both sides\./,
-    );
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test('generateFiles, as the CLI runs it, refuses a mutual whose declared entities differ from its wiring', async () => {
-  const root = makeProject({
-    'student.ts': `
-      import { z } from 'zod';
-      const tutoring = { entities: ['student', 'teacher'], mutualDataSchema: z.object({ role: z.string() }) };
-      export default {
-        name: 'student',
-        displayName: 'Student',
-        baseSchema: z.object({ name: z.string() }).partial(),
-        mutual: {
-          mutualSchema: z.object({ courseIds: z.string().array() }).partial(),
-          mutualFields: { courseIds: { entityType: 'course', mutual: tutoring } },
-        },
-      };
-    `,
-    'course.ts': `
-      import { z } from 'zod';
-      export default {
-        name: 'course',
-        displayName: 'Course',
-        baseSchema: z.object({ title: z.string() }).partial(),
-      };
-    `,
-  });
-
-  try {
-    await assert.rejects(
-      generateFiles(root),
-      /Mutual config entities mismatch in student\.ts \(field: courseIds\): declared entities \[student, teacher\] but wired as \[student, course\]/,
-    );
+    await assert.rejects(generateFiles(root), /Invalid entity configs:/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -380,31 +256,25 @@ test('generateFiles, as the CLI runs it, refuses a mutual whose declared entitie
 test('generateFiles, as the CLI runs it, builds a mutual shared by both sides and augments only the installed base package', async () => {
   const root = makeProject({
     'student.ts': `
-      import { createEntityConfig } from '@monorise/base';
-      import { z } from 'zod';
+      import { defineEntity, relation } from 'monorise/base';
+      import * as z from 'zod';
       import enrollment from '../mutuals/enrollment';
-      export default createEntityConfig({
-        name: 'student',
+      export default defineEntity('student', {
         displayName: 'Student',
-        baseSchema: z.object({ name: z.string() }).partial(),
-        mutual: {
-          mutualSchema: z.object({ courseIds: z.string().array() }).partial(),
-          mutualFields: { courseIds: { entityType: 'course', mutual: enrollment } },
-        },
+        fields: { name: z.string().default('x'), secret: z.string().optional() },
+        relations: { courseIds: relation(enrollment) },
+        serverOnly: ['secret'],
       });
     `,
     'course.ts': `
-      import { createEntityConfig } from '@monorise/base';
-      import { z } from 'zod';
+      import { defineEntity, relation } from 'monorise/base';
+      import * as z from 'zod';
       import enrollment from '../mutuals/enrollment';
-      export default createEntityConfig({
-        name: 'course',
+      export default defineEntity('course', {
         displayName: 'Course',
-        baseSchema: z.object({ title: z.string() }).partial(),
-        mutual: {
-          mutualSchema: z.object({ studentIds: z.string().array() }).partial(),
-          mutualFields: { studentIds: { entityType: 'student', mutual: enrollment } },
-        },
+        fields: { name: z.string().default('x'), secret: z.string().optional() },
+        relations: { studentIds: relation(enrollment) },
+        serverOnly: ['secret'],
       });
     `,
   });
@@ -415,11 +285,12 @@ test('generateFiles, as the CLI runs it, builds a mutual shared by both sides an
     fs.writeFileSync(
       path.join(root, 'mutuals', 'enrollment.ts'),
       `
-      import { createMutualConfig } from '@monorise/base';
-      import { z } from 'zod';
-      export default createMutualConfig({
-        entities: ['student', 'course'],
-        mutualDataSchema: z.object({ role: z.string() }),
+      import { defineLink } from 'monorise/base';
+      import * as z from 'zod';
+      export default defineLink({
+        name: 'enrollment',
+        between: ['student', 'course'],
+        data: z.object({ role: z.string() }),
       });
     `,
     );
@@ -438,6 +309,46 @@ test('generateFiles, as the CLI runs it, builds a mutual shared by both sides an
     assert.deepEqual(declared, [base]);
     assert.match(output, /STUDENT = 'student'/);
     assert.match(output, /COURSE = 'course'/);
+    // The generated file as TypeScript sees it: names, reads and writes.
+    const usage = path.join(root, 'usage.ts');
+    fs.writeFileSync(
+      usage,
+      `
+      import type { CreatedEntity, DraftEntity, EntityPatch } from '${base}';
+      import { relation } from '${base}';
+      import { Entity, Schemas } from './.monorise/config';
+      type Same<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
+      const is = <T extends true>() => {};
+      is<Same<CreatedEntity<Entity.STUDENT>['data'], { name: string; secret?: string | undefined }>>();
+      const draft: DraftEntity<Entity.STUDENT> = { courseIds: [{ id: 'a', data: { role: 'x' } }] };
+      const patch: EntityPatch<Entity.STUDENT> = { name: 'y' };
+      // @ts-expect-error a serverOnly field
+      const hidden: DraftEntity<Entity.STUDENT> = { secret: 'x' };
+      relation('course');
+      // @ts-expect-error not an entity
+      relation('curse');
+      Schemas[Entity.STUDENT].create.parse(draft);
+      export { draft, patch, hidden };
+      `,
+    );
+    const program = ts.createProgram([usage], {
+      strict: true,
+      noEmit: true,
+      skipLibCheck: true,
+      target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.ESNext,
+      moduleResolution: ts.ModuleResolutionKind.Bundler,
+      types: [],
+    });
+    assert.deepEqual(
+      ts
+        .getPreEmitDiagnostics(program)
+        .map(
+          ({ messageText, file }) =>
+            `${path.basename(file?.fileName ?? '')}: ${ts.flattenDiagnosticMessageText(messageText, ' ')}`,
+        ),
+      [],
+    );
     assert.ok(fs.existsSync(path.join(root, '.monorise', 'index.ts')));
     assert.ok(fs.existsSync(path.join(root, '.monorise', 'handle.ts')));
   } finally {
@@ -543,7 +454,7 @@ test('generateConfigFile generates valid code for entity names that are reserved
       writeEntity(configDir, `${name}.ts`, name);
     }
 
-    const outputPath = await generateConfigFile(configDir, outDir);
+    const outputPath = await generateConfigFile(configDir, outDir, root);
     const output = fs.readFileSync(outputPath, 'utf8');
     assert.match(output, /import classConfig from '\.\.\/config\/class';/);
 
@@ -570,9 +481,9 @@ test('generateConfigFile reads a config again after it changes', async () => {
 
   try {
     writeEntity(configDir, 'course.ts', 'course');
-    await generateConfigFile(configDir, outDir);
+    await generateConfigFile(configDir, outDir, root);
     writeEntity(configDir, 'course.ts', 'lesson');
-    const outputPath = await generateConfigFile(configDir, outDir);
+    const outputPath = await generateConfigFile(configDir, outDir, root);
 
     const output = fs.readFileSync(outputPath, 'utf8');
     assert.match(output, /LESSON = 'lesson'/);
@@ -594,14 +505,13 @@ function writeEntityWithSharedName(configDir: string) {
   fs.writeFileSync(
     path.join(configDir, 'course.ts'),
     `
-    import { z } from 'zod';
+    import { defineEntity } from 'monorise/base';
+    import * as z from 'zod';
     import { courseName } from '../shared/names';
-    export default {
-      name: courseName,
+    export default defineEntity(courseName, {
       displayName: courseName,
-      baseSchema: z.object({ title: z.string() }).partial(),
-      finalSchema: z.object({ title: z.string() }).partial(),
-    };
+      fields: { title: z.string().optional() },
+    });
     `,
   );
 }
@@ -612,9 +522,9 @@ test('generateConfigFile reads what a config imports again after it changes', as
   try {
     writeSharedName(root, 'course');
     writeEntityWithSharedName(configDir);
-    await generateConfigFile(configDir, outDir);
+    await generateConfigFile(configDir, outDir, root);
     writeSharedName(root, 'lesson');
-    const outputPath = await generateConfigFile(configDir, outDir);
+    const outputPath = await generateConfigFile(configDir, outDir, root);
 
     assert.match(fs.readFileSync(outputPath, 'utf8'), /LESSON = 'lesson'/);
   } finally {

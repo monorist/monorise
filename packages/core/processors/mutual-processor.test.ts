@@ -132,12 +132,14 @@ function buildContainer(
     [TestEntity.COURSE]: defineEntity('course', {
       displayName: 'Course',
       fields: { title: z.string().optional() },
-      relations: opts.bothSides ? {
+      relations: opts.bothSides
+        ? {
             studentIds: relation(
               link,
               opts.noData ? {} : { data: () => ({ role: 'student' }) },
             ),
-          } : {},
+          }
+        : {},
     }),
     [TestEntity.ENROLLMENT]: opts.asEntityConfig ?? enrollmentEntityConfig,
     [TestEntity.BADGE]: defineEntity('badge', {
@@ -341,7 +343,7 @@ describe('mutual-processor handler — asEntity (links of a relation)', () => {
     expect(hookPayload).toEqual({ badgeIds: ['badge-1'] });
   });
 
-  it("storage narrowing holds even when the target entity requires the relation", async () => {
+  it('storage narrowing holds even when the target entity requires the relation', async () => {
     const {
       container,
       mutualRepository,
@@ -403,6 +405,7 @@ describe('mutual-processor handler — asEntity (links of a relation)', () => {
     expect(result.batchItemFailures).toEqual([]);
     expect(getEntity).toHaveBeenCalledWith(TestEntity.ENROLLMENT, 'mutual-1', {
       consistentRead: true,
+      raw: true,
     });
     expect(entityServiceLifeCycle.afterCreateEntityHook).toHaveBeenCalledTimes(
       1,
@@ -794,7 +797,7 @@ describe('mutual-processor handler — links the update keeps', () => {
 
   // A kept link's result is a change to it: it's parsed before updateMutual
   // merges it, and what it leaves out, defaults included, stays as stored.
-  it("writes only what the result for a kept link names, without the defaults", async () => {
+  it('writes only what the result for a kept link names, without the defaults', async () => {
     const withDefault = defineLink({
       name: 'student-course',
       between: ['student', 'course'],

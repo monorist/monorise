@@ -75,7 +75,7 @@ export const refreshNewLinks = async (
     const read =
       reads.get(key) ??
       entityRepository
-        .getEntity(type, id, { consistentRead: true })
+        .getEntity(type, id, { consistentRead: true, raw: true })
         .catch((err: unknown) => {
           if (
             err instanceof StandardError &&

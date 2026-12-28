@@ -2,7 +2,10 @@ import {
   CreatedEntity,
   DraftEntity,
   Entity,
+  EntityCreateMap,
+  EntityPatch,
   EntitySchemaMap,
+  EntityUpdateMap,
   MonoriseEntityConfig,
   MutualConfig,
   MutualConfigInput,
@@ -79,7 +82,10 @@ import type {
 
 export {
   Entity,
+  EntityCreateMap,
+  EntityPatch,
   EntitySchemaMap,
+  EntityUpdateMap,
   DraftEntity,
   CreatedEntity,
   MonoriseEntityConfig,

@@ -1,5 +1,6 @@
 import type { AttributeValue } from '@aws-sdk/client-dynamodb';
 import type { AnyEntity, Entity as EntityType } from '@monorise/base';
+import { adjustStart } from '../helpers/stored-defaults';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
 
 type ConditionExpression = {
@@ -181,8 +182,8 @@ type Limit = {
   operator: '<' | '<=' | '>' | '>=' | '=';
   /** What to compare the value stored before the adjustment with. */
   threshold: string;
-  /** Whether the adjustment alone, of a missing field, is within it. */
-  takesDelta: boolean;
+  /** Whether the adjustment of a missing field is within it. */
+  takesMissing: boolean;
 };
 
 /**
@@ -192,6 +193,7 @@ type Limit = {
 const limitOf = (
   { kind, value = 0, inclusive }: Check,
   delta: number,
+  start: number,
   always: boolean,
 ): Limit[] => {
   const isMin = kind === 'min' && (always || delta < 0);
@@ -200,16 +202,17 @@ const limitOf = (
   if (!isMin && !isMax && !isEqual) return [];
   const threshold = thresholdOf(value, delta, isMin);
   if (threshold === undefined) return [];
+  const first = addDecimals(start, delta);
   if (isEqual) {
-    return [{ operator: '=', threshold, takesDelta: delta === value }];
+    return [{ operator: '=', threshold, takesMissing: first === value }];
   }
   return [
     {
       operator: `${isMin ? '>' : '<'}${inclusive ? '=' : ''}`,
       threshold,
-      takesDelta:
-        (isMin ? delta > value : delta < value) ||
-        (!!inclusive && delta === value),
+      takesMissing:
+        (isMin ? first > value : first < value) ||
+        (!!inclusive && first === value),
     },
   ];
 };
@@ -260,8 +263,9 @@ export const adjustmentLimits = (
       return refuse(`'${field}' of '${entityType}' takes whole numbers`);
     }
 
+    const start = adjustStart(entity, field);
     const limits = fitting.map((checks) =>
-      checks.flatMap((check) => limitOf(check, delta, kinds.length > 1)),
+      checks.flatMap((check) => limitOf(check, delta, start, kinds.length > 1)),
     );
     // A kind without a limit takes any result.
     if (limits.some((limit) => !limit.length)) continue;
@@ -270,8 +274,9 @@ export const adjustmentLimits = (
     names[`#limit${index}`] = field;
     // The result fits the field when it fits any one kind of number.
     const fits: string[] = [];
-    // A missing field counts as 0, as the adjustment itself reads it.
-    if (limits.some((limit) => limit.every(({ takesDelta }) => takesDelta))) {
+    if (
+      limits.some((limit) => limit.every(({ takesMissing }) => takesMissing))
+    ) {
       fits.push(`attribute_not_exists(${ref})`);
     }
     const exact: string[] = [];

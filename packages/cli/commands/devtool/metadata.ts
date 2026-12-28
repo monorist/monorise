@@ -1,3 +1,6 @@
+import type { AnyEntity, Relation } from '@monorise/base';
+import { linkFields } from '../utils/link-fields';
+
 type ZodLike = {
   _def?: ZodDefinition;
   def?: ZodDefinition;
@@ -20,40 +23,9 @@ type ZodDefinition = {
   values?: unknown[];
   value?: unknown;
   options?: unknown;
+  format?: string;
   checks?: unknown[];
   defaultValue?: unknown | (() => unknown);
-};
-
-type EntityConfigLike = {
-  name: string;
-  displayName?: string;
-  baseSchema?: ZodLike;
-  createSchema?: ZodLike;
-  effectiveMutualSchema?: ZodLike;
-  mutual?: {
-    mutualSchema?: ZodLike;
-    createMutualSchema?: ZodLike;
-    mutualFields?: Record<
-      string,
-      {
-        entityType?: unknown;
-        mutual?: {
-          mutualDataSchema?: ZodLike;
-          asEntity?: {
-            name?: unknown;
-            baseSchema?: ZodLike;
-            createSchema?: ZodLike;
-          };
-        };
-      }
-    >;
-  };
-  tags?: { name?: unknown }[];
-  searchableFields?: PropertyKey[];
-  search?: {
-    fields?: { field: PropertyKey }[];
-  };
-  uniqueFields?: PropertyKey[];
 };
 
 export type DevtoolField = {
@@ -119,6 +91,8 @@ function unwrap(schema: ZodLike): ZodLike {
     'optional',
     'nullable',
     'default',
+    'prefault',
+    'nonoptional',
     'catch',
     'branded',
     'readonly',
@@ -170,7 +144,9 @@ function enumValues(schema: ZodLike): unknown[] | undefined {
 }
 
 function checkKinds(schema: ZodLike): string[] {
-  return (definition(unwrap(schema)).checks ?? []).flatMap((check) => {
+  const { format, checks = [] } = definition(unwrap(schema));
+  // `z.email()` is a check itself; `z.string().email()` holds one.
+  return [{ format }, ...checks].flatMap((check) => {
     const value = check as {
       kind?: string;
       format?: string;
@@ -206,7 +182,7 @@ function describeType(schema: ZodLike): string {
   const def = definition(unwrapped);
 
   if (name === 'array') {
-    const item = def.type ?? def.element;
+    const item = def.element ?? def.type;
     return `${item && typeof item === 'object' ? describeType(item) : 'unknown'}[]`;
   }
   if (name === 'enum' || name === 'nativeenum' || name === 'literal') {
@@ -344,17 +320,6 @@ function exampleValue(fieldName: string, schema: ZodLike): unknown {
   return null;
 }
 
-function effectiveMutualShape(config: EntityConfigLike) {
-  if (config.effectiveMutualSchema) {
-    return shapeOf(config.effectiveMutualSchema);
-  }
-
-  return {
-    ...shapeOf(config.mutual?.mutualSchema),
-    ...shapeOf(config.mutual?.createMutualSchema),
-  };
-}
-
 function fieldsMetadata(
   shape: Record<string, ZodLike>,
   relationshipFields = new Set<string>(),
@@ -381,50 +346,60 @@ function templateFor(shape: Record<string, ZodLike>) {
   );
 }
 
-export function entityMetadata(config: EntityConfigLike): DevtoolEntity {
-  const baseShape = shapeOf(config.baseSchema);
-  const createShape = shapeOf(config.createSchema);
-  const mutualShape = effectiveMutualShape(config);
-  const shape = { ...baseShape, ...createShape, ...mutualShape };
-  const mutualFields = new Set([
-    ...Object.keys(mutualShape),
-    ...Object.keys(config.mutual?.mutualFields ?? {}),
-  ]);
-  const uniqueFields = (config.uniqueFields ?? []).map(String);
+// A relation as a create body has it: IDs, or an ID when it takes one.
+const relationField = (
+  name: string,
+  { one, required }: Relation,
+): DevtoolField => ({
+  name,
+  type: one ? 'string' : 'string[]',
+  required: !!required,
+  relationship: true,
+  unique: false,
+  example: one ? 'example-id' : [],
+  timestamp: false,
+});
 
-  const fields = fieldsMetadata(shape, mutualFields, new Set(uniqueFields));
-  const createTemplate = templateFor(shape);
-  const searchFields = config.search?.fields?.length
-    ? config.search.fields.map(({ field }) => String(field))
-    : (config.searchableFields ?? []).map(String);
-  const mutualsByEntity = new Map<string, DevtoolMutual>();
-  for (const [field, relationship] of Object.entries(
-    config.mutual?.mutualFields ?? {},
-  )) {
-    if (relationship.entityType === undefined) continue;
-    const entityType = String(relationship.entityType);
-    const existing = mutualsByEntity.get(entityType);
-    const asEntity = relationship.mutual?.asEntity;
-    const dataSchema = asEntity
-      ? (asEntity.createSchema ?? asEntity.baseSchema)
-      : relationship.mutual?.mutualDataSchema;
-    const dataShape = shapeOf(dataSchema);
-    mutualsByEntity.set(entityType, {
-      entityType,
-      fields: [...(existing?.fields ?? []), field],
-      dataFields: Object.keys(dataShape).length
-        ? fieldsMetadata(dataShape)
-        : (existing?.dataFields ?? []),
-      createTemplate: Object.keys(dataShape).length
-        ? templateFor(dataShape)
-        : (existing?.createTemplate ?? {}),
-      ...(asEntity?.name !== undefined
-        ? { asEntity: String(asEntity.name) }
-        : existing?.asEntity
-          ? { asEntity: existing.asEntity }
-          : {}),
-    });
-  }
+/** `entities`: every config, by name, for the links stored as one of them. */
+export function entityMetadata(
+  config: AnyEntity,
+  entities: Record<string, AnyEntity> = {},
+): DevtoolEntity {
+  const shape = config.fields as Record<string, ZodLike>;
+  const relations = config.relations as Record<string, Relation>;
+  const uniqueFields = config.unique.map(String);
+  const relationFields = Object.entries(relations).map(([name, relation]) =>
+    relationField(name, relation),
+  );
+  const fields = [
+    ...fieldsMetadata(shape, new Set(), new Set(uniqueFields)),
+    ...relationFields,
+  ];
+  const createTemplate = {
+    ...templateFor(shape),
+    ...Object.fromEntries(
+      relationFields
+        .filter(({ required }) => required)
+        .map(({ name, example }) => [name, example]),
+    ),
+  };
+  const searchFields = (config.search?.fields ?? []).map(({ field }) =>
+    String(field),
+  );
+  const mutuals = Object.entries(relations).map(([field, relation]) => {
+    const { target, link } = relation;
+    const dataShape = (link ? linkFields(link, entities) : {}) as Record<
+      string,
+      ZodLike
+    >;
+    return {
+      entityType: String(target),
+      fields: [field],
+      dataFields: fieldsMetadata(dataShape),
+      createTemplate: templateFor(dataShape),
+      ...(link?.asEntity && { asEntity: String(link.asEntity) }),
+    };
+  });
 
   return {
     name: String(config.name),
@@ -432,10 +407,8 @@ export function entityMetadata(config: EntityConfigLike): DevtoolEntity {
     searchable: searchFields.length > 0,
     searchFields,
     uniqueFields,
-    tags: (config.tags ?? [])
-      .filter(({ name }) => name !== undefined)
-      .map(({ name }) => String(name)),
-    mutuals: [...mutualsByEntity.values()],
+    tags: Object.keys(config.tags),
+    mutuals,
     fields,
     createTemplate,
   };

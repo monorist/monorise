@@ -1,3 +1,4 @@
+import { adjustStart } from '../helpers/stored-defaults';
 import { isDeepStrictEqual } from 'node:util';
 import type { AttributeValue } from '@aws-sdk/client-dynamodb';
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
@@ -95,9 +96,10 @@ export const planGuardedChange = (
       changed.map((field) => [
         field,
         operation === 'adjust'
-          ? // DynamoDB adds to the stored value, and takes a missing one as 0
-            // whatever the field's default.
-            addDecimals(Number(stored[field] ?? 0), values[field] as number)
+          ? addDecimals(
+              Number(stored[field] ?? adjustStart(entity, field)),
+              values[field] as number,
+            )
           : values[field],
       ]),
     ),

@@ -26,6 +26,8 @@ import {
   maskChange,
   policyLookup,
 } from '../helpers/connection-policy';
+import type { EntityConfigs } from '../helpers/entity-config';
+import { withDefaults, withLinkDefaults } from '../helpers/stored-defaults';
 import { getManagementApi } from '../helpers/management-api';
 import { isRetryableError } from '../helpers/retryable-error';
 import type { DependencyContainer } from '../services/DependencyContainer';
@@ -44,10 +46,15 @@ type WebSocketConnectEvent = APIGatewayProxyWebsocketEventV2 & {
 export const publicData = (
   image: Record<string, AttributeValue>,
   isMutual: boolean,
+  configs?: EntityConfigs,
 ) => {
   // A stream image is a table item; the two packages type it apart.
   const item = image as unknown as Record<string, ItemAttributeValue>;
-  return (isMutual ? Mutual.fromItem(item) : Entity.fromItem(item)).toJSON();
+  return (
+    isMutual
+      ? withLinkDefaults(configs, Mutual.fromItem(item))
+      : withDefaults(configs, Entity.fromItem(item))
+  ).toJSON();
 };
 
 const CONN_PREFIX = 'CONN#';
@@ -701,7 +708,7 @@ export const broadcast =
           : undefined;
         const mutualData =
           mutualType && mutualType !== 'mutual.deleted'
-            ? publicData(image, isMutual)
+            ? publicData(image, isMutual, container.config.EntityConfig)
             : undefined;
 
         if (isMutual) {
@@ -759,7 +766,9 @@ export const broadcast =
               payload: {
                 entityType,
                 entityId,
-                data: isRemove ? undefined : publicData(image, isMutual),
+                data: isRemove
+                  ? undefined
+                  : publicData(image, isMutual, container.config.EntityConfig),
               },
             };
 
@@ -803,7 +812,13 @@ export const broadcast =
                 payload: {
                   entityType,
                   entityId,
-                  data: isRemove ? undefined : publicData(image, isMutual),
+                  data: isRemove
+                    ? undefined
+                    : publicData(
+                        image,
+                        isMutual,
+                        container.config.EntityConfig,
+                      ),
                 },
               },
           feedEntityTypes,

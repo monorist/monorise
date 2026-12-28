@@ -7,6 +7,7 @@ import { execSync, spawn } from 'node:child_process';
 import chokidar from 'chokidar';
 import { fileURLToPath } from 'node:url';
 import { generateFiles, type GeneratedFrom } from './commands/utils/generate';
+import { runCodemodCommand } from './commands/codemod';
 import { runDevtoolCommand } from './commands/devtool';
 import { ROOT_TSCONFIG_TEMPLATE } from './templates/root-tsconfig';
 
@@ -109,8 +110,12 @@ async function runInitCommand(rootPath?: string) {
   fs.mkdirSync(projectRoot, { recursive: true });
   fs.mkdirSync(path.join(projectRoot, 'apps'), { recursive: true });
   fs.mkdirSync(path.join(projectRoot, 'services', 'core'), { recursive: true });
-  fs.mkdirSync(path.join(projectRoot, 'monorise', 'configs'), { recursive: true });
-  fs.mkdirSync(path.join(projectRoot, 'monorise', 'mutuals'), { recursive: true });
+  fs.mkdirSync(path.join(projectRoot, 'monorise', 'configs'), {
+    recursive: true,
+  });
+  fs.mkdirSync(path.join(projectRoot, 'monorise', 'mutuals'), {
+    recursive: true,
+  });
 
   // Step 2: Create root package.json
   console.log('📦 Initializing root package.json...');
@@ -156,9 +161,14 @@ async function runInitCommand(rootPath?: string) {
   }
 
   // Step 6: Install dependencies
-  console.log('\n📦 Installing dependencies (monorise, hono, zod, shadcn utilities)...');
+  console.log(
+    '\n📦 Installing dependencies (monorise, hono, zod, shadcn utilities)...',
+  );
   try {
-    execCommand('npm install monorise hono zod clsx class-variance-authority radix-ui lucide-react tailwind-merge react-hook-form @hookform/resolvers', projectRoot);
+    execCommand(
+      'npm install monorise hono zod clsx class-variance-authority radix-ui lucide-react tailwind-merge react-hook-form @hookform/resolvers',
+      projectRoot,
+    );
   } catch (error) {
     console.error('Failed to install dependencies:', error);
     process.exit(1);
@@ -175,8 +185,8 @@ async function runInitCommand(rootPath?: string) {
     readTemplate('api-keys.ts'),
   );
 
-  // Step 8: Create shared mutual config (referenced by both User and Team)
-  console.log('🔗 Creating team-membership mutual config...');
+  // Step 8: Create shared link (referenced by both User and Team)
+  console.log('🔗 Creating the team-membership link...');
   fs.writeFileSync(
     path.join(projectRoot, 'monorise', 'mutuals', 'team-membership.ts'),
     readTemplate('team-membership.mutual.ts'),
@@ -215,7 +225,10 @@ async function runInitCommand(rootPath?: string) {
   // Step 12: Create sst.config.ts with monorise
   console.log('⚙️  Creating sst.config.ts with Monorise...');
   const sstConfigPath = path.join(projectRoot, 'sst.config.ts');
-  fs.writeFileSync(sstConfigPath, readTemplate('sst.config.ts').replace('{{PROJECT_NAME}}', projectName));
+  fs.writeFileSync(
+    sstConfigPath,
+    readTemplate('sst.config.ts').replace('{{PROJECT_NAME}}', projectName),
+  );
 
   // Step 13: Install SST providers (after sst.config.ts exists)
   console.log('\n☁️  Installing SST providers...');
@@ -240,12 +253,16 @@ async function runInitCommand(rootPath?: string) {
   if (pagePath) {
     try {
       fs.writeFileSync(pagePath, readTemplate('example-page.tsx'));
-      console.log(`Created example page at ${path.relative(projectRoot, pagePath)}`);
+      console.log(
+        `Created example page at ${path.relative(projectRoot, pagePath)}`,
+      );
     } catch (error) {
       console.warn('Warning: Could not create example page:', error);
     }
   } else {
-    console.warn('Warning: Could not find apps/web/src/app or apps/web/app directory');
+    console.warn(
+      'Warning: Could not find apps/web/src/app or apps/web/app directory',
+    );
   }
 
   // Step 15: Create global components, lib/utils, UI components, and globals.css
@@ -335,7 +352,12 @@ async function runInitCommand(rootPath?: string) {
     }
 
     // Replace postcss.config.mjs with @tailwindcss/postcss
-    const postcssPath = path.join(projectRoot, 'apps', 'web', 'postcss.config.mjs');
+    const postcssPath = path.join(
+      projectRoot,
+      'apps',
+      'web',
+      'postcss.config.mjs',
+    );
     if (fs.existsSync(postcssPath)) {
       fs.writeFileSync(
         postcssPath,
@@ -373,7 +395,12 @@ async function runInitCommand(rootPath?: string) {
 
   // Step 16: Update apps/web tsconfig.json with monorise path alias
   console.log('⚙️  Updating apps/web tsconfig.json...');
-  const webTsconfigPath = path.join(projectRoot, 'apps', 'web', 'tsconfig.json');
+  const webTsconfigPath = path.join(
+    projectRoot,
+    'apps',
+    'web',
+    'tsconfig.json',
+  );
   if (fs.existsSync(webTsconfigPath)) {
     try {
       const webTsconfigContent = fs.readFileSync(webTsconfigPath, 'utf8');
@@ -393,9 +420,15 @@ async function runInitCommand(rootPath?: string) {
       // the generated config.ts. Not index.ts: Vite 8 (Rolldown) names a chunk
       // whose module is index.ts after its folder, emitting `.monorise-*.js`,
       // which static servers that skip dot-files answer with 404.
-      webTsconfig.compilerOptions.paths['#/monorise'] = ['../../.monorise/config'];
-      const hasSrcDir = fs.existsSync(path.join(projectRoot, 'apps', 'web', 'src'));
-      webTsconfig.compilerOptions.paths['#/*'] = [hasSrcDir ? './src/*' : './*'];
+      webTsconfig.compilerOptions.paths['#/monorise'] = [
+        '../../.monorise/config',
+      ];
+      const hasSrcDir = fs.existsSync(
+        path.join(projectRoot, 'apps', 'web', 'src'),
+      );
+      webTsconfig.compilerOptions.paths['#/*'] = [
+        hasSrcDir ? './src/*' : './*',
+      ];
 
       fs.writeFileSync(webTsconfigPath, JSON.stringify(webTsconfig, null, 2));
     } catch (error) {
@@ -408,7 +441,9 @@ async function runInitCommand(rootPath?: string) {
   try {
     execCommand('npx monorise build', projectRoot);
   } catch (error) {
-    console.warn('Warning: Initial monorise build failed. You can run it manually later.');
+    console.warn(
+      'Warning: Initial monorise build failed. You can run it manually later.',
+    );
   }
 
   console.log('\n' + '='.repeat(60));
@@ -430,15 +465,23 @@ async function runInitCommand(rootPath?: string) {
   console.log(`    (React components using useEntities and createEntity)`);
   console.log(`  • Add backend logic → services/core/routes.ts`);
   console.log(`    (Custom API endpoints with Hono)`);
-  console.log(`  • See the User <-> Team relationship → monorise/mutuals/team-membership.ts`);
-  console.log(`    (createMutualConfig — shared schema, referenced from both entity configs)`);
+  console.log(
+    `  • See the User <-> Team relationship → monorise/mutuals/team-membership.ts`,
+  );
+  console.log(
+    `    (createMutualConfig — shared schema, referenced from both entity configs)`,
+  );
   console.log(`\n🚀 Next steps:`);
   console.log(`  cd ${projectName}`);
   console.log(`  npx sst dev`);
   console.log(`\n🔒 Before real users sign in:`);
   if (apiRoutes) {
-    console.log(`  • The generated API routes don't check who is asking. Add your sign-in to both:`);
-    console.log(`      Requests → ${apiRoutes.proxy} (https://monorise.dev/proxy)`);
+    console.log(
+      `  • The generated API routes don't check who is asking. Add your sign-in to both:`,
+    );
+    console.log(
+      `      Requests → ${apiRoutes.proxy} (https://monorise.dev/proxy)`,
+    );
     console.log(`      Live updates → ${apiRoutes.ticket}`);
   }
   console.log(`  • Set your own API keys: https://monorise.dev/api-keys`);
@@ -550,6 +593,15 @@ async function main() {
         port: portValue === undefined ? undefined : Number(portValue),
         open: !args.includes('--no-open'),
       });
+    } else if (command === 'codemod') {
+      await runCodemodCommand(
+        args
+          .slice(1)
+          .filter(
+            (arg, i, rest) => ![arg, rest[i - 1]].includes('--config-root'),
+          ),
+        rootPath,
+      );
     } else if (command === 'init') {
       // init is greenfield-only — it always creates a fresh directory named via
       // --name, never an existing path. --config-root doesn't apply here.
@@ -560,6 +612,7 @@ async function main() {
           '  monorise dev [--config-root <path>]\n' +
           '  monorise build [--config-root <path>]\n' +
           '  monorise devtool [--stage <stage>] [--api-url <url>] [--api-key <key>] [--port <port>] [--no-open] [--config-root <path>]\n' +
+          '  monorise codemod [<file or directory>...]\n' +
           '  monorise init [--name <project-name>]',
       );
       process.exit(1);
