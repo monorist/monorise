@@ -21,11 +21,12 @@ export type EventDetailBody = {
 const tagKey = (tag: Tag) => `${tag.group}#${tag.sortValue}`;
 
 /**
- * `since`: the entity's createdAt. A tag row written before it, or written
- * by a version that didn't stamp it, may be the row of an entity deleted
- * from under this id, which that delete's clean-up hasn't removed yet and
- * will. It counts as absent, so a tag the entity has is written again, and
- * one it hasn't is removed.
+ * `since`: the entity's createdAt. A tag row keeps the createdAt of the
+ * entity it was written for. One that differs is the row of an entity
+ * deleted from under this id, which that delete's clean-up hasn't removed
+ * yet. It counts as absent, so a tag the entity has is written again, and one
+ * it hasn't is removed. A row written before tag rows kept it is taken as the
+ * entity's.
  */
 function compareTags(
   existingTags: (Tag & { createdAt?: string })[],
@@ -37,7 +38,7 @@ function compareTags(
   remain: Tag[];
 } {
   const isCurrent = (tag: { createdAt?: string }) =>
-    !since || (tag.createdAt !== undefined && tag.createdAt >= since);
+    !since || tag.createdAt === undefined || tag.createdAt === since;
   const newKeys = new Set(newTags.map(tagKey));
   const stale = existingTags.filter(
     (tag) => !isCurrent(tag) && !newKeys.has(tagKey(tag)),

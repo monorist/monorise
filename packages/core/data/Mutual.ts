@@ -26,6 +26,15 @@ export class Mutual<
   T extends Entity,
   M extends Record<string, unknown>,
 > {
+  /**
+   * The createdAt of each entity when the link was made. A row's `by` entity
+   * is the one it's stored under, so a link stored under an entity whose
+   * createdAt differs is one of an entity deleted from under that id. Links
+   * made before these were kept have neither.
+   */
+  public byEntityCreatedAt?: string;
+  public entityCreatedAt?: string;
+
   constructor(
     public byEntityType: B,
     public byEntityId: string,
@@ -54,7 +63,7 @@ export class Mutual<
 
     const parsedItem = unmarshall(item);
 
-    return new Mutual<B, T, M>(
+    const mutual = new Mutual<B, T, M>(
       parsedItem.byEntityType,
       parsedItem.byEntityId,
       parsedItem.byData,
@@ -71,6 +80,9 @@ export class Mutual<
       // expiresAt is stored as epoch seconds (DynamoDB TTL requires type N)
       parsedItem.expiresAt ? new Date(parsedItem.expiresAt * 1000) : undefined,
     );
+    mutual.byEntityCreatedAt = parsedItem.byEntityCreatedAt;
+    mutual.entityCreatedAt = parsedItem.entityCreatedAt;
+    return mutual;
   }
 
   public mainKeys(): Record<string, AttributeValue> {
@@ -127,7 +139,14 @@ export class Mutual<
 
   toItem(): Record<string, AttributeValue> {
     return {
-      ...marshall(this.toJSON(), { removeUndefinedValues: true }),
+      ...marshall(
+        {
+          ...this.toJSON(),
+          byEntityCreatedAt: this.byEntityCreatedAt,
+          entityCreatedAt: this.entityCreatedAt,
+        },
+        { removeUndefinedValues: true },
+      ),
       ...this.mainKeys(),
     };
   }
@@ -142,6 +161,8 @@ export class Mutual<
       entityType: item.byEntityType,
       entityId: item.byEntityId,
       data: this.byData,
+      byEntityCreatedAt: this.entityCreatedAt,
+      entityCreatedAt: this.byEntityCreatedAt,
     };
 
     return {
@@ -420,6 +441,9 @@ export class MutualRepository extends Repository {
       ConditionExpression?: string;
       ExpressionAttributeNames?: Record<string, string>;
       ExpressionAttributeValues?: Record<string, AttributeValue>;
+      // The relationship whose two rows these replace. Its own item goes in
+      // the same transaction: no row points to it once they're rewritten.
+      replacesMutualId?: string;
     },
   ): TransactWriteItem[] {
     debugLog('[MONORISE_DEBUG] createMutualTransactItems:', {
@@ -478,6 +502,19 @@ export class MutualRepository extends Repository {
           },
         },
       },
+      ...(opts?.replacesMutualId
+        ? [
+            {
+              Delete: {
+                TableName: this.TABLE_NAME,
+                Key: {
+                  PK: { S: `MUTUAL#${opts.replacesMutualId}` },
+                  SK: { S: '#METADATA#' },
+                },
+              },
+            },
+          ]
+        : []),
     ];
 
     return TransactItems;
@@ -500,6 +537,10 @@ export class MutualRepository extends Repository {
       ExpressionAttributeNames?: Record<string, string>;
       ExpressionAttributeValues?: Record<string, AttributeValue>;
       createAndUpdateDatetime?: Date;
+      // The two entities' createdAt, kept on the link's rows.
+      byEntityCreatedAt?: string;
+      entityCreatedAt?: string;
+      replacesMutualId?: string;
     },
   ): Promise<Mutual<B, T, M>> {
     const errorContext: Record<string, unknown> = {};
@@ -517,10 +558,13 @@ export class MutualRepository extends Repository {
       currentDatetime,
       currentDatetime,
     );
+    mutual.byEntityCreatedAt = opts?.byEntityCreatedAt;
+    mutual.entityCreatedAt = opts?.entityCreatedAt;
     const TransactItems = this.createMutualTransactItems(mutual, {
       ConditionExpression: opts?.ConditionExpression,
       ExpressionAttributeNames: opts?.ExpressionAttributeNames,
       ExpressionAttributeValues: opts?.ExpressionAttributeValues,
+      replacesMutualId: opts?.replacesMutualId,
     });
     errorContext.TransactItems = TransactItems;
 

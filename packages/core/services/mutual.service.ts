@@ -228,10 +228,12 @@ export class MutualService {
       const data = entitiesInTransaction?.get(entityInTransactionKey(type, id));
       return data ? { data } : this.entityRepository.getEntity(type, id);
     };
-    const [{ data: byEntityData }, { data: entityData }] = await Promise.all([
+    const [byEntity, targetEntity] = await Promise.all([
       readEntity(byEntityType, byEntityId),
       readEntity(entityType, entityId),
     ]);
+    const { data: byEntityData } = byEntity;
+    const { data: entityData } = targetEntity;
     debugLog('[MONORISE_DEBUG] createMutual entities fetched:', {
       hasByEntityData: !!byEntityData,
       hasEntityData: !!entityData,
@@ -263,6 +265,10 @@ export class MutualService {
       currentDatetime,
       currentDatetime,
     );
+    // Unknown for an entity this transaction creates: its link then counts
+    // as the entity's, as one made before links kept it.
+    mutual.byEntityCreatedAt = (byEntity as { createdAt?: string }).createdAt;
+    mutual.entityCreatedAt = (targetEntity as { createdAt?: string }).createdAt;
     debugLog('[MONORISE_DEBUG] createMutual mutual object created:', {
       mutualId: mutual.mutualId,
     });

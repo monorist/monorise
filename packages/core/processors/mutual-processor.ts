@@ -208,16 +208,20 @@ export const handler =
             return warnIfGone(byEntity);
           }
 
-          // A link stored under the entity from before it was created is the
-          // link of an entity deleted from under this id, which that link's
-          // own removal hasn't reached yet. It counts as absent: one the
-          // field keeps is made again, one it drops goes with that removal.
-          const links = mutuals.items.filter(
-            (link) =>
-              !byEntity.createdAt ||
-              !link.createdAt ||
-              link.createdAt >= byEntity.createdAt,
-          );
+          // A link keeps the createdAt of the entity it's stored under. One
+          // that differs is the link of an entity deleted from under this id,
+          // which its relationship's removal hasn't reached yet. It counts as
+          // absent: one the field keeps is made again, replacing that
+          // relationship, and one it drops goes with that removal. A link
+          // made before links kept it is taken as the entity's.
+          const isStale = (link: { byEntityCreatedAt?: string }) =>
+            link.byEntityCreatedAt !== undefined &&
+            byEntity.createdAt !== undefined &&
+            link.byEntityCreatedAt !== byEntity.createdAt;
+          const links = mutuals.items.filter((link) => !isStale(link));
+          const replacedMutualId = (id: string) =>
+            mutuals.items.find((link) => link.entityId === id && isStale(link))
+              ?.mutualId;
 
           // Determine which entities were added, removed, or need updates
           const existingEntityIds = new Set(links.map((m) => m.entityId));
@@ -303,6 +307,9 @@ export const handler =
                       ':publishedAt': { S: publishedAt },
                     },
                     createAndUpdateDatetime: new Date(publishedAt),
+                    byEntityCreatedAt: byEntity.createdAt,
+                    entityCreatedAt: entity.createdAt,
+                    replacesMutualId: replacedMutualId(id),
                   },
                 );
                 newLinks.push(link);
@@ -341,6 +348,8 @@ export const handler =
                 currentDatetime,
                 currentDatetime,
               );
+              mutual.byEntityCreatedAt = byEntity.createdAt;
+              mutual.entityCreatedAt = entity.createdAt;
 
               const mutualTransactItems =
                 mutualRepository.createMutualTransactItems(mutual, {
@@ -352,6 +361,7 @@ export const handler =
                   ExpressionAttributeValues: {
                     ':publishedAt': { S: publishedAt },
                   },
+                  replacesMutualId: replacedMutualId(id),
                 });
 
               // The synthetic entity always goes into the SAME transaction as the mutual: either

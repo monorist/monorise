@@ -1,5 +1,5 @@
 import type { AttributeValue } from '@aws-sdk/client-dynamodb';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { createEntityConfig } from '../../../base';
 import type { Entity as EntityType } from '../../../base';
@@ -248,5 +248,34 @@ describe('an entity created again under the id of a removed one', () => {
     for (const Key of [tag, tagOfEntity]) {
       expect((await get(Key))?.createdAt?.S).toBe(entity.createdAt);
     }
+  });
+
+  // Not rewritten after a deploy: a row from before has no createdAt.
+  it("takes a tag row written before tag rows kept the createdAt as the entity's", async () => {
+    const data = { username: 'dee', email: 'dee@example.com' };
+    await container.entityRepository.createEntity(
+      MEMBER,
+      { name: data.username, ...data } as never,
+      'm6',
+    );
+    await tagEvent('m6');
+    const { tagOfEntity } = copiesOf('m6', data, 'p1');
+    await client.updateItem({
+      TableName: TABLE_NAME,
+      Key: tagOfEntity,
+      UpdateExpression: 'REMOVE createdAt',
+    });
+
+    const putItem = vi.spyOn(client, 'putItem');
+    try {
+      await tagEvent('m6');
+      const tagWrites = putItem.mock.calls.filter(([input]) =>
+        JSON.stringify(input.Item?.SK).includes('vip'),
+      );
+      expect(tagWrites).toEqual([]);
+    } finally {
+      putItem.mockRestore();
+    }
+    expect(await get(tagOfEntity)).toBeDefined();
   });
 });

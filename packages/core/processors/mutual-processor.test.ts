@@ -1176,10 +1176,12 @@ describe('mutual-processor handler — a link removed, then added again', () => 
 
 // An entity deleted and created again under the same id: the deleted one's
 // link under it stays until that link's own removal is replicated, which can
-// come after the new entity's event.
+// come after the new entity's event. A link keeps the createdAt of the entity
+// it's stored under, which tells them apart.
 describe("mutual-processor handler — an entity created again under a deleted entity's id", () => {
   const createdAt = '2026-01-01T00:00:00.000Z';
-  const setUp = () => {
+  const before = '2025-12-31T00:00:00.000Z';
+  const setUp = (link: Record<string, unknown> = {}) => {
     const getEntity = vi.fn().mockResolvedValue({ data: {}, createdAt });
     const listEntitiesByEntity = vi.fn().mockResolvedValue({
       items: [
@@ -1187,7 +1189,9 @@ describe("mutual-processor handler — an entity created again under a deleted e
           entityId: 'course-1',
           mutualId: 'deleted-entity-link',
           mutualData: { role: 'student' },
-          createdAt: '2025-12-31T00:00:00.000Z',
+          createdAt: before,
+          byEntityCreatedAt: before,
+          ...link,
         },
       ],
     });
@@ -1199,27 +1203,99 @@ describe("mutual-processor handler — an entity created again under a deleted e
     Object.assign(built.mutualRepository, { deleteMutual });
     return { ...built, deleteMutual };
   };
+  const run = (container: DependencyContainer, mutualIds: string[]) =>
+    handler(container)(buildEvent({ mutualIds, publishedAt: createdAt }));
 
-  it("makes a link the field keeps again, rather than take the deleted entity's", async () => {
+  it("makes a link the field keeps again, replacing the deleted entity's relationship", async () => {
     const { container, mutualRepository } = setUp();
 
-    const result = await handler(container)(
-      buildEvent({ mutualIds: ['course-1'], publishedAt: createdAt }),
-    );
-
-    expect(result.batchItemFailures).toEqual([]);
+    expect((await run(container, ['course-1'])).batchItemFailures).toEqual([]);
     expect(mutualRepository.createMutual).toHaveBeenCalledTimes(1);
+    expect(mutualRepository.createMutual.mock.calls[0][7]).toMatchObject({
+      byEntityCreatedAt: createdAt,
+      entityCreatedAt: createdAt,
+      replacesMutualId: 'deleted-entity-link',
+    });
     expect(mutualRepository.updateMutual).not.toHaveBeenCalled();
   });
 
   it('leaves a link the field drops to its own removal', async () => {
     const { container, deleteMutual } = setUp();
 
-    const result = await handler(container)(
-      buildEvent({ mutualIds: [], publishedAt: createdAt }),
-    );
-
-    expect(result.batchItemFailures).toEqual([]);
+    expect((await run(container, [])).batchItemFailures).toEqual([]);
     expect(deleteMutual).not.toHaveBeenCalled();
+  });
+
+  it("takes a link made before links kept the createdAt as the entity's", async () => {
+    const { container, mutualRepository } = setUp({
+      byEntityCreatedAt: undefined,
+    });
+
+    expect((await run(container, ['course-1'])).batchItemFailures).toEqual([]);
+    expect(mutualRepository.createMutual).not.toHaveBeenCalled();
+  });
+
+  describe('against the real table', () => {
+    const TABLE_NAME = getTableName();
+    const client = createDynamoDbClient();
+    const repository = new MutualRepository(
+      TABLE_NAME,
+      client,
+      new DbUtils(client),
+    );
+    beforeAll(async () => {
+      await createTestTable(TABLE_NAME, client);
+    }, 60000);
+    afterAll(async () => {
+      await deleteTestTable(TABLE_NAME, client);
+    }, 60000);
+
+    const get = async (PK: string, SK: string) =>
+      (
+        await client.getItem({
+          TableName: TABLE_NAME,
+          Key: { PK: { S: PK }, SK: { S: SK } },
+          ConsistentRead: true,
+        })
+      ).Item;
+
+    it('leaves no item of the relationship it replaced', async () => {
+      const deleted = await repository.createMutual(
+        TestEntity.STUDENT as unknown as EntityType,
+        'student-1',
+        {},
+        TestEntity.COURSE as unknown as EntityType,
+        'course-1',
+        {},
+        { role: 'student' },
+        {
+          createAndUpdateDatetime: new Date(before),
+          byEntityCreatedAt: before,
+          entityCreatedAt: before,
+        },
+      );
+      const { container } = setUp();
+      Object.assign(container, { mutualRepository: repository });
+
+      expect((await run(container, ['course-1'])).batchItemFailures).toEqual(
+        [],
+      );
+
+      expect(await get(deleted.mainPk, '#METADATA#')).toBeUndefined();
+      const { items } = await repository.listEntitiesByEntity(
+        TestEntity.STUDENT as unknown as EntityType,
+        'student-1',
+        TestEntity.COURSE as unknown as EntityType,
+        { consistentRead: true },
+      );
+      expect(items).toHaveLength(1);
+      const [link] = items;
+      expect(link.mutualId).not.toBe(deleted.mutualId);
+      expect(link.byEntityCreatedAt).toBe(createdAt);
+      expect(await get(link.mainPk, '#METADATA#')).toBeDefined();
+      const reversed = await get('course#course-1', 'student#student-1');
+      expect(reversed?.R2PK?.S).toBe(link.mainPk);
+      expect(reversed?.byEntityCreatedAt?.S).toBe(createdAt);
+    });
   });
 });
