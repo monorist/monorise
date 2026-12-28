@@ -184,9 +184,13 @@ export const handler =
           // Fetch related entities in parallel. The links are read strongly
           // consistently: a kept link is written back with what the
           // mutualDataProcessor makes of its stored copy, and a lagging copy
-          // would undo a direct update made to it just before.
+          // would undo a direct update made to it just before. So is the
+          // entity: its createdAt tells its links from those of an entity
+          // deleted from under its id, and a lagging copy can be that one.
           const [byEntity, mutuals] = await Promise.all([
-            readEntity(byEntityType, byEntityId).catch((err: unknown) => {
+            readEntity(byEntityType, byEntityId, [
+              { consistentRead: true },
+            ]).catch((err: unknown) => {
               if (err instanceof EntityGone) return err;
               throw err;
             }),
@@ -251,7 +255,10 @@ export const handler =
           // with the full schema: the value the create hook wires an
           // `asEntity` projection's own relationships from.
           const newLinkData = async (id: string) => {
-            const entity = await readEntity(entityType, id).catch(warnIfGone);
+            // Strongly consistent, as the new link keeps its createdAt.
+            const entity = await readEntity(entityType, id, [
+              { consistentRead: true },
+            ]).catch(warnIfGone);
             const processedMutualData = mutualDataProcessor(
               mutualIds,
               new Mutual(

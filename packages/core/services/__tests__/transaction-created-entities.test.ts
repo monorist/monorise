@@ -56,7 +56,9 @@ describe('createMutual with an entity created in the same transaction', () => {
 
     // Only the student, which already exists, is read.
     expect(entityRepository.getEntity).toHaveBeenCalledTimes(1);
-    expect(entityRepository.getEntity).toHaveBeenCalledWith(student, 's1');
+    expect(entityRepository.getEntity).toHaveBeenCalledWith(student, 's1', {
+      consistentRead: true,
+    });
     expect(mutual.byData).toEqual({ name: 'Ada' });
     expect(mutual.data).toEqual({ title: 'Maths' });
   });

@@ -272,12 +272,16 @@ describe('a relationship event naming an entity that no longer exists', () => {
     deleteBeforeWrite(gone);
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const getEntity = entityRepository.getEntity.bind(entityRepository);
+    // The link's preparation reads it first; the check after the commit fails.
+    let unreadReads = 0;
     vi.spyOn(entityRepository, 'getEntity').mockImplementation((async (
       entityType: EntityType,
       id: string,
       opts?: { consistentRead?: boolean },
     ) => {
-      if (id === unread && opts?.consistentRead) throw new Error('throttled');
+      if (id === unread && opts?.consistentRead && ++unreadReads > 1) {
+        throw new Error('throttled');
+      }
       return getEntity(entityType, id, opts);
     }) as never);
 

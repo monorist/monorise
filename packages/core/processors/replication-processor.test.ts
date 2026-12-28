@@ -97,11 +97,12 @@ describe('replication processor — removing an entity', () => {
     expect(dynamodbClient.deleteItem).toHaveBeenCalledWith(
       expect.objectContaining({
         Key: { PK: { S: LIST_ROW }, SK: { S: 'user#u1' } },
+        // A link by the linked entity's createdAt it keeps, or by when it
+        // was made; a copy by the entity's createdAt it holds.
         ConditionExpression:
-          '#RPK = :RPK AND (attribute_not_exists(#createdAt) OR NOT attribute_type(#createdAt, :string) OR #createdAt < :since)',
+          '#RPK = :RPK AND NOT ((attribute_exists(#R2PK) AND attribute_exists(#entityCreatedAt) AND #entityCreatedAt = :since) OR (attribute_exists(#R2PK) AND attribute_not_exists(#entityCreatedAt) AND #createdAt >= :since) OR (attribute_not_exists(#R2PK) AND #createdAt = :since))',
         ExpressionAttributeValues: {
           ':RPK': { S: 'user#u1' },
-          ':string': { S: 'S' },
           ':since': { S: since },
         },
       }),

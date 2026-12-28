@@ -1181,8 +1181,10 @@ describe('mutual-processor handler — a link removed, then added again', () => 
 describe("mutual-processor handler — an entity created again under a deleted entity's id", () => {
   const createdAt = '2026-01-01T00:00:00.000Z';
   const before = '2025-12-31T00:00:00.000Z';
-  const setUp = (link: Record<string, unknown> = {}) => {
-    const getEntity = vi.fn().mockResolvedValue({ data: {}, createdAt });
+  const setUp = (
+    link: Record<string, unknown> = {},
+    getEntity = vi.fn().mockResolvedValue({ data: {}, createdAt }),
+  ) => {
     const listEntitiesByEntity = vi.fn().mockResolvedValue({
       items: [
         {
@@ -1233,6 +1235,46 @@ describe("mutual-processor handler — an entity created again under a deleted e
 
     expect((await run(container, ['course-1'])).batchItemFailures).toEqual([]);
     expect(mutualRepository.createMutual).not.toHaveBeenCalled();
+  });
+
+  // Right after the delete and the new create, a lagging copy of the
+  // entity can still be the deleted one.
+  describe('when an eventually consistent read returns the deleted entity', () => {
+    const lagging = () =>
+      vi.fn(
+        async (
+          _type: unknown,
+          _id: unknown,
+          opts?: { consistentRead?: boolean },
+        ) => ({
+          data: {},
+          createdAt: opts?.consistentRead ? createdAt : before,
+        }),
+      );
+    const live = { mutualId: 'live-link', byEntityCreatedAt: createdAt };
+
+    it('keeps a live link, and gives a new one the createdAt of the entity there now', async () => {
+      const { container, mutualRepository } = setUp(live, lagging());
+
+      expect(
+        (await run(container, ['course-1', 'course-2'])).batchItemFailures,
+      ).toEqual([]);
+      expect(mutualRepository.createMutual).toHaveBeenCalledTimes(1);
+      const [call] = mutualRepository.createMutual.mock.calls;
+      expect(call[4]).toBe('course-2');
+      expect(call[7]).toMatchObject({
+        byEntityCreatedAt: createdAt,
+        entityCreatedAt: createdAt,
+        replacesMutualId: undefined,
+      });
+    });
+
+    it('deletes a live link the field drops', async () => {
+      const { container, deleteMutual } = setUp(live, lagging());
+
+      expect((await run(container, [])).batchItemFailures).toEqual([]);
+      expect(deleteMutual).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('against the real table', () => {

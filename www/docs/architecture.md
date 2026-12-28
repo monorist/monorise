@@ -217,4 +217,4 @@ The replication indexes (`R1PK/R2PK`) support fast updates of denormalized items
 
 Both indexes project only keys, so refreshing a copy's data doesn't write an index.
 
-When an entity is removed, the replication processor deletes its copies. Its record can run again later, when Lambda retries it or a record before it in its batch, and by then an entity may have been created again under the same id. The processor then reads that entity's `createdAt` and deletes only rows created before it, so the new entity keeps its list, unique-field, email, search, tag and relationship rows.
+When an entity is removed, the replication processor deletes its copies. Its record can run again later, when Lambda retries it or a record before it in its batch, and by then an entity may have been created again under the same id. The processor then reads that entity's `createdAt` and keeps the rows that are that entity's, so it keeps its list, unique-field, email, search, tag and relationship rows. Each copy holds the `createdAt` of the entity it was written for, and a relationship's rows hold the `createdAt` of both its entities.

@@ -153,6 +153,14 @@ const recreatedAt = async (
   return Item?.createdAt?.S;
 };
 
+/**
+ * A row of the entity created at `:since` under a removed entity's id: a link
+ * (with R2PK) by the entity's createdAt it keeps, or by when it was made if
+ * it keeps none; a copy by the entity's createdAt it holds.
+ */
+const RECREATED_ROW =
+  '(attribute_exists(#R2PK) AND attribute_exists(#entityCreatedAt) AND #entityCreatedAt = :since) OR (attribute_exists(#R2PK) AND attribute_not_exists(#entityCreatedAt) AND #createdAt >= :since) OR (attribute_not_exists(#R2PK) AND #createdAt = :since)';
+
 const itemKey = ({ dynamodb }: DynamoDBStreamEvent) => {
   const { PK, SK } = dynamodb?.Keys ?? dynamodb?.NewImage ?? {};
   return JSON.stringify([PK?.S, SK?.S]);
@@ -347,16 +355,20 @@ export const handler =
               : []),
           ]);
 
-          // Rows created at or after an entity now under the id are that
-          // entity's, and stay. Without one, every row goes, as before.
+          // The rows of an entity now under the id stay. A copy holds the
+          // createdAt of the entity it was written for. A link under a related
+          // entity holds the linked entity's as entityCreatedAt, or, made
+          // before links kept it, was made at or after the entity was. Without
+          // an entity under the id, every row goes, as before.
           const since =
             isEntity && !isWebSocketRecord(removedKeys.PK.S)
               ? await recreatedAt(dynamodbClient, TableName, removedKeys)
               : undefined;
-          const isRecreated = (createdAt?: AttributeValue) =>
+          const isRecreatedLink = (item?: Record<string, AttributeValue>) =>
             since !== undefined &&
-            createdAt?.S !== undefined &&
-            createdAt.S >= since;
+            (item?.entityCreatedAt !== undefined
+              ? item.entityCreatedAt.S === since
+              : item?.createdAt?.S !== undefined && item.createdAt.S >= since);
 
           // The relationships of a removed entity go with it. The index
           // doesn't say which they are, so that's read from the entity's row
@@ -374,12 +386,16 @@ export const handler =
                 TableName,
                 Key: { PK, SK },
                 ConsistentRead: true,
-                ProjectionExpression: 'R1PK, R2PK, #createdAt',
-                ExpressionAttributeNames: { '#createdAt': 'createdAt' },
+                ProjectionExpression:
+                  'R1PK, R2PK, #createdAt, #entityCreatedAt',
+                ExpressionAttributeNames: {
+                  '#createdAt': 'createdAt',
+                  '#entityCreatedAt': 'entityCreatedAt',
+                },
               });
               // A relationship of the entity now under the id stays.
               return Item?.R1PK?.S === removedKeys.PK.S &&
-                !isRecreated(Item?.createdAt)
+                !isRecreatedLink(Item)
                 ? Item?.R2PK?.S
                 : undefined;
             }),
@@ -398,9 +414,10 @@ export const handler =
 
           // Found through the index, which can lag: a row only while it still
           // belongs to the removed item. A UNIQUE# row freed by the delete
-          // may already be another entity's, and must stay theirs. A row with
-          // no createdAt string goes: Core writes one on every row of an
-          // entity's, so it's from an older version.
+          // may already be another entity's, and must stay theirs. With an
+          // entity under the id, not a row of its: a link (it has R2PK) as
+          // in isRecreatedLink, a copy unless its createdAt is the entity's.
+          // A comparison with a missing value is false, so such a row goes.
           const replicaDeletes = itemsToDelete.map((item) =>
             dynamodbClient.deleteItem({
               TableName,
@@ -411,17 +428,18 @@ export const handler =
               ConditionExpression:
                 since === undefined
                   ? '#RPK = :RPK'
-                  : '#RPK = :RPK AND (attribute_not_exists(#createdAt) OR NOT attribute_type(#createdAt, :string) OR #createdAt < :since)',
+                  : `#RPK = :RPK AND NOT (${RECREATED_ROW})`,
               ExpressionAttributeNames: {
                 '#RPK': targetRPK,
-                ...(since !== undefined && { '#createdAt': 'createdAt' }),
+                ...(since !== undefined && {
+                  '#R2PK': 'R2PK',
+                  '#createdAt': 'createdAt',
+                  '#entityCreatedAt': 'entityCreatedAt',
+                }),
               },
               ExpressionAttributeValues: {
                 ':RPK': removedKeys.PK,
-                ...(since !== undefined && {
-                  ':string': { S: 'S' },
-                  ':since': { S: since },
-                }),
+                ...(since !== undefined && { ':since': { S: since } }),
               },
             }),
           );

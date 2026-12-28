@@ -278,4 +278,73 @@ describe('an entity created again under the id of a removed one', () => {
     }
     expect(await get(tagOfEntity)).toBeDefined();
   });
+
+  // A link is made with its event's time, which can come before the entity
+  // it links was created. It keeps that entity's createdAt.
+  it('keeps a link to the new entity made from an event published before it was created', async () => {
+    await container.entityRepository.createEntity(
+      MEMBER,
+      { name: 'fay' } as never,
+      'm7',
+    );
+    const removed = await remove('m7');
+
+    await aMomentLater();
+    const entity = await container.entityRepository.createEntity(
+      MEMBER,
+      { name: 'fay' } as never,
+      'm7',
+    );
+    const createdAt = entity.createdAt as string;
+    const link = await container.mutualRepository.createMutual(
+      PRODUCT,
+      'p7',
+      {},
+      MEMBER,
+      'm7',
+      {},
+      {},
+      {
+        createAndUpdateDatetime: new Date(Date.parse(createdAt) - 1000),
+        entityCreatedAt: createdAt,
+      },
+    );
+    await replicate('REMOVE', 'm7', removed);
+
+    expect(await get(key('product#p7', pkOf('m7')))).toBeDefined();
+    expect(await get(link.mainKeys())).toBeDefined();
+  });
+
+  // Each copy holds the createdAt of the entity it was written for, so
+  // they're told apart whatever the new entity's createdAt.
+  it('still deletes what the removed entity left when the new one is given an earlier createdAt', async () => {
+    const before = { username: 'gus', email: 'gus@example.com' };
+    const after = { username: 'gustav', email: 'gustav@example.com' };
+    await container.entityRepository.createEntity(
+      MEMBER,
+      { name: before.username, ...before } as never,
+      'm8',
+    );
+    const { unique, email } = copiesOf('m8', before, 'p1');
+    const rows = await Promise.all([unique, email].map(get));
+    const removed = await remove('m8');
+
+    await container.entityRepository.createEntity(
+      MEMBER,
+      { name: after.username, ...after } as never,
+      'm8',
+      { createAndUpdateDatetime: new Date('2020-01-01T00:00:00.000Z') },
+    );
+    // As if deleting them had failed the first time.
+    for (const row of rows) await put(row as Row);
+    await replicate('REMOVE', 'm8', removed);
+
+    for (const Key of [unique, email]) {
+      expect(await get(Key)).toBeUndefined();
+    }
+    const kept = copiesOf('m8', after, 'p1');
+    for (const Key of [kept.list, kept.unique, kept.email]) {
+      expect((await get(Key))?.R1PK?.S).toBe(pkOf('m8'));
+    }
+  });
 });

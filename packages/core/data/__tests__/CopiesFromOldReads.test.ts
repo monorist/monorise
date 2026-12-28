@@ -434,7 +434,9 @@ describe('a copy written from a read the entity has since outrun', () => {
     );
     entityRepository.getEntity = getEntity;
 
-    expect(reads).toBe(4);
+    // Each link's preparation reads both its entities (6), as a link keeps
+    // their createdAt. The check after the commit reads each entity once (4).
+    expect(reads).toBe(10);
   });
 
   it('a refresh leaves a deleted link as it is', async () => {
