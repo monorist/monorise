@@ -1,4 +1,4 @@
-import type { Entity, EntitySchemaMap } from '@monorise/base';
+import type { Entity, EntityLinkMap, EntitySchemaMap } from '@monorise/base';
 
 type MutualDataWithIndex = {
   index: number;
@@ -7,14 +7,23 @@ type MutualDataWithIndex = {
 // biome-ignore lint/suspicious/noEmptyInterface: To be extended via declare module
 interface MutualDataMapping {}
 
-type MutualData<
-  B extends Entity,
-  T extends Entity,
-> = B extends keyof MutualDataMapping
-  ? T extends keyof MutualDataMapping[B]
-    ? MutualDataMapping[B][T]
-    : Record<string, any> // Fallback for unmatched T
-  : Record<string, any>;
+type LinkDataIn<Map, B, T> = B extends keyof Map
+  ? T extends keyof Map[B]
+    ? Map[B][T]
+    : never
+  : never;
+
+/**
+ * A link's data: what `MutualDataMapping` declares, or else the generated
+ * config. Any object for a pair neither has.
+ */
+type MutualData<B extends Entity, T extends Entity> = [
+  LinkDataIn<MutualDataMapping, B, T>,
+] extends [never]
+  ? [LinkDataIn<EntityLinkMap, B, T>] extends [never]
+    ? Record<string, any>
+    : LinkDataIn<EntityLinkMap, B, T>
+  : LinkDataIn<MutualDataMapping, B, T>;
 
 type Mutual<B extends Entity = Entity, T extends Entity = Entity> = {
   entityId: string;
@@ -23,7 +32,7 @@ type Mutual<B extends Entity = Entity, T extends Entity = Entity> = {
   byEntityType: B;
   mutualId: string;
   data: T extends keyof EntitySchemaMap ? EntitySchemaMap[T] : never;
-  mutualData: MutualData<B, T> | Record<string, any>;
+  mutualData: MutualData<B, T>;
   createdAt: string;
   updatedAt: string;
   mutualUpdatedAt: string;

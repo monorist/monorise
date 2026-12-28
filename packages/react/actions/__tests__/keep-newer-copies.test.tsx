@@ -28,12 +28,12 @@ const entityConfig = {
     name: 'team',
     displayName: 'Team',
     uniqueFields: ['slug'],
-    tags: [{ name: 'open', processor: () => [{ group: 'all' }] }],
+    tags: { open: () => [{ group: 'all' }] },
   },
   user: {
     name: 'user',
     displayName: 'User',
-    mutual: { mutualFields: { teamIds: { entityType: TEAM } } },
+    relations: { teamIds: { target: TEAM } },
   },
 } as never;
 

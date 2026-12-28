@@ -255,7 +255,8 @@ export type StoredEntity<F extends Fields> = {
   updatedAt: string;
 };
 
-type TagEntry = { group?: string; sortValue?: string };
+/** One place an entity has in a tag's lists. */
+export type TagEntry = { group?: string; sortValue?: string };
 
 export type TagFn<F extends Fields = Fields> = (
   entity: StoredEntity<F>,
@@ -570,6 +571,11 @@ export type EntityUpdate<E extends AnyEntity> = UpdateInput<
 export type EntityServerCreate<E extends AnyEntity> = CreateInput<E, never>;
 /** What Core services take: any field, `immutable` and `serverOnly` included. */
 export type EntityServerUpdate<E extends AnyEntity> = UpdateInput<E, never>;
+
+/** The data of a relation's links as a read returns it. */
+export type RelationData<R> = R extends { link?: infer L }
+  ? LinkData<Extract<L, Link>>
+  : never;
 
 /** A link's own data as a read returns it. */
 export type LinkData<L extends Link> = L extends Link<

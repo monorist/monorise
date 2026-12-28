@@ -14,6 +14,6 @@ export default defineEntity('user', {
   relations: {
     teamIds: relation(teamMembership),
   },
-  search: { fields: ['displayName', 'email'] },
+  search: ['displayName', 'email'],
   unique: ['email'],
 });

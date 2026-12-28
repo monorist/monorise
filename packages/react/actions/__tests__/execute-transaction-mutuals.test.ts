@@ -31,12 +31,12 @@ const entityConfig = {
   user: {
     name: 'user',
     displayName: 'User',
-    mutual: { mutualFields: { teamIds: { entityType: TEAM } } },
+    relations: { teamIds: { target: TEAM } },
   },
   team: {
     name: 'team',
     displayName: 'Team',
-    mutual: { mutualFields: { userIds: { entityType: USER } } },
+    relations: { userIds: { target: USER } },
   },
 } as never;
 
@@ -614,6 +614,27 @@ describe('executeTransaction mutual request keys', () => {
     expect(t9Key).toMatch(
       /^transaction\/mutual\/user\/u1\/team\/t9\/create#.+/,
     );
+  });
+});
+
+describe('createEntity with data sent for a link', () => {
+  it('shows the data on the new link until the server copy arrives', async () => {
+    const harness = makeHarness();
+    seed(harness, { 'user/u1/team': list(), 'user/u2/team': list() });
+    harness.entityService.createEntity.mockResolvedValue({
+      data: entityRecord(TEAM, 't3', { name: 'Halo' }),
+    });
+
+    await harness.actions.createEntity(TEAM, {
+      name: 'Halo',
+      userIds: ['u1', { id: 'u2', data: { role: 'LEAD' } }],
+    } as never);
+
+    const { mutual } = harness.store.getState();
+    expect(mutual['user/u1/team'].dataMap.get('t3')?.mutualData).toEqual({});
+    expect(mutual['user/u2/team'].dataMap.get('t3')?.mutualData).toEqual({
+      role: 'LEAD',
+    });
   });
 });
 

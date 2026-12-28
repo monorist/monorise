@@ -10,5 +10,5 @@ export default defineEntity('team', {
   relations: {
     userIds: relation(teamMembership),
   },
-  search: { fields: ['name'] },
+  search: ['name'],
 });

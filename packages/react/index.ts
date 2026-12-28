@@ -1,4 +1,4 @@
-import type { Entity, MonoriseEntityConfig } from '@monorise/base';
+import type { Entity, AnyEntity } from '@monorise/base';
 import type { AxiosResponse } from 'axios';
 import { initAppActions } from './actions/app.action';
 import { initConfigActions } from './actions/config.action';
@@ -38,7 +38,7 @@ type Options<T extends Record<string, React.ComponentType<any>>> = {
   mutualBaseUrl?: string;
   tagBaseUrl?: string;
   modals?: T;
-  entityConfig: Record<Entity, MonoriseEntityConfig>;
+  entityConfig: Record<Entity, AnyEntity>;
   onApiSuccess?: <T>(
     response: AxiosResponse<T>,
     feedbackSuccess:

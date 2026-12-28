@@ -42,7 +42,7 @@ const makeHarness = () => {
       name: 'team',
       displayName: 'Team',
       uniqueFields: ['slug'],
-      tags: [{ name: 'all', processor: () => [{ group: 'g' }] }],
+      tags: { all: () => [{ group: 'g' }] },
     },
     user: { name: 'user', displayName: 'User' },
   } as never);

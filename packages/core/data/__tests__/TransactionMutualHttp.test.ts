@@ -386,7 +386,7 @@ describe('POST /transaction — createMutual / updateMutual / deleteMutual', () 
     expect(await guardianCountOf(playerId)).toBe(2);
   });
 
-  it('returns 400 when the payload fails the mutualDataSchema', async () => {
+  it('returns 400 when the payload does not fit the link data', async () => {
     const guardianId = await createGuardian('Sam');
     const playerId = await createPlayer(0);
 
@@ -503,7 +503,7 @@ describe('POST /transaction — createMutual / updateMutual / deleteMutual', () 
     expect(await guardianCountOf(playerId)).toBe(1);
   });
 
-  it('returns 400 when the updateMutual payload fails the mutualDataSchema', async () => {
+  it('returns 400 when the updateMutual payload does not fit the link data', async () => {
     const guardianId = await createGuardian('Sam');
     const playerId = await createPlayer(1);
     await link(guardianId, playerId);

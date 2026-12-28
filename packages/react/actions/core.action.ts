@@ -1,6 +1,11 @@
 import type {
+  AnyEntity,
   CreatedEntity,
   DraftEntity,
+  EntityPatch,
+  LinkItem,
+  Relation,
+  TagEntry,
   Entity,
   EntitySchemaMap,
 } from '@monorise/base';
@@ -768,7 +773,8 @@ const initCoreActions = (
   };
 
   const rememberTagCreate = (entityType: Entity, entityId: string) => {
-    if (!monoriseStore.getState().config[entityType]?.tags?.length) return;
+    const { tags = {} } = monoriseStore.getState().config[entityType] ?? {};
+    if (!Object.keys(tags).length) return;
 
     const pending =
       getPendingTagCreates(entityType) ?? new Map<string, PendingTagCreate>();
@@ -777,6 +783,18 @@ const initCoreActions = (
       indexedLists: new Set(),
     });
     pendingTagCreates.set(entityType, pending);
+  };
+
+  // An entity's entries of one tag, worked out here. None for a tag function
+  // that's async: its lists catch up on their next read.
+  const localTags = (
+    tagsOf: AnyEntity['tags'][string],
+    entity: CreatedEntity<Entity>,
+  ): TagEntry[] | undefined => {
+    const entries = tagsOf(entity);
+    if (Array.isArray(entries)) return entries;
+    entries.catch(() => {});
+    return undefined;
   };
 
   // Into page one of a tag list, the entities this client just created that
@@ -789,17 +807,15 @@ const initCoreActions = (
     tagKey: string,
     params?: ListEntitiesByTagParams,
   ) => {
-    const tags = monoriseStore.getState().config[entityType]?.tags;
-    const processor = tags?.find((tag) => tag.name === tagName)?.processor;
-    if (!processor) return;
+    const { tags } = monoriseStore.getState().config[entityType] ?? {};
+    if (!tags || !Object.prototype.hasOwnProperty.call(tags, tagName)) return;
     for (const [id, entry] of getPendingTagCreates(entityType) ?? []) {
       if (entry.indexedLists.has(tagKey) || dataMap.has(id)) continue;
 
       const created = entityMap.get(id);
-      if (
-        created &&
-        processor(created).some((tag) => matchesTagQuery(created, tag, params))
-      ) {
+      if (!created) continue;
+      const entries = localTags(tags[tagName], created);
+      if (entries?.some((tag) => matchesTagQuery(created, tag, params))) {
         dataMap.set(id, created);
       }
     }
@@ -1122,7 +1138,7 @@ const initCoreActions = (
   // immediately appears in an already-fetched
   // `useMutuals(Entity.REFUND, Entity.REFUND_LINE_ITEM, ...)` list, instead of
   // only showing up after that list's next refetch. `payload` is the raw
-  // create payload (mutualFields' ids live there, not necessarily on the
+  // create payload (its relations live there, not necessarily on the
   // server's returned `data.data`).
   const populateMutualsForCreatedEntity = (
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -1131,15 +1147,17 @@ const initCoreActions = (
     data: CreatedEntity<Entity>,
     payload: Record<string, any>,
   ) => {
-    const mutualFields = state.config[entityType]?.mutual?.mutualFields;
-    if (!mutualFields) return;
+    const relations: Record<string, Relation> =
+      state.config[entityType]?.relations ?? {};
 
-    for (const [field, fieldConfig] of Object.entries(mutualFields)) {
-      const byEntityType = (fieldConfig as any).entityType;
-      const ids = payload[field];
-      if (!Array.isArray(ids)) continue;
+    for (const [field, { target }] of Object.entries(relations)) {
+      const byEntityType = target as unknown as Entity;
+      const sent = payload[field];
+      if (!sent) continue;
 
-      for (const byEntityId of ids) {
+      for (const item of (Array.isArray(sent) ? sent : [sent]) as LinkItem[]) {
+        const byEntityId = typeof item === 'string' ? item : item.id;
+        const mutualData = typeof item === 'string' ? {} : (item.data ?? {});
         const mutualKey = getMutualStateKey(byEntityType, byEntityId, entityType);
         if (state.mutual[mutualKey] && state.mutual[mutualKey].isFirstFetched) {
           // The mutual processor links it a moment after the create.
@@ -1151,7 +1169,7 @@ const initCoreActions = (
             byEntityType,
             mutualId: '',
             data: data.data,
-            mutualData: {},
+            mutualData,
             createdAt: data.createdAt,
             updatedAt: data.updatedAt,
             mutualUpdatedAt: data.updatedAt,
@@ -1257,12 +1275,11 @@ const initCoreActions = (
     id: string,
     data: CreatedEntity<Entity>,
   ) => {
-    const tagConfigs = state.config[entityType]?.tags;
-    if (!tagConfigs) return;
+    const tags = state.config[entityType]?.tags ?? {};
 
-    for (const tagConfig of tagConfigs) {
-      const { name, processor } = tagConfig;
-      const processorResults = processor(data);
+    for (const [name, tagsOf] of Object.entries(tags)) {
+      const processorResults = localTags(tagsOf, data);
+      if (!processorResults) continue;
 
       for (const tagKey of Object.keys(state.tag)) {
         const [tagEntityType, tagName, ...paramParts] = tagKey.split('/');
@@ -1601,7 +1618,7 @@ const initCoreActions = (
   const editEntity = async <T extends Entity>(
     entityType: T,
     id: string,
-    entity: Partial<DraftEntity<T>> & { $condition?: NamedCondition },
+    entity: EntityPatch<T> & { $condition?: NamedCondition },
     opts: CommonOptions = {},
   ) => {
     const entityService = makeEntityService(entityType);
@@ -2591,7 +2608,7 @@ const initCoreActions = (
   const updateLocalEntity = async <T extends Entity>(
     entityType: Entity,
     entityId: string,
-    data: Partial<DraftEntity<T>> = {},
+    data: Partial<CreatedEntity<T>['data']> = {},
   ) => {
     const existing = monoriseStore
       .getState()
@@ -3011,7 +3028,7 @@ const initCoreActions = (
     );
     const mutate = useCallback(
       (
-        entity: Partial<DraftEntity<T>> & { $condition?: NamedCondition },
+        entity: EntityPatch<T> & { $condition?: NamedCondition },
         mutateOpts: CommonOptions = {},
       ) =>
         editEntity(
@@ -3865,27 +3882,28 @@ const initCoreActions = (
     tagName: string,
     group?: string,
   ): CreatedEntity<T>[] => {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const tagConfig = (monoriseStore.getState().config[entityType] as any)
-      ?.tags?.find((t: { name: string }) => t.name === tagName);
-
-    const keyOf = (entity: CreatedEntity<T>): string => {
-      let sortValue: string | undefined;
-      if (tagConfig?.processor) {
-        const results = tagConfig.processor(entity) as {
-          group?: string;
-          sortValue?: string;
-        }[];
-        const match = group
-          ? results.find((r) => r.group === group)
-          : results[0];
-        sortValue = match?.sortValue;
-      }
-      return tagSortKey(entityType, entity.entityId, sortValue);
-    };
+    const { tags } = monoriseStore.getState().config[entityType] ?? {};
+    const tagsOf =
+      tags && Object.prototype.hasOwnProperty.call(tags, tagName)
+        ? tags[tagName]
+        : undefined;
+    const entries = arr.map((entity) =>
+      tagsOf ? localTags(tagsOf, entity) : [],
+    );
+    // Without the sort values, the order the server gave is the best there is.
+    if (entries.includes(undefined)) return arr;
 
     return arr
-      .map((entity) => ({ entity, key: keyOf(entity) }))
+      .map((entity, i) => {
+        const results = entries[i];
+        const match = group
+          ? results?.find((entry) => entry.group === group)
+          : results?.[0];
+        return {
+          entity,
+          key: tagSortKey(entityType, entity.entityId, match?.sortValue),
+        };
+      })
       .sort((a, b) => (a.key === b.key ? 0 : a.key < b.key ? 1 : -1))
       .map((x) => x.entity);
   };
@@ -4017,7 +4035,7 @@ const initCoreActions = (
     entityType: T,
     entityId: string,
     tagName: string,
-    data: Partial<DraftEntity<T>> = {},
+    data: Partial<CreatedEntity<T>['data']> = {},
     params?: ListEntitiesByTagParams,
   ) => {
     monoriseStore.setState(

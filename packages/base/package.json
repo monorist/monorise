@@ -25,9 +25,7 @@
   "peerDependencies": {
     "zod": "^4.6.7"
   },
-  "files": [
-    "dist"
-  ],
+  "files": ["dist"],
   "devDependencies": {
     "vitest": "^3.1.1"
   }

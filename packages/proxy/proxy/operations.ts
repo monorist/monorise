@@ -6,7 +6,11 @@
  */
 
 import { changesOnTheWay } from './path-segment';
-import type { ApiKeyMutualDataFields, EntitySchemaMap } from '@monorise/base';
+import type {
+  ApiKeyMutualDataFields,
+  EntityCreateMap,
+  EntitySchemaMap,
+} from '@monorise/base';
 
 /**
  * `adjust` adds an amount to numeric fields (`POST /entity/:type/:id/adjust`).
@@ -25,13 +29,16 @@ export type EntityAction =
 export type RelationshipAction = 'read' | 'create' | 'update' | 'delete';
 
 /**
- * An entity's fields, from the generated `EntitySchemaMap`. Rules see the
- * payload before Core validates it, so every field may be missing.
+ * An entity's fields and relations, as the generated config types them. Rules
+ * see the payload before Core validates it, so every one may be missing.
  */
 export type EntityPayload<T extends string = string> = string extends T
   ? Record<string, unknown>
   : T extends keyof EntitySchemaMap
-    ? Partial<EntitySchemaMap[T]>
+    ? Partial<
+        EntitySchemaMap[T] &
+          (T extends keyof EntityCreateMap ? EntityCreateMap[T] : unknown)
+      >
     : Record<string, unknown>;
 
 /** An entity's numeric fields: what an `adjust` adds amounts to. */
@@ -84,11 +91,6 @@ export type EntityOperation<
    * sees them as the client sent them.
    */
   conditionArgs?: unknown;
-  /**
-   * An `update`'s legacy `$where`. Core refuses one unless the entity sets
-   * `allowLegacyWhere`.
-   */
-  where?: unknown;
   /** The amount an `adjust` adds to each numeric field. */
   adjustments?: 'adjust' extends A ? EntityAdjustments<T> : never;
   /**
@@ -157,8 +159,7 @@ export type RelationshipOperation<
   entityType: To;
   /**
    * Absent when listing, for the relationships an update's new list removes,
-   * and for a relationship field whose IDs only Core knows: one with
-   * `toMutualIds`, or a value that isn't a list of IDs.
+   * and for a relationship field with something in it that isn't an ID.
    */
   entityId?: string;
   payload?: MutualDataPayload<By, To>;
@@ -201,24 +202,17 @@ export type ParseResult =
   | { ok: false; status: 400 | 404; message: string };
 
 /**
- * The parts of the generated config the parser reads: which payload fields of
- * each entity are relationships, to which entity type, which relationships
- * materialize an entity (`asEntity`), and which fields' IDs Core computes
- * (`toMutualIds`).
+ * The parts of the generated config the parser reads: each entity's
+ * relations, to which entity type, and which materialize an entity
+ * (`asEntity`).
  */
 export type ProxyEntityConfig = Record<
   string,
   {
-    mutual?: {
-      mutualFields?: Record<
-        string,
-        {
-          entityType: string;
-          mutual?: { asEntity?: { name: string } };
-          toMutualIds?: (...args: never[]) => unknown;
-        }
-      >;
-    };
+    relations?: Record<
+      string,
+      { target: string; link?: { asEntity?: string } }
+    >;
   }
 >;
 
@@ -266,21 +260,21 @@ const invalid = (message: string): ParseResult => ({
   message,
 });
 
-// The entity type a relationship materializes (`asEntity`). Its mutual
-// config can sit on either side, as in Core.
+// The entity type a relationship materializes (`asEntity`). Its link
+// can be declared on either side, as in Core.
 const asEntityType = (
   entityConfig: ProxyEntityConfig | undefined,
   byEntityType: string,
   entityType: string,
 ) => {
   const declared = (from: string, to: string) => {
-    const fields =
+    const relations =
       entityConfig && hasOwn(entityConfig, from)
-        ? entityConfig[from].mutual?.mutualFields
+        ? entityConfig[from].relations
         : undefined;
-    return Object.values(fields ?? {}).find(
-      (field) => field.entityType === to && field.mutual,
-    )?.mutual?.asEntity?.name;
+    return Object.values(relations ?? {}).find(
+      ({ target, link }) => target === to && link,
+    )?.link?.asEntity;
   };
   return (
     declared(byEntityType, entityType) ?? declared(entityType, byEntityType)
@@ -334,10 +328,8 @@ const relationshipCreate = (
  * the new list replaces the old one, so it can also remove relationships the
  * request doesn't name: one `delete` without an `entityId` stands for those.
  *
- * Core computes the IDs of a field with `toMutualIds` from the value its
- * schema parses, so the proxy can't know them: one `create` without an
- * `entityId` stands for them all. So does it for anything in the value that
- * isn't an ID, which Core's schema may still accept.
+ * An item is an ID, or `{ id, data }` with the link's data. One `create`
+ * without an `entityId` stands for anything in the value that is neither.
  */
 const relationshipFieldOperations = (
   entityConfig: ProxyEntityConfig | undefined,
@@ -351,41 +343,41 @@ const relationshipFieldOperations = (
     entityConfig && hasOwn(entityConfig, entityType)
       ? entityConfig[entityType]
       : undefined;
-  const fields = config?.mutual?.mutualFields;
-  if (!payload || !fields) return [];
+  const relations = config?.relations;
+  if (!payload || !relations) return [];
 
   const operations: ProxyOperation[] = [];
   for (const [field, value] of Object.entries(payload)) {
-    if (!hasOwn(fields, field)) continue;
+    if (!hasOwn(relations, field)) continue;
+    const { target, link } = relations[field];
     const base = {
       kind: 'relationship' as const,
       byEntityType: entityType,
       byEntityId: entityId,
-      entityType: fields[field].entityType,
+      entityType: target,
       ...(operationIndex === undefined ? {} : { operationIndex }),
     };
-    const { toMutualIds, mutual } = fields[field];
-    const listed: unknown[] = toMutualIds || !Array.isArray(value) ? [] : value;
-    const ids: (string | undefined)[] = listed.filter(
-      (id): id is string => typeof id === 'string',
-    );
     // Core writes no relationships for null.
-    const hasUnknownIds =
-      value !== null &&
-      (toMutualIds !== undefined ||
-        !Array.isArray(value) ||
-        ids.length < listed.length);
-    if (hasUnknownIds) ids.push(undefined);
-    for (const id of ids) {
+    const items = Array.isArray(value) ? value : value === null ? [] : [value];
+    const links = items.flatMap((item) => {
+      if (isId(item)) return [{ entityId: item }];
+      if (!isRecord(item) || !isId(item.id)) return [];
+      return [
+        {
+          entityId: item.id,
+          ...(isRecord(item.data) && { payload: item.data }),
+        },
+      ];
+    });
+    for (const sent of [
+      ...links,
+      ...(links.length < items.length ? [{}] : []),
+    ]) {
       operations.push(
         ...relationshipCreate(
           entityConfig,
-          {
-            ...base,
-            action: 'create',
-            ...(id === undefined ? {} : { entityId: id }),
-          },
-          mutual?.asEntity?.name,
+          { ...base, action: 'create', ...sent },
+          link?.asEntity,
         ),
       );
     }
@@ -401,10 +393,7 @@ const entityWrite = (
   entityId: string | undefined,
   payload: Record<string, unknown> | undefined,
   operationIndex?: number,
-  condition: Pick<
-    EntityOperation,
-    'condition' | 'conditionArgs' | 'where'
-  > = {},
+  condition: Pick<EntityOperation, 'condition' | 'conditionArgs'> = {},
 ): ProxyOperation[] => {
   const index = operationIndex === undefined ? {} : { operationIndex };
   return [
@@ -673,7 +662,7 @@ const describeRequest = ({
       const write = (
         actions: ('create' | 'update')[],
         data = payload,
-        condition?: ConditionFields & { where?: unknown },
+        condition?: ConditionFields,
       ): ParseResult => ({
         ok: true,
         operations: entityWrite(
@@ -700,10 +689,9 @@ const describeRequest = ({
       if (verb === 'PATCH') {
         // As UpdateEntityController reads the body: these aren't data.
         if (payload === undefined) return write(['update']);
-        const { $condition: condition, $where: where, ...data } = payload;
+        const { $condition: condition, ...data } = payload;
         return write(['update'], data, {
           ...conditionFields(condition),
-          ...(where === undefined ? {} : { where }),
         });
       }
       if (verb === 'DELETE') {

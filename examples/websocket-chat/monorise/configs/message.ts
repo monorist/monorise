@@ -1,37 +1,16 @@
-import { createEntityConfig } from 'monorise/base';
-import { z } from 'zod';
-import { Entity } from '../entity';
+import { defineEntity, relation } from 'monorise/base';
+import * as z from 'zod';
 
-const baseSchema = z
-  .object({
-    content: z.string(),
+const config = defineEntity('message', {
+  displayName: 'Message',
+  fields: {
+    content: z.string().min(1),
     channelId: z.string(),
     authorId: z.string(),
     authorName: z.string(),
-  })
-  .partial();
-
-const createSchema = z.object({
-  content: z.string().min(1),
-  channelId: z.string(),
-  authorId: z.string(),
-  authorName: z.string(),
-});
-
-const config = createEntityConfig({
-  name: 'message',
-  displayName: 'Message',
-  baseSchema,
-  createSchema,
-  mutual: {
-    mutualSchema: z
-      .object({
-        channelIds: z.string().array(),
-      })
-      .partial(),
-    mutualFields: {
-      channelIds: { entityType: Entity.CHANNEL },
-    },
+  },
+  relations: {
+    channelIds: relation('channel'),
   },
 });
 

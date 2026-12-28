@@ -757,7 +757,7 @@ export class EntityRepository extends Repository {
     // whatever was given as the entity's complete initial data (matching
     // upsertEntity's pre-existing contract); there's no required-field
     // validation at this repository layer (UpsertEntityController parses
-    // against createSchema/baseSchema before calling this).
+    // against the create schema before calling this).
     //
     // As EntityService.createEntity: an email-auth entity can't take an email
     // another entity of its type already holds. Its EMAIL# row's key is per

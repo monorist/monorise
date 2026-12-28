@@ -1,21 +1,29 @@
 import type {
+  DraftEntity,
+  EntityPatch,
   EntitySchemaMap,
   Entity as EntityType,
   NamedCondition,
 } from '@monorise/base';
 
+// In-process callers may also set `serverOnly` and `immutable` fields.
+export type ServerDraft<T extends EntityType> = DraftEntity<T> &
+  Partial<EntitySchemaMap[T]>;
+export type ServerPatch<T extends EntityType> = EntityPatch<T> &
+  Partial<EntitySchemaMap[T]>;
+
 export type TransactionCreateEntity<T extends EntityType = EntityType> = {
   operation: 'createEntity';
   entityType: T;
   entityId?: string;
-  payload: EntitySchemaMap[T];
+  payload: ServerDraft<T>;
 };
 
 export type TransactionUpdateEntity<T extends EntityType = EntityType> = {
   operation: 'updateEntity';
   entityType: T;
   entityId: string;
-  payload: Partial<EntitySchemaMap[T]>;
+  payload: ServerPatch<T>;
   /** A named update condition: its name, or `{ name, args }`. */
   condition?: NamedCondition;
 };
@@ -44,7 +52,7 @@ export type TransactionCreateMutual<
   byEntityId: string;
   entityType: T;
   entityId: string;
-  // The mutual's own data, validated against the pair's mutualDataSchema —
+  // The mutual's own data, validated against the pair's link's data —
   // the same body a standalone POST /mutual/... takes.
   payload?: Record<string, unknown>;
 };
@@ -59,7 +67,7 @@ export type TransactionUpdateMutual<
   entityType: T;
   entityId: string;
   // A patch of the mutual's own data, validated against the pair's
-  // mutualDataSchema — the same body a standalone PATCH /mutual/... takes.
+  // link's data — the same body a standalone PATCH /mutual/... takes.
   payload: Record<string, unknown>;
 };
 

@@ -1,3 +1,4 @@
+import type { ServerDraft, ServerPatch } from '../types/transaction';
 import type {
   AnyEntity,
   EntitySchemaMap,
@@ -71,7 +72,7 @@ export class EntityService {
     options,
   }: {
     entityType: T;
-    entityPayload: EntitySchemaMap[T] | Record<string, any>;
+    entityPayload: ServerDraft<T> | Record<string, any>;
     entityId?: string;
     access?: WriteAccess;
     options?: {
@@ -177,7 +178,7 @@ export class EntityService {
   }: {
     entityType: T;
     entityId: string;
-    entityPayload: Partial<EntitySchemaMap[T]> | Record<string, any>;
+    entityPayload: ServerPatch<T> | Record<string, any>;
     condition?: NamedCondition;
     access?: WriteAccess;
   }) => {

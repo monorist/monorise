@@ -1,14 +1,10 @@
-import type {
-  CreatedEntity,
-  Entity,
-  MonoriseEntityConfig,
-} from '@monorise/base';
+import type { CreatedEntity, Entity, AnyEntity } from '@monorise/base';
 import { produce } from 'immer';
 import type { MonoriseStore } from '../store/monorise.store';
 import type { CommonStore } from '../types/monorise.type';
 
 const initConfigActions = (store: MonoriseStore) => {
-  const setConfig = (config: Record<Entity, MonoriseEntityConfig>) => {
+  const setConfig = (config: Record<Entity, AnyEntity>) => {
     const entityMaps = Object.keys(config).reduce(
       (acc, entity) => {
         acc[entity as any] = {

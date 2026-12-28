@@ -55,7 +55,12 @@ test('codemodV2 converts an entity config, and marks what it leaves', () => {
   assert.match(result, /region:/);
   assert.match(result, /TODO\(monorise v2\)/);
   assert.equal(todos.length, 1);
-  assert.doesNotMatch(result, /createEntityConfig|mutualFields|as unknown as/);
+  // What only the old config used is gone, and the new one is indented.
+  assert.doesNotMatch(
+    result,
+    /createEntityConfig|mutualFields|as unknown as|baseSchema|createSchema|\bEntity\b/,
+  );
+  assert.match(code, /\n {2}fields: \{\n(?: {4}\S.*\n)+ {2}\},\n/);
 });
 
 test('codemodV2 converts a mutual config', () => {
@@ -76,6 +81,16 @@ export default createMutualConfig({
   assert.match(result, /name: 'order-item'/);
   assert.match(result, /between: \['order', 'product'\]/);
   assert.match(result, /data: z\.object\(\{ quantity: z\.number\(\) \}\)/);
+});
+
+test('codemodV2 keeps constants and imports that something else uses', () => {
+  const { code } = codemodV2(
+    `${ORDER}\nexport type Draft = z.infer<typeof createSchema>;\nconst unused = 1;\n`,
+    'order.ts',
+  );
+  assert.match(code, /const createSchema = baseSchema\.extend/);
+  assert.match(code, /const baseSchema = z/);
+  assert.match(code, /const unused = 1/);
 });
 
 test('codemodV2 leaves a file without configs alone', () => {

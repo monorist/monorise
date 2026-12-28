@@ -469,7 +469,7 @@ async function runInitCommand(rootPath?: string) {
     `  • See the User <-> Team relationship → monorise/mutuals/team-membership.ts`,
   );
   console.log(
-    `    (createMutualConfig — shared schema, referenced from both entity configs)`,
+    `    (the link between them, used by both entity configs)`,
   );
   console.log(`\n🚀 Next steps:`);
   console.log(`  cd ${projectName}`);

@@ -37,14 +37,11 @@ const makeHarness = (adapter: Adapter) => {
     user: {
       name: 'user',
       displayName: 'User',
-      tags: [
-        {
-          name: 'organisation',
-          processor: ({ data }: ReturnType<typeof user>) => [
-            { group: data.organisation, sortValue: data.rank },
-          ],
-        },
-      ],
+      tags: {
+        organisation: ({ data }: ReturnType<typeof user>) => [
+          { group: data.organisation, sortValue: data.rank },
+        ],
+      },
     },
   } as never);
   return {

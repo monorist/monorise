@@ -5,28 +5,17 @@ import { type ProxyEntityConfig, parseOperations } from '../operations';
 
 const entityConfig: ProxyEntityConfig = {
   learner: {
-    mutual: {
-      mutualFields: {
-        courseIds: { entityType: 'course' },
-        cohortIds: { entityType: 'cohort' },
-        // Creating learner→group also creates a membership entity.
-        groupIds: {
-          entityType: 'group',
-          mutual: { asEntity: { name: 'membership' } },
-        },
-        // The same type again, with its own asEntity.
-        ledGroupIds: {
-          entityType: 'group',
-          mutual: { asEntity: { name: 'leadership' } },
-        },
-        // Core computes the IDs from whatever the client sends.
-        mentors: { entityType: 'mentor', toMutualIds: () => [] },
-      },
+    relations: {
+      courseIds: { target: 'course' },
+      cohortIds: { target: 'cohort' },
+      // Creating learner→group also creates a membership entity.
+      groupIds: { target: 'group', link: { asEntity: 'membership' } },
+      // The same type again, with its own asEntity.
+      ledGroupIds: { target: 'group', link: { asEntity: 'leadership' } },
+      mentor: { target: 'mentor' },
     },
   },
-  membership: {
-    mutual: { mutualFields: { badgeIds: { entityType: 'badge' } } },
-  },
+  membership: { relations: { badgeIds: { target: 'badge' } } },
 };
 
 const parse = (method: string, url: string, body?: unknown) => {
@@ -424,26 +413,36 @@ describe('parseOperations: relationship fields', () => {
     ).toEqual(['create', 'delete']);
   });
 
-  it('describes a field whose IDs Core computes as a create without an entityId', () => {
-    const mentors = [{ id: 'm1', since: '2026-01' }];
+  it("carries the data sent with an ID, as the relationship's payload", () => {
     const create = {
       kind: 'relationship',
       action: 'create',
       byEntityType: 'learner',
-      entityType: 'mentor',
+      entityType: 'course',
     };
-    // Strings too: toMutualIds decides what they mean, not the client.
-    for (const value of [mentors, ['m1'], { m1: {} }, []]) {
-      const [, ...relationships] = operations('POST', '/entity/learner', {
-        mentors: value,
-      });
-      expect(relationships, JSON.stringify(value)).toEqual([create]);
+    expect(
+      operations('POST', '/entity/learner', {
+        courseIds: ['c1', { id: 'c2', data: { role: 'lead' } }],
+      }).slice(1),
+    ).toEqual([
+      { ...create, entityId: 'c1' },
+      { ...create, entityId: 'c2', payload: { role: 'lead' } },
+    ]);
+    // A relation that takes one ID.
+    for (const mentor of ['m1', { id: 'm1' }]) {
+      expect(
+        operations('POST', '/entity/learner', { mentor }).slice(1),
+      ).toEqual([{ ...create, entityType: 'mentor', entityId: 'm1' }]);
     }
     expect(
-      operations('PATCH', '/entity/learner/l1', { mentors }).slice(1),
+      operations('PATCH', '/entity/learner/l1', { mentor: null }).slice(1),
     ).toEqual([
-      { ...create, byEntityId: 'l1' },
-      { ...create, byEntityId: 'l1', action: 'delete' },
+      {
+        ...create,
+        action: 'delete',
+        byEntityId: 'l1',
+        entityType: 'mentor',
+      },
     ]);
   });
 
@@ -453,8 +452,8 @@ describe('parseOperations: relationship fields', () => {
         .slice(1)
         .map((operation) => (operation as { entityId?: string }).entityId);
 
-    expect(ids(['c1', ['c2'], { id: 'c3' }])).toEqual(['c1', undefined]);
-    expect(ids('c1')).toEqual([undefined]);
+    expect(ids(['c1', ['c2'], { ID: 'c3' }])).toEqual(['c1', undefined]);
+    expect(ids(5)).toEqual([undefined]);
     expect(ids([])).toEqual([]);
     // Core reads null as no relationships.
     expect(ids(null)).toEqual([]);
@@ -950,24 +949,6 @@ describe('parseOperations: what an asEntity create also writes', () => {
     expect(
       operations('POST', '/entity/learner', { ledGroupIds: ['g1'] })[2],
     ).toMatchObject({ kind: 'entity', entityType: 'leadership' });
-  });
-});
-
-describe('parseOperations: $where', () => {
-  it('carries the $where of an update, which is not part of its payload', () => {
-    const $where = { total: { $gt: 0 } };
-    expect(
-      operations('PATCH', '/entity/order/o1', { status: 'paid', $where }),
-    ).toEqual([
-      {
-        kind: 'entity',
-        action: 'update',
-        entityType: 'order',
-        entityId: 'o1',
-        payload: { status: 'paid' },
-        where: $where,
-      },
-    ]);
   });
 });
 

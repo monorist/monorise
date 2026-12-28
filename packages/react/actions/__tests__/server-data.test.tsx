@@ -86,7 +86,7 @@ const makeApp = () => {
     team: {
       name: 'team',
       displayName: 'Team',
-      tags: [{ name: 'open', processor: () => [{ group: 'all' }] }],
+      tags: { open: () => [{ group: 'all' }] },
     },
     user: { name: 'user', displayName: 'User' },
   } as never);

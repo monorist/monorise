@@ -1,13 +1,9 @@
-import type {
-  CreatedEntity,
-  Entity,
-  MonoriseEntityConfig,
-} from '@monorise/base';
+import type { CreatedEntity, Entity, AnyEntity } from '@monorise/base';
 import { isNewerEntity } from './entity';
 
 // The parts of the store (or an immer draft of it) search results live in.
 type SearchState = {
-  config: Record<Entity, MonoriseEntityConfig>;
+  config: Record<Entity, AnyEntity>;
   entity: Record<
     Entity,
     | {

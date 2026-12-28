@@ -360,11 +360,11 @@ export function codemodV2(
       }
     } else if (searchable) {
       out.push(
-        `// ${TODO}: this now searches by word, and needs its index built once`,
+        `// ${TODO}: this now matches the start of each word, not any part of the text`,
         `search: ${text(strip(searchable))},`,
       );
       todos.push(
-        `${file.getLineAndCharacterOfPosition(searchable.getStart(file)).line + 1}: 'search' replaces searchableFields; build its index`,
+        `${file.getLineAndCharacterOfPosition(searchable.getStart(file)).line + 1}: 'search' replaces searchableFields: it matches the start of each word, not any part of the text`,
       );
     }
 
@@ -618,5 +618,132 @@ export function codemodV2(
   )) {
     code = code.slice(0, start) + replacement + code.slice(end);
   }
-  return { code, todos, changed: true };
+  return { code: tidy(code, file, fileName), todos, changed: true };
+}
+
+/** How often each name occurs in the file, in any position. */
+const nameCounts = (file: ts.SourceFile): Map<string, number> => {
+  const counts = new Map<string, number>();
+  const visit = (node: ts.Node): void => {
+    if (ts.isIdentifier(node)) {
+      counts.set(node.text, (counts.get(node.text) ?? 0) + 1);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return counts;
+};
+
+/**
+ * Removes the constants and imports that only the old config used, such as
+ * its schemas, and indents the new one.
+ */
+function tidy(code: string, before: ts.SourceFile, fileName: string): string {
+  const parse = (source: string) =>
+    ts.createSourceFile(
+      fileName,
+      source,
+      ts.ScriptTarget.Latest,
+      true,
+      before.languageVariant === ts.LanguageVariant.JSX
+        ? ts.ScriptKind.TSX
+        : ts.ScriptKind.TS,
+    );
+  const original = nameCounts(before);
+  let result = code;
+  // Removing one can leave another unused, so until none is.
+  for (;;) {
+    const file = parse(result);
+    const counts = nameCounts(file);
+    const isLeftOver = (name: ts.Identifier) =>
+      counts.get(name.text) === 1 && (original.get(name.text) ?? 0) > 1;
+    const removed: { start: number; end: number; text: string }[] = [];
+    for (const statement of file.statements) {
+      const whole = { start: statement.getFullStart(), end: statement.end };
+      if (ts.isVariableStatement(statement)) {
+        const { declarations } = statement.declarationList;
+        if (
+          !statement.modifiers?.length &&
+          declarations.every(
+            ({ name }) => ts.isIdentifier(name) && isLeftOver(name),
+          )
+        ) {
+          removed.push({ ...whole, text: '' });
+        }
+        continue;
+      }
+      if (!ts.isImportDeclaration(statement)) continue;
+      const { importClause } = statement;
+      const bindings = importClause?.namedBindings;
+      if (!importClause) continue;
+      if (!bindings) {
+        if (importClause.name && isLeftOver(importClause.name)) {
+          removed.push({ ...whole, text: '' });
+        }
+        continue;
+      }
+      if (!ts.isNamedImports(bindings)) continue;
+      const kept = bindings.elements.filter(({ name }) => !isLeftOver(name));
+      if (kept.length === bindings.elements.length) continue;
+      removed.push(
+        kept.length || importClause.name
+          ? {
+              start: bindings.getStart(file),
+              end: bindings.end,
+              text: `{ ${kept.map((element) => element.getText(file)).join(', ')} }`,
+            }
+          : { ...whole, text: '' },
+      );
+    }
+    if (!removed.length) break;
+    for (const { start, end, text } of removed.reverse()) {
+      result = result.slice(0, start) + text + result.slice(end);
+    }
+  }
+  return indent(result.replace(/^\n+/, ''), parse);
+}
+
+/** Indents the statements with a new config in them, and leaves the rest. */
+function indent(
+  code: string,
+  parse: (source: string) => ts.SourceFile,
+): string {
+  const file = parse(code);
+  const service = ts.createLanguageService({
+    getCompilationSettings: () => ({}),
+    getScriptFileNames: () => [file.fileName],
+    getScriptVersion: () => '1',
+    getScriptSnapshot: (name) =>
+      name === file.fileName ? ts.ScriptSnapshot.fromString(code) : undefined,
+    getCurrentDirectory: () => '',
+    getDefaultLibFileName: () => '',
+    fileExists: (name) => name === file.fileName,
+    readFile: () => undefined,
+  });
+  const edits = file.statements
+    .filter((statement) =>
+      /\b(?:defineEntity|defineLink)\(/.test(statement.getText(file)),
+    )
+    .flatMap((statement) =>
+      service.getFormattingEditsForRange(
+        file.fileName,
+        statement.getStart(file),
+        statement.end,
+        {
+          ...ts.getDefaultFormatCodeSettings('\n'),
+          indentSize: 2,
+          tabSize: 2,
+          convertTabsToSpaces: true,
+        },
+      ),
+    )
+    .sort((a, b) => b.span.start - a.span.start);
+  let result = code;
+  for (const { span, newText } of edits) {
+    result =
+      result.slice(0, span.start) +
+      newText +
+      result.slice(span.start + span.length);
+  }
+  return result;
 }

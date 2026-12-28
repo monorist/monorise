@@ -1,23 +1,12 @@
-import { createEntityConfig } from 'monorise/base';
-import { z } from 'zod';
+import { defineEntity } from 'monorise/base';
+import * as z from 'zod';
 
-const baseSchema = z
-  .object({
-    name: z.string(),
-    balance: z.number(),
-  })
-  .partial();
-
-const createSchema = z.object({
-  name: z.string().min(1),
-  balance: z.number().default(0),
-});
-
-const config = createEntityConfig({
-  name: 'wallet',
+const config = defineEntity('wallet', {
   displayName: 'Wallet',
-  baseSchema,
-  createSchema,
+  fields: {
+    name: z.string().min(1),
+    balance: z.number().default(0),
+  },
   adjustmentConditions: {
     withdraw: (data, adjustments) => ({
       balance: { $gte: Math.abs(adjustments.balance ?? 0) },

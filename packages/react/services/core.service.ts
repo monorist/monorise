@@ -1,4 +1,9 @@
-import type { CreatedEntity, DraftEntity, Entity } from '@monorise/base';
+import type {
+  CreatedEntity,
+  DraftEntity,
+  Entity,
+  EntityPatch,
+} from '@monorise/base';
 import type { AxiosRequestConfig } from 'axios';
 import {
   type NamedCondition,
@@ -318,7 +323,7 @@ const initCoreService = (
   const editEntity = <T extends Entity>(
     entityType: T,
     id: string,
-    values: Partial<DraftEntity<T>> & { $condition?: NamedCondition },
+    values: EntityPatch<T> & { $condition?: NamedCondition },
     opts: CommonOptions = {},
   ) => {
     const { entityApiBaseUrl = ENTITY_API_BASE_URL } = options;
@@ -608,12 +613,12 @@ const initCoreService = (
     ) => upsertEntity(entityType, id, values, opts),
     editEntity: (
       id: string,
-      values: Partial<DraftEntity<T>> & { $condition?: NamedCondition },
+      values: EntityPatch<T> & { $condition?: NamedCondition },
       opts: CommonOptions = {},
     ) => editEntity(entityType, id, values, opts),
     updateEntity: (
       id: string,
-      values: DraftEntity<T>,
+      values: EntityPatch<T>,
       opts: CommonOptions = {},
     ) => editEntity(entityType, id, values, opts),
     adjustEntity: (

@@ -3,12 +3,10 @@ import {
   DraftEntity,
   Entity,
   EntityCreateMap,
+  EntityLinkMap,
   EntityPatch,
   EntitySchemaMap,
   EntityUpdateMap,
-  MonoriseEntityConfig,
-  MutualConfig,
-  MutualConfigInput,
   NumericFields,
   SearchConfig,
   SearchMatch,
@@ -46,11 +44,6 @@ import type {
 } from './types/api-key-policy.type';
 
 import {
-  createEntityConfig,
-  createMutualConfig,
-  resolveEffectiveMutualSchema,
-} from './utils';
-import {
   DEFAULT_IGNORE_WORDS,
   DEFAULT_MAX_WORDS,
   type ResolvedSearchConfig,
@@ -83,18 +76,13 @@ import type {
 export {
   Entity,
   EntityCreateMap,
+  EntityLinkMap,
   EntityPatch,
   EntitySchemaMap,
   EntityUpdateMap,
   DraftEntity,
   CreatedEntity,
-  MonoriseEntityConfig,
-  MutualConfig,
-  MutualConfigInput,
   NumericFields,
-  createEntityConfig,
-  createMutualConfig,
-  resolveEffectiveMutualSchema,
   DEFAULT_API_KEY_POLICY,
   FULL_API_KEY_POLICY,
   compileApiKeyPolicy,

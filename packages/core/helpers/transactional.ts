@@ -1,9 +1,7 @@
+import type { Entity as EntityType, NamedCondition } from '@monorise/base';
 import type {
-  EntitySchemaMap,
-  Entity as EntityType,
-  NamedCondition,
-} from '@monorise/base';
-import type {
+  ServerDraft,
+  ServerPatch,
   TransactionAdjustEntity,
   TransactionCreateEntity,
   TransactionCreateMutual,
@@ -20,15 +18,15 @@ import type {
 export const transactional = {
   createEntity: <T extends EntityType>(
     entityType: T,
-    payload: EntitySchemaMap[T] & { entityId?: string },
+    payload: ServerDraft<T> & { entityId?: string },
   ): TransactionCreateEntity<T> => {
-    const { entityId, ...rest } = payload as EntitySchemaMap[T] & {
+    const { entityId, ...rest } = payload as ServerDraft<T> & {
       entityId?: string;
     };
     return {
       operation: 'createEntity',
       entityType,
-      payload: rest as EntitySchemaMap[T],
+      payload: rest as ServerDraft<T>,
       ...(entityId && { entityId }),
     };
   },
@@ -36,16 +34,16 @@ export const transactional = {
   updateEntity: <T extends EntityType>(
     entityType: T,
     entityId: string,
-    payload: Partial<EntitySchemaMap[T]> & { $condition?: NamedCondition },
+    payload: ServerPatch<T> & { $condition?: NamedCondition },
   ): TransactionUpdateEntity<T> => {
-    const { $condition, ...rest } = payload as Partial<EntitySchemaMap[T]> & {
+    const { $condition, ...rest } = payload as ServerPatch<T> & {
       $condition?: NamedCondition;
     };
     return {
       operation: 'updateEntity',
       entityType,
       entityId,
-      payload: rest as Partial<EntitySchemaMap[T]>,
+      payload: rest as ServerPatch<T>,
       ...($condition && { condition: $condition }),
     };
   },

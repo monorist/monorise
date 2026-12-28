@@ -42,7 +42,7 @@ const makeHarness = () => {
     team: {
       name: 'team',
       displayName: 'Team',
-      tags: [{ name: 'all', processor: () => [{ group: 'g' }] }],
+      tags: { all: () => [{ group: 'g' }] },
     },
   } as never);
   const axios = initAxiosInterceptor(store, appActions);

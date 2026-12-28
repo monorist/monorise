@@ -1,7 +1,7 @@
 import type {
   CreatedEntity,
   Entity,
-  MonoriseEntityConfig,
+  AnyEntity,
 } from '@monorise/base';
 import { enableMapSet } from 'immer';
 import type React from 'react';
@@ -48,7 +48,7 @@ const initMonoriseStore = () => {
             context?: AppModalProps[keyof AppModalProps];
           };
         };
-        config: Record<Entity, MonoriseEntityConfig>;
+        config: Record<Entity, AnyEntity>;
         entity: Record<Entity, CommonStore<CreatedEntity<Entity>>>;
         mutual: Record<string, CommonStore<Mutual>>;
         tag: Record<string, CommonStore<CreatedEntity<Entity>>>;

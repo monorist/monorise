@@ -73,7 +73,6 @@ export const createMockEntityConfig = () => ({
       city: z.string().optional(),
     },
     unique: ['username'],
-    // TODO(monorise v2): this now searches by word, and needs its index built once
     search: ['name', 'email'],
   }),
   [MockEntityType.PRODUCT]: defineEntity('product', {
@@ -83,7 +82,6 @@ export const createMockEntityConfig = () => ({
       description: z.string(),
       price: z.number(),
     },
-    // TODO(monorise v2): this now searches by word, and needs its index built once
     search: ['name', 'description'],
   }),
   [MockEntityType.ADMIN]: defineEntity('admin', {

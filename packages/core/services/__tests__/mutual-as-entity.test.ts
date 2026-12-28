@@ -182,7 +182,7 @@ describe('MutualService.createMutual — asEntity integration', () => {
     expect(createEntityEventCalls(deps.publishEvent)).toHaveLength(0);
   });
 
-  it('config-level asEntity (no call-site options) resolves from createMutualConfig and creates the entity in the same transaction', async () => {
+  it('config-level asEntity (no call-site options) resolves from the link and creates the entity in the same transaction', async () => {
     const EntityConfig = buildEntityConfig(mutualWithAsEntity);
     const deps = buildDeps();
     const service = new MutualService(

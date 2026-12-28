@@ -24,14 +24,11 @@ const config = {
   team: {
     name: 'team',
     displayName: 'Team',
-    tags: [
-      {
-        name: 'by-region',
-        processor: (team: { data: { region: string; rank: string } }) => [
-          { group: team.data.region, sortValue: team.data.rank },
-        ],
-      },
-    ],
+    tags: {
+      'by-region': (team: { data: { region: string; rank: string } }) => [
+        { group: team.data.region, sortValue: team.data.rank },
+      ],
+    },
   },
 } as never;
 

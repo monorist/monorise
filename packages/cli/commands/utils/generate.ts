@@ -14,7 +14,7 @@ import {
   routePermissionDeclarations,
   validateApiKeyPoliciesFile,
 } from './api-key-policies';
-import { apiKeyTypeDeclarations } from './api-key-types';
+import { apiKeyTypeDeclarations, linkDataDeclarations } from './api-key-types';
 import { listConfigFiles } from './config-files';
 import { detectCombinedPackage } from './detect-package';
 import {
@@ -70,6 +70,8 @@ function kebabToPascal(kebab: string): string {
     .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
     .join('');
 }
+
+const configVariable = (entity: string) => `${kebabToCamel(entity)}Config`;
 
 export async function generateConfigFile(
   configDir: string,
@@ -178,7 +180,7 @@ export default {};
     // but files in different subdirectories can share a name. The suffix keeps
     // a name like `class`, `new` or `config` from producing a reserved word,
     // or a name this file already declares.
-    const variableName = `${kebabToCamel(config.name)}Config`;
+    const variableName = configVariable(config.name);
     imports.push(
       `import ${variableName} from '${importPathPrefix}${file.replace(/\.ts$/, '')}';`,
     );
@@ -244,6 +246,7 @@ declare module '${moduleName}' {
     ${updateMapEntries.join('\n    ')}
   }
 ${apiKeyTypeDeclarations(apiKeyTypeEntities)}
+${linkDataDeclarations(apiKeyTypeEntities, configVariable)}
 }`;
 
   // Augment the correct module based on which package is installed
@@ -251,7 +254,7 @@ ${apiKeyTypeDeclarations(apiKeyTypeEntities)}
 
   const configOutputContent = `
 import { deriveSchemas } from '${baseModule}';
-import type { EntityCreate, EntityData, EntityUpdate } from '${baseModule}';
+import type { EntityCreate, EntityData, EntityUpdate, RelationData } from '${baseModule}';
 ${imports.join('\n')}
 
 export enum Entity {

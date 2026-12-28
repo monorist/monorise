@@ -1,22 +1,12 @@
-import { createEntityConfig } from '@monorise/base';
-import { z } from 'zod';
+import { defineEntity } from '@monorise/base';
+import * as z from 'zod';
 
-const baseSchema = z
-  .object({
-    name: z.string(),
-    age: z.number(),
-  })
-  .partial();
-
-const createSchema = baseSchema.extend({
-  name: z.string(),
-});
-
-const config = createEntityConfig({
-  name: 'user',
+const config = defineEntity('user', {
   displayName: 'User',
-  baseSchema,
-  createSchema,
+  fields: {
+    name: z.string(),
+    age: z.number().optional(),
+  },
 });
 
 export default config;

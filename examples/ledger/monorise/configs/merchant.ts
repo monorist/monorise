@@ -1,42 +1,19 @@
-import { createEntityConfig } from 'monorise/base';
-import { z } from 'zod';
-import { Entity } from '../entity';
+import { defineEntity, relation } from 'monorise/base';
+import * as z from 'zod';
 
-const baseSchema = z
-  .object({
-    name: z.string(),
-    category: z.string(),
-    contactEmail: z.string().email(),
-  })
-  .partial();
-
-const createSchema = z.object({
-  name: z.string().min(1),
-  category: z.string().min(1),
-  contactEmail: z.string().email(),
-});
-
-const config = createEntityConfig({
-  name: 'merchant',
+const config = defineEntity('merchant', {
   displayName: 'Merchant',
-  baseSchema,
-  createSchema,
-  searchableFields: ['name'],
-  tags: [
-    {
-      name: 'category',
-      processor: (entity) => [{ group: entity.data.category }],
-    },
-  ],
-  mutual: {
-    mutualSchema: z
-      .object({
-        transactionIds: z.string().array(),
-      })
-      .partial(),
-    mutualFields: {
-      transactionIds: { entityType: Entity.TRANSACTION },
-    },
+  fields: {
+    name: z.string().min(1),
+    category: z.string().min(1),
+    contactEmail: z.string().email(),
+  },
+  search: ['name'],
+  relations: {
+    transactionIds: relation('transaction'),
+  },
+  tags: {
+    category: (entity) => [{ group: entity.data.category }],
   },
 });
 
