@@ -6,11 +6,15 @@ import type {
   NamedCondition,
 } from '@monorise/base';
 
-// In-process callers may also set `serverOnly` and `immutable` fields.
-export type ServerDraft<T extends EntityType> = DraftEntity<T> &
-  Partial<EntitySchemaMap[T]>;
-export type ServerPatch<T extends EntityType> = EntityPatch<T> &
-  Partial<EntitySchemaMap[T]>;
+// In-process callers may also set `serverOnly` and `immutable` fields. Written
+// per entity: an intersection of the unions pairs every entity with every
+// other, which is too much for the type checker in a project with many.
+export type ServerDraft<T extends EntityType> = T extends EntityType
+  ? DraftEntity<T> & Partial<EntitySchemaMap[T]>
+  : never;
+export type ServerPatch<T extends EntityType> = T extends EntityType
+  ? EntityPatch<T> & Partial<EntitySchemaMap[T]>
+  : never;
 
 export type TransactionCreateEntity<T extends EntityType = EntityType> = {
   operation: 'createEntity';

@@ -60,11 +60,18 @@ export function codemodV2(
   const edits: { start: number; end: number; text: string }[] = [];
   const todos: string[] = [];
   const used = new Set<string>();
+  /** Names in code left in a comment, which whoever finishes it needs. */
+  const needed = new Set<string>();
 
   const text = (node: ts.Node) => node.getText(file);
   const todo = (node: ts.Node, what: string, old: ts.Node = node) => {
     const line = file.getLineAndCharacterOfPosition(node.getStart(file)).line;
     todos.push(`${line + 1}: ${what}`);
+    const visit = (child: ts.Node): void => {
+      if (ts.isIdentifier(child)) needed.add(child.text);
+      ts.forEachChild(child, visit);
+    };
+    visit(old);
     const code = text(old)
       .split('\n')
       .map((l) => `// ${l.trim()}`)
@@ -182,12 +189,15 @@ export function codemodV2(
     }
     const inner = fieldsOf(on);
     if (!inner) return undefined;
-    if (method === 'partial' && !arg) {
-      return new Map([...inner].map(([k, v]) => [k, optional(v)]));
-    }
-    if (method === 'required' && !arg) {
+    if (method === 'partial' || method === 'required') {
+      const mask = arg && propsOf(resolve(arg));
+      if (arg && !mask) return undefined;
+      const change =
+        method === 'partial'
+          ? optional
+          : (code: string) => code.replace(/\.optional\(\)$/, '');
       return new Map(
-        [...inner].map(([k, v]) => [k, v.replace(/\.optional\(\)$/, '')]),
+        [...inner].map(([k, v]) => [k, !mask || mask.has(k) ? change(v) : v]),
       );
     }
     if (method === 'extend' || method === 'merge') {
@@ -249,6 +259,18 @@ export function codemodV2(
     const min = /\.(min\((\d+)|nonempty\()/.exec(createSchema ?? schema ?? '');
     if (min) options.push(`min: ${min[2] ?? 1}`);
 
+    if (/\.max\(/.test(createSchema ?? schema ?? '')) {
+      notes.push(
+        `// ${TODO}: a relation has no 'max'. { one: true } takes at most one, as an ID instead of a list`,
+      );
+      const line = file.getLineAndCharacterOfPosition(
+        config.getStart(file),
+      ).line;
+      todos.push(
+        `${line + 1}: relation '${field}' has no 'max'; { one: true } takes at most one, as an ID instead of a list`,
+      );
+    }
+
     const toIds = props.get('toMutualIds');
     if (toIds) {
       notes.push(
@@ -309,11 +331,15 @@ export function codemodV2(
     const base = baseNode ? fieldsOf(baseNode) : new Map<string, string>();
     const create = createNode ? fieldsOf(createNode) : undefined;
     if (!base || (createNode && !create)) {
-      const node = (base ? createNode : baseNode) as ts.Expression;
-      out.push(
-        todo(node, 'write the fields of this schema here'),
-        'fields: {},',
-      );
+      // What the old config made of them.
+      const shapes = [baseNode, createNode].flatMap((node) => {
+        if (!node) return [];
+        const code = text(strip(node));
+        return ts.isIdentifier(strip(node))
+          ? [`...${code}.shape`]
+          : [`...(${code}).shape`];
+      });
+      out.push(`fields: { ${shapes.join(', ')} },`);
     } else {
       const fields = new Map(base);
       for (const [field, code] of create ?? []) fields.set(field, code);
@@ -431,9 +457,11 @@ export function codemodV2(
             const tag = propsOf(item);
             const tagName = tag?.get('name');
             const processor = tag?.get('processor');
-            return tagName && processor && ts.isStringLiteralLike(tagName)
-              ? `${key(tagName.text)}: ${text(processor)},`
-              : undefined;
+            if (!tagName || !processor) return undefined;
+            const name = ts.isStringLiteralLike(tagName)
+              ? key(tagName.text)
+              : `[${text(tagName)}]`;
+            return `${commentsAbove(item)}${above(tagName)}${above(processor)}${name}: ${text(processor)},`;
           })
         : [undefined];
       out.push(
@@ -618,8 +646,10 @@ export function codemodV2(
   )) {
     code = code.slice(0, start) + replacement + code.slice(end);
   }
-  return { code: tidy(code, file, fileName), todos, changed: true };
+  return { code: tidy(code, file, fileName, needed), todos, changed: true };
 }
+
+const NEW_CONFIG = /\b(?:defineEntity|defineLink)\(/;
 
 /** How often each name occurs in the file, in any position. */
 const nameCounts = (file: ts.SourceFile): Map<string, number> => {
@@ -638,7 +668,12 @@ const nameCounts = (file: ts.SourceFile): Map<string, number> => {
  * Removes the constants and imports that only the old config used, such as
  * its schemas, and indents the new one.
  */
-function tidy(code: string, before: ts.SourceFile, fileName: string): string {
+function tidy(
+  code: string,
+  before: ts.SourceFile,
+  fileName: string,
+  needed: Set<string>,
+): string {
   const parse = (source: string) =>
     ts.createSourceFile(
       fileName,
@@ -651,12 +686,16 @@ function tidy(code: string, before: ts.SourceFile, fileName: string): string {
     );
   const original = nameCounts(before);
   let result = code;
+  // What a removed schema's comment says is often about the entity.
+  const comments: string[] = [];
   // Removing one can leave another unused, so until none is.
   for (;;) {
     const file = parse(result);
     const counts = nameCounts(file);
     const isLeftOver = (name: ts.Identifier) =>
-      counts.get(name.text) === 1 && (original.get(name.text) ?? 0) > 1;
+      counts.get(name.text) === 1 &&
+      (original.get(name.text) ?? 0) > 1 &&
+      !needed.has(name.text);
     const removed: { start: number; end: number; text: string }[] = [];
     for (const statement of file.statements) {
       const whole = { start: statement.getFullStart(), end: statement.end };
@@ -668,6 +707,11 @@ function tidy(code: string, before: ts.SourceFile, fileName: string): string {
             ({ name }) => ts.isIdentifier(name) && isLeftOver(name),
           )
         ) {
+          comments.push(
+            ...(ts.getLeadingCommentRanges(result, whole.start) ?? []).map(
+              ({ pos, end }) => result.slice(pos, end),
+            ),
+          );
           removed.push({ ...whole, text: '' });
         }
         continue;
@@ -686,18 +730,30 @@ function tidy(code: string, before: ts.SourceFile, fileName: string): string {
       const kept = bindings.elements.filter(({ name }) => !isLeftOver(name));
       if (kept.length === bindings.elements.length) continue;
       removed.push(
-        kept.length || importClause.name
-          ? {
-              start: bindings.getStart(file),
-              end: bindings.end,
-              text: `{ ${kept.map((element) => element.getText(file)).join(', ')} }`,
-            }
-          : { ...whole, text: '' },
+        !kept.length && importClause.name && !isLeftOver(importClause.name)
+          ? { start: importClause.name.end, end: bindings.end, text: '' }
+          : kept.length || importClause.name
+            ? {
+                start: bindings.getStart(file),
+                end: bindings.end,
+                text: `{ ${kept.map((element) => element.getText(file)).join(', ')} }`,
+              }
+            : { ...whole, text: '' },
       );
     }
     if (!removed.length) break;
     for (const { start, end, text } of removed.reverse()) {
       result = result.slice(0, start) + text + result.slice(end);
+    }
+  }
+  if (comments.length) {
+    const file = parse(result);
+    const config = file.statements.find((statement) =>
+      NEW_CONFIG.test(statement.getText(file)),
+    );
+    if (config) {
+      const start = config.getStart(file);
+      result = `${result.slice(0, start)}${comments.join('\n')}\n${result.slice(start)}`;
     }
   }
   return indent(result.replace(/^\n+/, ''), parse);
@@ -721,9 +777,7 @@ function indent(
     readFile: () => undefined,
   });
   const edits = file.statements
-    .filter((statement) =>
-      /\b(?:defineEntity|defineLink)\(/.test(statement.getText(file)),
-    )
+    .filter((statement) => NEW_CONFIG.test(statement.getText(file)))
     .flatMap((statement) =>
       service.getFormattingEditsForRange(
         file.fileName,

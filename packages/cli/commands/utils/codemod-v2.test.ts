@@ -14,6 +14,7 @@ import type { Entity } from 'monorise/base';
 import { z } from 'zod';
 import orderItem from '../mutuals/order-item';
 
+/** What someone buys at once. */
 const baseSchema = z
   .object({
     // Shown on the receipt.
@@ -48,6 +49,10 @@ test('codemodV2 converts an entity config, and marks what it leaves', () => {
   const result = flat(code);
   assert.match(result, /defineEntity\('order', \{/);
   assert.match(result, /Shown on the receipt/);
+  assert.match(
+    result,
+    /What someone buys at once\. \*\/ export default defineEntity/,
+  );
   assert.match(result, /title: z\.string\(\),/);
   assert.match(result, /note: z\.string\(\)\.optional\(\)/);
   assert.match(result, /productIds: relation\(orderItem/);
@@ -81,6 +86,55 @@ export default createMutualConfig({
   assert.match(result, /name: 'order-item'/);
   assert.match(result, /between: \['order', 'product'\]/);
   assert.match(result, /data: z\.object\(\{ quantity: z\.number\(\) \}\)/);
+});
+
+test('codemodV2 converts schemas it reads in part, constant tag names and masks', () => {
+  const convert = (config: string, before = '') =>
+    flat(
+      codemodV2(
+        `import { createEntityConfig } from 'monorise/base';
+import { z } from 'zod';
+import shared, { fields, TAG, tagsOf } from './shared';
+${before}
+export default createEntityConfig({ name: 'order', displayName: 'Order', ${config} });
+`,
+        'order.ts',
+      ).code,
+    );
+
+  // Fields spread from elsewhere: the same shapes the old config merged.
+  const spread = convert(
+    'baseSchema, createSchema: baseSchema.extend({ a: shared })',
+    'const baseSchema = z.object({ ...fields }).partial();',
+  );
+  assert.match(
+    spread,
+    /fields: \{ \.\.\.baseSchema\.shape, \.\.\.\(baseSchema\.extend\(\{ a: shared \}\)\)\.shape \}/,
+  );
+  assert.match(spread, /const baseSchema = z\.object/);
+
+  const masked = convert(
+    'baseSchema, createSchema: baseSchema.required().partial({ b: true }), tags: [{ name: TAG, processor: tagsOf }]',
+    'const baseSchema = z.object({ a: z.string(), b: z.string() }).partial();',
+  );
+  assert.match(masked, /a: z\.string\(\), b: z\.string\(\)\.optional\(\)/);
+  assert.match(masked, /\[TAG\]: tagsOf/);
+  // What's no longer used goes from an import, and its braces with it.
+  const { code } = codemodV2(
+    `import { createEntityConfig } from 'monorise/base';
+import link, { linkIds } from './link';
+export default createEntityConfig({
+  name: 'order',
+  displayName: 'Order',
+  mutual: {
+    mutualSchema: linkIds,
+    mutualFields: { ids: { entityType: 'item', mutual: link } },
+  },
+});
+`,
+    'order.ts',
+  );
+  assert.match(code, /import link from '\.\/link';/);
 });
 
 test('codemodV2 keeps constants and imports that something else uses', () => {
