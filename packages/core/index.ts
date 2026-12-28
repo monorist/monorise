@@ -24,7 +24,7 @@ import { handler as analyticsMaterializationProcessor } from './processors/analy
 import { handler as analyticsModelProcessor } from './processors/analytics-model-processor';
 import { handler as analyticsViewProcessor } from './processors/analytics-view-processor';
 import { handler as mutualProcessor } from './processors/mutual-processor';
-import { handler as prejoinProcessor } from './processors/prejoin-processor';
+import { handler as treeProcessor } from './processors/tree-processor';
 import { handler as replicationProcessor } from './processors/replication-processor';
 import { handler as searchReindexProcessor } from './processors/search-index-processor';
 import { handler as tagProcessor } from './processors/tag-processor';
@@ -55,7 +55,7 @@ class CoreFactory {
   public createEntityProcessor: ReturnType<typeof createEntityProcessor>;
   public analyticsProcessor: ReturnType<typeof analyticsProcessor>;
   public analyticsBackfillProcessor: ReturnType<typeof analyticsBackfillProcessor>;
-  public prejoinProcessor: ReturnType<typeof prejoinProcessor>;
+  public treeProcessor: ReturnType<typeof treeProcessor>;
   public tagProcessor: ReturnType<typeof tagProcessor>;
   public appHandler: ReturnType<typeof appHandler>;
   public wsConnect: ReturnType<typeof wsConnect>;
@@ -83,7 +83,7 @@ class CoreFactory {
     this.createEntityProcessor = createEntityProcessor(dependencyContainer);
     this.analyticsProcessor = analyticsProcessor(this.config.EntityConfig);
     this.analyticsBackfillProcessor = analyticsBackfillProcessor(this.config.EntityConfig);
-    this.prejoinProcessor = prejoinProcessor(dependencyContainer);
+    this.treeProcessor = treeProcessor(dependencyContainer);
     this.tagProcessor = tagProcessor(dependencyContainer);
     this.appHandler = appHandler(dependencyContainer);
     this.wsConnect = wsConnect(dependencyContainer);
@@ -119,7 +119,7 @@ export {
   analyticsViewProcessor,
   startAnalyticsBackfill,
   mutualProcessor,
-  prejoinProcessor,
+  treeProcessor,
   replicationProcessor,
   searchReindexProcessor,
   tagProcessor,

@@ -11,7 +11,7 @@ import {
 import type { publishEvent as publishEventType } from '../helpers/event';
 import type { EventDetailBody as MutualProcessorEventDetailBody } from '../processors/mutual-processor';
 import type { DependencyContainer } from '../services/DependencyContainer';
-import type { Prejoins } from '../types/entity.type';
+import type { Trees } from '../types/entity.type';
 import { EVENT } from '../types/event';
 import { forLog, jsonForLog } from '../helpers/debug';
 
@@ -22,19 +22,19 @@ export type EventDetailBody = {
   publishedAt: string;
 };
 
-async function processPrejoins({
+async function processTrees({
   mutualRepository,
   publishEvent,
   byEntityType,
   byEntityId,
-  prejoins,
+  trees,
   publishedAt,
 }: {
   mutualRepository: MutualRepository;
   publishEvent: typeof publishEventType;
   byEntityType: Entity;
   byEntityId: string;
-  prejoins: Prejoins;
+  trees: Trees;
   publishedAt: string;
 }) {
   const mutualCache: Partial<
@@ -69,7 +69,7 @@ async function processPrejoins({
     },
   ];
 
-  for (const { mutualField, targetEntityType, entityPaths } of prejoins) {
+  for (const { mutualField, targetEntityType, entityPaths } of trees) {
     let toBePublishedContext: Record<string, any> = {};
 
     for (const [index, entityPath] of entityPaths.entries()) {
@@ -102,7 +102,7 @@ async function processPrejoins({
             },
           );
 
-        // custom processor defined in prejoin config for each path
+        // custom processor defined in tree config for each path
         const processor =
           entityPath.processor || ((items, context) => ({ items, context }));
 
@@ -195,7 +195,7 @@ async function publishToSubscribers({
   await Promise.all(
     subscribedMutuals.map((subscribedMutual) =>
       publishEvent({
-        event: EVENT.CORE.PREJOIN_RELATIONSHIP_SYNC,
+        event: EVENT.CORE.TREE_RELATIONSHIP_SYNC,
         payload: {
           byEntityType: subscribedMutual.entityType,
           byEntityId: subscribedMutual.entityId,
@@ -228,23 +228,23 @@ export const handler =
           ({ entityType: subscribedEntityType }) =>
             subscribedEntityType === entityType,
         );
-        const hasPrejoins =
+        const hasTrees =
           container.config.EntityConfig[byEntityType]?.mutual?.prejoins;
-        const shouldProcessPrejoins = isEntityTypeSubscribed && hasPrejoins;
+        const shouldProcessTrees = isEntityTypeSubscribed && hasTrees;
         errorContext = {
           ...errorContext,
           isEntityTypeSubscribed,
-          hasPrejoins,
-          shouldProcessPrejoins,
+          hasTrees,
+          shouldProcessTrees,
         };
 
-        if (shouldProcessPrejoins) {
-          await processPrejoins({
+        if (shouldProcessTrees) {
+          await processTrees({
             mutualRepository,
             publishEvent,
             byEntityType,
             byEntityId,
-            prejoins:
+            trees:
               container.config.EntityConfig[byEntityType]?.mutual?.prejoins ??
               [],
             publishedAt,
@@ -260,7 +260,7 @@ export const handler =
         });
       } catch (err) {
         console.log(
-          '===PREJOIN-PROCESSOR ERROR===',
+          '===TREE-PROCESSOR ERROR===',
           forLog(err),
           jsonForLog({ errorContext }),
         );

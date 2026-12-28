@@ -459,7 +459,7 @@ export const analyticsModelHandler = analyticsModelProcessor;
 export const analyticsViewHandler = analyticsViewProcessor;
 export const mutualHandler = coreFactory.mutualProcessor;
 export const tagHandler = coreFactory.tagProcessor;
-export const treeHandler = coreFactory.prejoinProcessor;
+export const treeHandler = coreFactory.treeProcessor;
 export const appHandler = coreFactory.appHandler(${appHandlerPayload});
 
 // WebSocket handlers (wrapped with DependencyContainer for SST to resolve)

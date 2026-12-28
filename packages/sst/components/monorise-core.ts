@@ -386,7 +386,7 @@ export class MonoriseCore {
         source: [SOURCE.CORE],
         detailType: [
           EVENT.CORE.ENTITY_MUTUAL_PROCESSED.DetailType,
-          EVENT.CORE.PREJOIN_RELATIONSHIP_SYNC.DetailType,
+          EVENT.CORE.TREE_RELATIONSHIP_SYNC.DetailType,
         ],
       },
     });

@@ -6,7 +6,7 @@ export type Tag = {
   sortValue?: string;
 };
 
-type Prejoins = {
+type Trees = {
   mutualField: string;
   targetEntityType: EntityType;
   entityPaths: {
@@ -22,4 +22,4 @@ type Prejoins = {
   }[];
 }[];
 
-export type { Prejoins };
+export type { Trees };
