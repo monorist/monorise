@@ -1,6 +1,7 @@
+import { TransactionCanceledException } from '@aws-sdk/client-dynamodb';
 import { unmarshall } from '@aws-sdk/util-dynamodb';
 import { Hono } from 'hono';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import {
   type Entity as EntityType,
@@ -62,8 +63,12 @@ const container = new DependencyContainer({
 // biome-ignore lint/suspicious/noExplicitAny: test injection
 (container as any)._instanceCache.set('DynamoDB', client);
 // biome-ignore lint/suspicious/noExplicitAny: test injection
-(container as any)._publishEvent = async () => {};
+(container as any)._publishEvent = async (event: Published) => {
+  published.push(event);
+};
 
+type Published = { event: { DetailType: string }; payload: object };
+const published: Published[] = [];
 const { entityRepository, mutualRepository } = container;
 const app = new Hono();
 app.route('/', setupCommonRoutes(container));
@@ -281,6 +286,99 @@ describe("a relationship row's dataUpdatedAt", () => {
 
     const { ofItem, ofBox } = await rows(boxId, itemId);
     expect(ofItem?.data.title).toBe('made here');
+    expect(ofItem?.dataUpdatedAt).toBe(await stampOf(ITEM, itemId));
+    expect(ofBox?.dataUpdatedAt).toBe(await stampOf(BOX, boxId));
+  });
+
+  // A link's own createdAt, updatedAt and mutualUpdatedAt are its own stamp,
+  // taken after it reads its entities, so later than an entity the same
+  // transaction creates. Its copies' versions are the entities' stamps, as
+  // committed, also when the transaction runs again.
+  it('is the stamp a transaction commits each entity with, when it runs again too', async () => {
+    const boxId = `box-${Date.now()}`;
+    const itemId = `item-${Date.now()}`;
+    // Reads take a moment, as they do on AWS.
+    const getItem = client.getItem.bind(client);
+    const reads = vi.spyOn(client, 'getItem').mockImplementation((async (
+      ...args: Parameters<typeof getItem>
+    ) => {
+      await later();
+      return getItem(...args);
+    }) as never);
+    // The first run meets another write and is cancelled.
+    const writes = vi
+      .spyOn(client, 'transactWriteItems')
+      .mockImplementationOnce((async () => {
+        throw new TransactionCanceledException({
+          message: 'Transaction cancelled',
+          $metadata: {},
+          CancellationReasons: [{ Code: 'TransactionConflict' }],
+        });
+      }) as never);
+
+    try {
+      await container.transactionService.executeTransaction([
+        {
+          operation: 'createEntity',
+          entityType: BOX,
+          entityId: boxId,
+          payload: { title: 'box' },
+        },
+        {
+          operation: 'createEntity',
+          entityType: ITEM,
+          entityId: itemId,
+          payload: { title: 'item' },
+        },
+        {
+          operation: 'createMutual',
+          byEntityType: BOX,
+          byEntityId: boxId,
+          entityType: ITEM,
+          entityId: itemId,
+          payload: {},
+        },
+      ] as never);
+      expect(writes).toHaveBeenCalledTimes(2);
+    } finally {
+      reads.mockRestore();
+      writes.mockRestore();
+    }
+
+    const { ofItem, ofBox } = await rows(boxId, itemId);
+    const itemStamp = await stampOf(ITEM, itemId);
+    expect(ofItem?.dataUpdatedAt).toBe(itemStamp);
+    expect(ofBox?.dataUpdatedAt).toBe(await stampOf(BOX, boxId));
+    expect(ofItem?.mutualUpdatedAt > itemStamp).toBe(true);
+  });
+
+  it('is the stamp a transaction commits an entity with, for a link its field makes', async () => {
+    const itemId = await create(ITEM, 'item');
+    const boxId = `box-${Date.now()}`;
+    published.length = 0;
+    await container.transactionService.executeTransaction([
+      {
+        operation: 'createEntity',
+        entityType: BOX,
+        entityId: boxId,
+        payload: { title: 'box', itemIds: [itemId] },
+      },
+    ] as never);
+    const linkEvent = published.find(
+      ({ event }) => event.DetailType === 'entity-mutual-to-create',
+    );
+
+    const result = await mutualHandler(container)({
+      Records: [
+        {
+          messageId: 'm2',
+          body: JSON.stringify({ detail: linkEvent?.payload }),
+        },
+      ],
+    } as never);
+
+    expect(result).toEqual({ batchItemFailures: [] });
+    const { ofItem, ofBox } = await rows(boxId, itemId);
     expect(ofItem?.dataUpdatedAt).toBe(await stampOf(ITEM, itemId));
     expect(ofBox?.dataUpdatedAt).toBe(await stampOf(BOX, boxId));
   });
