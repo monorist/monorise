@@ -345,3 +345,25 @@ test('writeAnalyticsManifest carries removed columns forward between builds', ()
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('a link can share the name of the entity it is stored as', () => {
+  const { datasets } = createAnalyticsManifest([
+    entity(
+      'student',
+      {},
+      {
+        courses: relation(
+          defineLink({
+            name: 'enrollment',
+            between: ['student', 'course'],
+            asEntity: 'enrollment',
+          }),
+        ),
+      },
+    ),
+    entity('enrollment', { role: z.string() }),
+  ]);
+  const shared = datasets.filter(({ name }) => name === 'enrollment');
+  assert.deepEqual(shared.map(({ kind }) => kind).sort(), ['entity', 'mutual']);
+  assert.equal(new Set(shared.map(({ currentTable }) => currentTable)).size, 2);
+});

@@ -19,7 +19,14 @@ export type CodemodResult = {
 };
 
 type Props = Map<string, ts.Expression>;
-type FieldMap = Map<string, string>;
+type Field = {
+  code: string;
+  /** What to check by hand, marked once the field is written. */
+  notes: { node: ts.Node; what: string }[];
+};
+type FieldMap = Map<string, Field>;
+/** Whether a validator takes a missing value. */
+type Presence = 'required' | 'optional' | 'default' | 'unknown';
 
 const kebab = (name: string) => name.toLowerCase().replace(/_/g, '-');
 
@@ -57,6 +64,43 @@ export function codemodV2(
   };
   collect(file);
 
+  // What this file calls the names it imports.
+  const configCalls = new Map([
+    ['createEntityConfig', 'entity'],
+    ['createMutualConfig', 'mutual'],
+  ]);
+  const enumNames = new Set(['Entity']);
+  const zodNames = new Set(['z']);
+  for (const statement of file.statements) {
+    if (!ts.isImportDeclaration(statement)) continue;
+    const { importClause, moduleSpecifier } = statement;
+    const bindings = importClause?.namedBindings;
+    const isZod =
+      ts.isStringLiteral(moduleSpecifier) &&
+      /^zod(\/|$)/.test(moduleSpecifier.text);
+    if (isZod && importClause?.name) zodNames.add(importClause.name.text);
+    if (!bindings) continue;
+    if (!ts.isNamedImports(bindings)) {
+      if (isZod) zodNames.add(bindings.name.text);
+      continue;
+    }
+    for (const { name, propertyName } of bindings.elements) {
+      const kind = propertyName && configCalls.get(propertyName.text);
+      if (kind) configCalls.set(name.text, kind);
+      if (propertyName?.text === 'Entity') enumNames.add(name.text);
+      if (isZod && propertyName?.text === 'z') zodNames.add(name.text);
+    }
+  }
+  const configCall = (node: ts.Node): string | undefined => {
+    if (!ts.isCallExpression(node)) return undefined;
+    const fn = node.expression;
+    if (ts.isIdentifier(fn)) return configCalls.get(fn.text);
+    // From a namespace import.
+    return ts.isPropertyAccessExpression(fn)
+      ? configCalls.get(fn.name.text)
+      : undefined;
+  };
+
   const edits: { start: number; end: number; text: string }[] = [];
   const todos: string[] = [];
   const used = new Set<string>();
@@ -64,9 +108,15 @@ export function codemodV2(
   const needed = new Set<string>();
 
   const text = (node: ts.Node) => node.getText(file);
-  const todo = (node: ts.Node, what: string, old: ts.Node = node) => {
+  /** A comment that marks something to do, without the old code. */
+  const mark = (node: ts.Node, what: string) => {
     const line = file.getLineAndCharacterOfPosition(node.getStart(file)).line;
     todos.push(`${line + 1}: ${what}`);
+    return `// ${TODO}: ${what}`;
+  };
+  const marked = (notes: Field['notes']) =>
+    notes.map(({ node, what }) => mark(node, what));
+  const todo = (node: ts.Node, what: string, old: ts.Node = node) => {
     const visit = (child: ts.Node): void => {
       if (ts.isIdentifier(child)) needed.add(child.text);
       ts.forEachChild(child, visit);
@@ -76,7 +126,7 @@ export function codemodV2(
       .split('\n')
       .map((l) => `// ${l.trim()}`)
       .join('\n');
-    return `// ${TODO}: ${what}\n${code}`;
+    return `${mark(node, what)}\n${code}`;
   };
 
   /** Follows an identifier to its value in this file. */
@@ -98,6 +148,15 @@ export function codemodV2(
       )
       .map(({ pos, end }) => `${source.slice(pos, end)}\n`)
       .join('');
+  /** A property's comments, one after it on its line included. */
+  const commentsOf = (node: ts.Node) => {
+    const comma = /^\s*,/.exec(source.slice(node.end))?.[0].length ?? 0;
+    const after = ts.getTrailingCommentRanges(source, node.end + comma) ?? [];
+    return (
+      commentsAbove(node) +
+      after.map(({ pos, end }) => `${source.slice(pos, end)}\n`).join('')
+    );
+  };
   const above = (node: ts.Node | undefined) =>
     (node && comments.get(node)) ?? '';
 
@@ -115,12 +174,10 @@ export function codemodV2(
             : undefined;
         if (key === undefined) return undefined;
         props.set(key, prop.initializer);
-        comments.set(prop.initializer, commentsAbove(prop));
+        comments.set(prop.initializer, commentsOf(prop));
       } else if (ts.isShorthandPropertyAssignment(prop)) {
         props.set(prop.name.text, prop.name);
-        comments.set(prop.name, commentsAbove(prop));
-      } else if (ts.isMethodDeclaration(prop) && ts.isIdentifier(prop.name)) {
-        return undefined;
+        comments.set(prop.name, commentsOf(prop));
       } else {
         return undefined;
       }
@@ -132,7 +189,15 @@ export function codemodV2(
   function entityName(node: ts.Expression): string | undefined {
     const value = resolve(node);
     if (ts.isStringLiteralLike(value)) return value.text;
-    if (ts.isPropertyAccessExpression(value)) return kebab(value.name.text);
+    if (ts.isPropertyAccessExpression(value)) {
+      const on = strip(value.expression);
+      // Another object's keys say nothing about the names in it.
+      if (ts.isIdentifier(on) && enumNames.has(on.text)) {
+        return kebab(value.name.text);
+      }
+      const held = propsOf(resolve(on))?.get(value.name.text);
+      return held && entityName(held);
+    }
     // A helper that only casts what it's given: `as('user')`.
     if (ts.isCallExpression(value) && value.arguments.length === 1) {
       const fn = resolve(value.expression);
@@ -155,19 +220,179 @@ export function codemodV2(
   const key = (name: string) =>
     /^[A-Za-z_$][\w$]*$/.test(name) ? name : `'${name}'`;
 
-  /** Whether a validator's own text says it may be left out. */
-  const isOptional = (code: string) =>
-    /\.(optional|nullish|default|prefault|catch)\([^()]*(\([^()]*\)[^()]*)*\)$/.test(
-      code.trim(),
-    );
-  const optional = (code: string) =>
-    isOptional(code) ? code : `${code}.optional()`;
+  const parse = (code: string): ts.Expression => {
+    const [statement] = ts.createSourceFile(
+      'field.ts',
+      `(${code})`,
+      ts.ScriptTarget.Latest,
+      true,
+    ).statements;
+    return strip((statement as ts.ExpressionStatement).expression);
+  };
+  const isZod = (node: ts.Expression) => {
+    const on = strip(node);
+    return ts.isIdentifier(on) && zodNames.has(on.text);
+  };
+
+  /** A validator, followed through `someSchema.shape.field` too. */
+  const validatorOf = (node: ts.Expression): ts.Expression => {
+    const value = resolve(node);
+    if (
+      ts.isPropertyAccessExpression(value) &&
+      ts.isPropertyAccessExpression(value.expression) &&
+      value.expression.name.text === 'shape'
+    ) {
+      const field = fieldsOf(value.expression.expression)?.get(value.name.text);
+      if (field) return validatorOf(parse(field.code));
+    }
+    return value;
+  };
+
+  const presenceOf = (node: ts.Expression): Presence => {
+    const value = validatorOf(node);
+    const call = callee(value);
+    if (!call) return 'unknown';
+    const { method, on } = call;
+    if (['optional', 'nullish'].includes(method)) return 'optional';
+    if (isZod(on)) {
+      // Takes anything, and `.required()` leaves it so.
+      if (['any', 'unknown'].includes(method)) return 'default';
+      if (['undefined', 'void'].includes(method)) return 'optional';
+      if (method === 'nullable') {
+        const [inner] = (value as ts.CallExpression).arguments;
+        return inner ? presenceOf(inner) : 'unknown';
+      }
+      return [
+        'lazy',
+        'union',
+        'preprocess',
+        'custom',
+        'pipe',
+        'instanceof',
+        'intersection',
+      ].includes(method)
+        ? 'unknown'
+        : 'required';
+    }
+    if (['default', 'prefault', 'catch'].includes(method)) return 'default';
+    if (method === 'array') return 'required';
+    if (['or', 'unwrap', 'removeDefault'].includes(method)) return 'unknown';
+    return presenceOf(on);
+  };
+
+  /** Whether a default is inside an optional, where Zod 3 never applied it. */
+  const hidesDefault = (node: ts.Expression): boolean => {
+    const value = validatorOf(node);
+    const call = callee(value);
+    if (!call) return false;
+    const inner = isZod(call.on)
+      ? (value as ts.CallExpression).arguments[0]
+      : call.on;
+    if (!inner || call.method === 'array') return false;
+    return ['optional', 'nullish'].includes(call.method)
+      ? presenceOf(inner) === 'default' &&
+          !/\b(any|unknown)\(\)$/.test(inner.getText())
+      : !isZod(call.on) && hidesDefault(inner);
+  };
+
+  const optional = ({ code, notes }: Field): Field => ({
+    code: presenceOf(parse(code)) === 'optional' ? code : `${code}.optional()`,
+    notes,
+  });
+  const required = (field: Field, node: ts.Node): Field => {
+    const { code, notes } = field;
+    const bare = code.trim().replace(/\.optional\(\)$/, '');
+    if (bare !== code.trim()) return required({ code: bare, notes }, node);
+    if (/\.nullish\(\)$/.test(bare)) {
+      return { code: bare.replace(/\.nullish\(\)$/, '.nullable()'), notes };
+    }
+    const presence = presenceOf(parse(code));
+    if (presence === 'optional')
+      return { code: `${code}.nonoptional()`, notes };
+    if (presence !== 'unknown') return field;
+    return {
+      code,
+      notes: [
+        ...notes,
+        {
+          node,
+          what: `.required() applied to this: make sure ${oneLine(code)} takes no missing value`,
+        },
+      ],
+    };
+  };
+  const oneLine = (code: string) => code.replace(/\s*\n\s*/g, ' ');
+
+  /** A validator's code without what says whether it may be left out. */
+  const coreOf = (node: ts.Expression): string => {
+    const value = validatorOf(node);
+    const call = callee(value);
+    if (call) {
+      const { method, on } = call;
+      if (isZod(on)) {
+        const [inner] = (value as ts.CallExpression).arguments;
+        if (method === 'optional' && inner) return coreOf(inner);
+      } else if (['optional', 'default', 'prefault'].includes(method)) {
+        return coreOf(on);
+      } else if (method === 'nullish') {
+        return `${coreOf(on)}.nullable()`;
+      }
+    }
+    return value.getText().replace(/\s/g, '');
+  };
+
+  /** What an array validator says of its length. */
+  const listOf = (
+    node: ts.Expression,
+  ): { min: number; max?: number } | undefined => {
+    const value = validatorOf(node);
+    const call = callee(value);
+    if (!call) return undefined;
+    const { method, on } = call;
+    if (method === 'array') return { min: 0 };
+    const [arg] = (value as ts.CallExpression).arguments;
+    if (isZod(on)) {
+      return ['optional', 'nullable', 'nullish'].includes(method) && arg
+        ? listOf(arg)
+        : undefined;
+    }
+    const inner = listOf(on);
+    if (!inner) return undefined;
+    if (method === 'nonempty') return { ...inner, min: 1 };
+    if (['min', 'max', 'length'].includes(method)) {
+      const size = arg && resolve(arg);
+      if (!size || !ts.isNumericLiteral(size)) return undefined;
+      const n = Number(size.text);
+      return {
+        min: method === 'max' ? inner.min : n,
+        max: method === 'min' ? inner.max : n,
+      };
+    }
+    return [
+      'optional',
+      'nullable',
+      'nullish',
+      'default',
+      'describe',
+      'readonly',
+      'brand',
+    ].includes(method)
+      ? inner
+      : undefined;
+  };
 
   const noteFields = (props: Props) => {
     for (const [field, value] of props) {
       const comment = above(value);
       if (comment) fieldComments.set(field, comment);
     }
+  };
+
+  const asFields = (props: Props): FieldMap => {
+    noteFields(props);
+    return new Map(
+      [...props].map(([k, v]) => [k, { code: text(v), notes: [] }]),
+    );
   };
 
   /** An object schema's fields, or undefined when it can't be told. */
@@ -184,18 +409,15 @@ export function codemodV2(
       ts.isIdentifier(strip(on))
     ) {
       const props = arg && propsOf(resolve(arg));
-      if (props) noteFields(props);
-      return props && new Map([...props].map(([k, v]) => [k, text(v)]));
+      return props && asFields(props);
     }
     const inner = fieldsOf(on);
     if (!inner) return undefined;
     if (method === 'partial' || method === 'required') {
       const mask = arg && propsOf(resolve(arg));
       if (arg && !mask) return undefined;
-      const change =
-        method === 'partial'
-          ? optional
-          : (code: string) => code.replace(/\.optional\(\)$/, '');
+      const change = (field: Field) =>
+        method === 'partial' ? optional(field) : required(field, schema);
       return new Map(
         [...inner].map(([k, v]) => [k, !mask || mask.has(k) ? change(v) : v]),
       );
@@ -207,8 +429,7 @@ export function codemodV2(
           : arg &&
             (() => {
               const props = propsOf(resolve(arg));
-              if (props) noteFields(props);
-              return props && new Map([...props].map(([k, v]) => [k, text(v)]));
+              return props && asFields(props);
             })();
       return more && new Map([...inner, ...more]);
     }
@@ -227,13 +448,44 @@ export function codemodV2(
     return undefined;
   };
 
-  /** The one object literal a function returns whatever it's given. */
-  const constantResult = (node: ts.Expression): string | undefined => {
+  const isLiteral = (node: ts.Expression): boolean => {
+    const value = strip(node);
+    if (ts.isObjectLiteralExpression(value)) {
+      return value.properties.every(
+        (prop) =>
+          ts.isPropertyAssignment(prop) &&
+          !ts.isComputedPropertyName(prop.name) &&
+          isLiteral(prop.initializer),
+      );
+    }
+    if (ts.isArrayLiteralExpression(value)) {
+      return value.elements.every(isLiteral);
+    }
+    if (ts.isPrefixUnaryExpression(value)) {
+      return ts.isNumericLiteral(value.operand);
+    }
+    return (
+      ts.isStringLiteralLike(value) ||
+      ts.isNumericLiteral(value) ||
+      [
+        ts.SyntaxKind.TrueKeyword,
+        ts.SyntaxKind.FalseKeyword,
+        ts.SyntaxKind.NullKeyword,
+      ].includes(value.kind)
+    );
+  };
+
+  /**
+   * A relation's `data` for a function that takes nothing: its result, when
+   * it's always the same, or else the function.
+   */
+  const dataOf = (node: ts.Expression): string | undefined => {
     const fn = resolve(node);
     if (!ts.isArrowFunction(fn) || fn.parameters.length) return undefined;
     if (ts.isBlock(fn.body)) return undefined;
     const body = strip(fn.body);
-    return ts.isObjectLiteralExpression(body) ? text(body) : undefined;
+    if (!ts.isObjectLiteralExpression(body)) return undefined;
+    return isLiteral(body) ? text(body) : `() => (${text(body)})`;
   };
 
   const lines = (parts: string[]) => parts.map((part) => `${part}\n`).join('');
@@ -241,8 +493,8 @@ export function codemodV2(
   const relationOf = (
     field: string,
     config: ts.Expression,
-    schema: string | undefined,
-    createSchema: string | undefined,
+    /** Its validator, for a create and for an update. */
+    schemas: { create?: Field; update?: Field; unread: boolean },
   ): string => {
     const props = propsOf(resolve(config));
     const type = props?.get('entityType');
@@ -251,24 +503,49 @@ export function codemodV2(
 
     const notes: string[] = [];
     const options: string[] = [];
-    if (createSchema && !isOptional(createSchema)) {
-      options.push('required: true');
-    } else if (schema && !createSchema && !isOptional(schema)) {
-      options.push('required: true');
-    }
-    const min = /\.(min\((\d+)|nonempty\()/.exec(createSchema ?? schema ?? '');
-    if (min) options.push(`min: ${min[2] ?? 1}`);
-
-    if (/\.max\(/.test(createSchema ?? schema ?? '')) {
+    const schema = schemas.create ?? schemas.update;
+    if (schemas.unread) {
       notes.push(
-        `// ${TODO}: a relation has no 'max'. { one: true } takes at most one, as an ID instead of a list`,
+        mark(
+          config,
+          `couldn't read the validator of relation '${field}': add 'required: true' or 'min' if it had them`,
+        ),
       );
-      const line = file.getLineAndCharacterOfPosition(
-        config.getStart(file),
-      ).line;
-      todos.push(
-        `${line + 1}: relation '${field}' has no 'max'; { one: true } takes at most one, as an ID instead of a list`,
-      );
+    } else if (schema) {
+      notes.push(...marked(schema.notes));
+      const node = parse(schema.code);
+      const presence = presenceOf(node);
+      const list = listOf(node);
+      if (presence === 'required') options.push('required: true');
+      if (list?.min) {
+        options.push(`min: ${list.min}`);
+        const onUpdate =
+          schemas.update && listOf(parse(schemas.update.code))?.min;
+        if (schemas.create && onUpdate !== list.min) {
+          notes.push(
+            mark(
+              config,
+              `'min' of relation '${field}' was for a create only, and now holds for an update too`,
+            ),
+          );
+        }
+      }
+      if (list?.max !== undefined) {
+        notes.push(
+          mark(
+            config,
+            `relation '${field}' has no 'max'; { one: true } takes at most one, as an ID instead of a list`,
+          ),
+        );
+      }
+      if (presence === 'unknown' || (!list && !props.get('toMutualIds'))) {
+        notes.push(
+          mark(
+            config,
+            `check relation '${field}' against its old validator, ${oneLine(schema.code)}`,
+          ),
+        );
+      }
     }
 
     const toIds = props.get('toMutualIds');
@@ -282,16 +559,16 @@ export function codemodV2(
     }
     const processor = props.get('mutualDataProcessor');
     if (processor) {
-      const constant = constantResult(processor);
-      if (constant === undefined) {
+      const data = dataOf(processor);
+      if (data === undefined) {
         notes.push(
           todo(
             processor,
             `write relation '${field}' a data function: ({ id, ids, current, sent, context }) => link data`,
           ),
         );
-      } else if (constant.replace(/\s/g, '') !== '{}') {
-        options.push(`data: ${constant}`);
+      } else if (data.replace(/\s/g, '') !== '{}') {
+        options.push(`data: ${data}`);
       }
     }
 
@@ -304,6 +581,29 @@ export function codemodV2(
     return `${notes.map((note) => `${note}\n`).join('')}${key(field)}: relation(${to}${
       options.length ? `, { ${options.join(', ')} }` : ''
     }),`;
+  };
+
+  /** A list of prejoins as trees, with the code in their processors as is. */
+  const treesOf = (node: ts.Expression): string | undefined => {
+    const list = resolve(node);
+    if (!ts.isArrayLiteralExpression(list)) return undefined;
+    let code = text(list);
+    const start = list.getStart(file);
+    for (const item of [...list.elements].reverse()) {
+      const tree = resolve(item);
+      if (tree !== strip(item) || !ts.isObjectLiteralExpression(tree)) {
+        return undefined;
+      }
+      for (const { name } of tree.properties) {
+        if (!name || text(name) !== 'mutualField') continue;
+        const isShorthand = ts.isShorthandPropertyAssignment(name.parent);
+        code =
+          code.slice(0, name.getStart(file) - start) +
+          (isShorthand ? 'relation: mutualField' : 'relation') +
+          code.slice(name.end - start);
+      }
+    }
+    return code;
   };
 
   const entityConfig = (call: ts.CallExpression): string | undefined => {
@@ -328,7 +628,9 @@ export function codemodV2(
     // Fields: required when a create requires them.
     const baseNode = take('baseSchema');
     const createNode = take('createSchema');
-    const base = baseNode ? fieldsOf(baseNode) : new Map<string, string>();
+    const base: FieldMap | undefined = baseNode
+      ? fieldsOf(baseNode)
+      : new Map();
     const create = createNode ? fieldsOf(createNode) : undefined;
     if (!base || (createNode && !create)) {
       // What the old config made of them.
@@ -339,15 +641,54 @@ export function codemodV2(
           ? [`...${code}.shape`]
           : [`...(${code}).shape`];
       });
-      out.push(`fields: { ${shapes.join(', ')} },`);
+      out.push(
+        mark(
+          baseNode ?? createNode ?? call,
+          "couldn't read these schemas: write a check on the whole object as a rule, and note that a field in both now has its create validator on updates too",
+        ),
+        `fields: { ${shapes.join(', ')} },`,
+      );
     } else {
       const fields = new Map(base);
-      for (const [field, code] of create ?? []) fields.set(field, code);
+      for (const [field, made] of create ?? []) {
+        const updated = base.get(field);
+        const differs =
+          updated && coreOf(parse(updated.code)) !== coreOf(parse(made.code));
+        fields.set(
+          field,
+          differs
+            ? {
+                code: made.code,
+                notes: [
+                  ...made.notes,
+                  {
+                    node: createNode as ts.Node,
+                    what: `an update took '${field}' as ${oneLine(updated.code)}. This one now holds for both`,
+                  },
+                ],
+              }
+            : made,
+        );
+      }
+      for (const [field, { code, notes }] of fields) {
+        if (hidesDefault(parse(code))) {
+          fields.set(field, {
+            code,
+            notes: [
+              ...notes,
+              {
+                node: createNode ?? baseNode ?? call,
+                what: `the default of '${field}' never applied, being optional, and now does. Remove it to keep that`,
+              },
+            ],
+          });
+        }
+      }
       out.push(
         `${above(baseNode)}${above(createNode)}fields: {\n${lines(
           [...fields].map(
-            ([field, code]) =>
-              `${fieldComments.get(field) ?? ''}${
+            ([field, { code, notes }]) =>
+              `${fieldComments.get(field) ?? ''}${lines(marked(notes))}${
                 code === field ? `${field},` : `${key(field)}: ${code},`
               }`,
           ),
@@ -404,6 +745,7 @@ export function codemodV2(
       if (!parts || (fields && !fieldProps)) {
         out.push(todo(mutual, "write 'relations' for this"));
       } else {
+        fieldComments.clear();
         const schema = schemaNode && fieldsOf(schemaNode);
         const createSchema = createNodeM && fieldsOf(createNodeM);
         if (fieldProps?.size) {
@@ -412,14 +754,29 @@ export function codemodV2(
               [...fieldProps].map(
                 ([field, config]) =>
                   above(config) +
-                  relationOf(
-                    field,
-                    config,
-                    schema?.get(field),
-                    createSchema?.get(field),
-                  ),
+                  (fieldComments.get(field) ?? '') +
+                  relationOf(field, config, {
+                    create: createSchema?.get(field),
+                    update: schema?.get(field),
+                    // The one a create went by, which may have had this field.
+                    unread: !!(createNodeM
+                      ? !createSchema || (!createSchema.has(field) && !schema)
+                      : schemaNode && !schema),
+                  }),
               ),
             )}},`,
+          );
+        }
+        for (const [field, { code }] of new Map([
+          ...(schema ?? []),
+          ...(createSchema ?? []),
+        ])) {
+          if (fieldProps?.has(field)) continue;
+          out.push(
+            mark(
+              mutual,
+              `'${field}' was in the mutual schema but isn't a relation. Add it to 'fields' or to a link's data if you need it: ${oneLine(code)}`,
+            ),
           );
         }
         const subscribes = parts.get('subscribes');
@@ -439,8 +796,14 @@ export function codemodV2(
         }
         const trees = parts.get('prejoins');
         if (trees) {
+          const code = treesOf(trees);
           out.push(
-            `trees: ${text(trees).replace(/\bmutualField\b/g, 'relation')},`,
+            code
+              ? `${above(trees)}trees: ${code},`
+              : todo(
+                  trees,
+                  "'trees' is a list with 'relation' for 'mutualField'",
+                ),
           );
         }
       }
@@ -494,10 +857,24 @@ export function codemodV2(
         ),
       );
     }
-    // Neither has a use: `$where` is gone, and email login is set in
-    // monorise.config.ts.
-    take('allowLegacyWhere');
-    take('authMethod');
+    const legacyWhere = take('allowLegacyWhere');
+    if (legacyWhere && strip(legacyWhere).kind !== ts.SyntaxKind.FalseKeyword) {
+      out.push(
+        todo(
+          legacyWhere,
+          "'$where' is gone: give each condition clients send a name in 'updateConditions'",
+        ),
+      );
+    }
+    const authMethod = take('authMethod');
+    if (authMethod) {
+      out.push(
+        todo(
+          authMethod,
+          "sign-in is up to your auth library. If emails must stay unique, add 'email' to 'unique', and see the upgrade guide for existing records",
+        ),
+      );
+    }
 
     for (const [prop, value] of props) {
       if (!known.has(prop)) out.push(todo(value, `unknown option '${prop}'`));
@@ -523,11 +900,12 @@ export function codemodV2(
     const nameNode = props.get('name');
     out.push(
       nameNode
-        ? `name: ${text(nameNode)},`
+        ? `${above(nameNode)}name: ${text(nameNode)},`
         : pair.length === 2 && !pair.includes(undefined)
           ? `name: '${pair.join('-')}',`
           : `// ${TODO}: name this link\nname: '',`,
     );
+    if (entities && above(entities)) out.push(above(entities).trimEnd());
     out.push(
       pair.length === 2 && !pair.includes(undefined)
         ? `between: [${pair.map((n) => `'${n}'`).join(', ')}],`
@@ -547,12 +925,12 @@ export function codemodV2(
       const name = nameOf && entityName(nameOf);
       out.push(
         name
-          ? `asEntity: '${name}',`
+          ? `${above(asEntity)}asEntity: '${name}',`
           : todo(asEntity, "'asEntity' is the entity's name, as a string"),
       );
     } else {
       const data = props.get('mutualDataSchema');
-      if (data) out.push(`data: ${text(data)},`);
+      if (data) out.push(`${above(data)}data: ${text(data)},`);
     }
     used.add('defineLink');
     return `defineLink({\n${lines(out)}})`;
@@ -560,15 +938,9 @@ export function codemodV2(
 
   const calls: [ts.CallExpression, string][] = [];
   const rewriteCall = (node: ts.Node): string | undefined => {
-    if (!ts.isCallExpression(node) || !ts.isIdentifier(node.expression)) {
-      return undefined;
-    }
-    if (node.expression.text === 'createEntityConfig') {
-      return entityConfig(node);
-    }
-    if (node.expression.text === 'createMutualConfig') {
-      return mutualConfig(node);
-    }
+    const kind = configCall(node);
+    if (kind === 'entity') return entityConfig(node as ts.CallExpression);
+    if (kind === 'mutual') return mutualConfig(node as ts.CallExpression);
     return undefined;
   };
   /** An expression with any config call in it rewritten. */
@@ -582,16 +954,10 @@ export function codemodV2(
       calls.push([node as ts.CallExpression, rewritten]);
       return;
     }
-    if (
-      ts.isCallExpression(node) &&
-      ts.isIdentifier(node.expression) &&
-      ['createEntityConfig', 'createMutualConfig'].includes(
-        node.expression.text,
-      )
-    ) {
-      const line = file.getLineAndCharacterOfPosition(node.getStart(file)).line;
-      todos.push(`${line + 1}: rewrite this ${node.expression.text} by hand`);
-      used.add(node.expression.text);
+    if (configCall(node)) {
+      const name = text((node as ts.CallExpression).expression);
+      mark(node, `rewrite this ${name} by hand`);
+      used.add(name);
     }
     ts.forEachChild(node, visit);
   };
@@ -611,7 +977,7 @@ export function codemodV2(
       continue;
     }
     const { elements } = statement.importClause.namedBindings;
-    const old = ['createEntityConfig', 'createMutualConfig'];
+    const old = [...configCalls.keys()];
     if (!elements.some(({ name }) => old.includes(name.text))) continue;
     // Still named elsewhere, such as in ReturnType<typeof ...>.
     const rest = edits
@@ -703,6 +1069,8 @@ function tidy(
         const { declarations } = statement.declarationList;
         if (
           !statement.modifiers?.length &&
+          // Read by name from other places, such as a link's `asEntity`.
+          !NEW_CONFIG.test(statement.getText(file)) &&
           declarations.every(
             ({ name }) => ts.isIdentifier(name) && isLeftOver(name),
           )

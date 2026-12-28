@@ -82,7 +82,7 @@ List each field once, with the validator it must always meet. Its validator says
 
 - **An unknown field is refused** with a 400, on create, update and upsert. A misspelt field is an error instead of a value that silently isn't saved.
 - **Older records get defaults on read.** An entity written before you added a field with a `.default()` reads as if it had it. Nothing is written to it, so a condition on that field still sees it as missing.
-- **A field must store what it validates.** A validator that changes a value's type, such as `z.string().transform(Number)`, or one that can't be stored as JSON, such as `z.date()`, fails the build. `.trim()` and `.toLowerCase()` are fine. Store dates as ISO strings.
+- **A field must store what it validates.** Any `.transform()` fails the build, and so does a validator that can't be stored as JSON, such as `z.date()` or `z.custom()`. `.trim()` and `.toLowerCase()` are fine. Store dates as ISO strings.
 
 ::: tip Adding a required field to a live entity
 Stored records without it stay readable, but their type says the field is there. Give a new field a `.default()` or make it `.optional()`.

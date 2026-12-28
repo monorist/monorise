@@ -149,13 +149,13 @@ function loadManifest(configRoot?: string): AnalyticsManifest {
         !dataset.idColumn ||
         !Array.isArray(dataset.columns) ||
         !Array.isArray(dataset.endpoints) ||
-      identifiers.has(dataset.identifier)
+      identifiers.has(`${dataset.kind}:${dataset.identifier}`)
     ) {
       throw new Error(
         `Analytics manifest at ${manifestPath} contains invalid or colliding datasets. Run the Monorise generator before deploying.`,
       );
     }
-    identifiers.add(dataset.identifier);
+    identifiers.add(`${dataset.kind}:${dataset.identifier}`);
   }
   return manifest;
 }
@@ -451,6 +451,15 @@ export class Analytics {
     const rawTables: aws.glue.CatalogTable[] = [];
     for (const dataset of datasets) {
       const rawTable = `${dataset.historyTable}_raw`;
+      // A link can share the name of the entity it's stored as.
+      const resourceName =
+        dataset.kind === 'mutual' &&
+        datasets.some(
+          (other) =>
+            other.kind === 'entity' && other.identifier === dataset.identifier,
+        )
+          ? `${dataset.identifier}-mutual`
+          : dataset.identifier;
       const rawLocation = $resolve([this.bucket.name]).apply(
         ([bucketName]) =>
           `s3://${bucketName}/history/${dataset.kind === 'entity' ? 'entities' : 'mutuals'}/${dataset.name}/`,
@@ -469,7 +478,7 @@ export class Analytics {
               (location) => `${location}event_date=\${event_date}/`,
             ),
           };
-      rawTables.push(new aws.glue.CatalogTable(`${id}-${dataset.identifier}-raw`, {
+      rawTables.push(new aws.glue.CatalogTable(`${id}-${resourceName}-raw`, {
         databaseName: this.glueDatabase.name,
         name: rawTable,
         tableType: 'EXTERNAL_TABLE',

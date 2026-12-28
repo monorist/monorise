@@ -27,6 +27,9 @@ import {
 // (cli.ts) and the commands use it, so a check or a generated type can't
 // exist in one and not the other.
 
+const OLD_CONFIG =
+  'must export what defineEntity() returns. Configs made with createEntityConfig() are from before monorise 2.0: run `npx monorise codemod` to convert them.';
+
 let generation = 0;
 
 /**
@@ -145,7 +148,12 @@ export default {};
 
   for (const file of files) {
     const fullPath = path.join(configDir, file);
-    const module = await loader.load(fullPath);
+    const module = await loader.load(fullPath).catch((err) => {
+      if (/createEntityConfig|createMutualConfig/.test(String(err))) {
+        throw new Error(`${file} ${OLD_CONFIG}`, { cause: err });
+      }
+      throw err;
+    });
     const config = module.default;
 
     if (typeof config?.name !== 'string') {
@@ -167,9 +175,7 @@ export default {};
       );
     }
     if (typeof config.fields !== 'object') {
-      throw new Error(
-        `${file} must export what defineEntity() returns. Configs made with createEntityConfig() are from before monorise 2.0: run \`npx monorise codemod\` to convert them.`,
-      );
+      throw new Error(`${file} ${OLD_CONFIG}`);
     }
     names.set(config.name, file);
     entities[config.name] = config;

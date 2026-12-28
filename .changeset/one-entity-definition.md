@@ -17,5 +17,7 @@
 - **Trees.** `mutual.prejoins` is now `trees`.
 - **Defaults on read.** A field added with a `.default()` reads with it on records written before. An adjustment of a field that isn't stored starts from its default, not 0.
 - **Generated code.** `Schemas[Entity.X]` replaces `FormSchema`, with `create`, `update` and `stored`. A link's data is typed in React.
+- **`asEntity` in one place.** `?asEntity=` and `options.asEntity` can't name another entity than the pair's `defineLink` does.
+- **Proxy.** Link data sent with a relation in an update is also shown to rules as a relationship `update`.
 
 Removed: `$where` and `allowLegacyWhere` (use `updateConditions`), `adjustmentConstraints` (use `.min()`, `.max()` or `adjustmentConditions`), `searchableFields` (use `search`, which matches from the start of a word) and `authMethod`.

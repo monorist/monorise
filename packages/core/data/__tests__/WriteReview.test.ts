@@ -37,6 +37,11 @@ const award = defineLink({
   between: ['enrollment', 'badge'],
   asEntity: 'award',
 });
+const guildLink = defineLink({
+  name: 'student-guild',
+  between: ['student', 'guild'],
+  data: z.object({ role: z.enum(['a', 'b']) }),
+});
 const title = { title: z.string().optional() };
 
 const entities = {
@@ -73,11 +78,16 @@ const entities = {
     relations: {
       courseIds: relation(enrol),
       clubIds: relation(membership),
+      guildIds: relation(guildLink, {
+        // As a config that passes on what's stored does.
+        data: ({ current, sent }) => ({ ...current, ...sent }) as never,
+      }),
     },
   }),
   course: defineEntity('course', {
     fields: { ...title, state: z.string().default('open') },
   }),
+  guild: defineEntity('guild', { fields: title }),
   club: defineEntity('club', { fields: title }),
   badge: defineEntity('badge', { fields: title }),
   award: defineEntity('award', {
@@ -240,6 +250,31 @@ describe('link data sent with a relation', () => {
     await expect(
       updateStudent('s4', { clubIds: ['k1'] }),
     ).resolves.toBeDefined();
+  });
+
+  it('changes a kept link that holds a field its config no longer has', async () => {
+    await send('PUT', '/entity/guild/g1', { title: 'g' });
+    await updateStudent('s4', {
+      guildIds: [{ id: 'g1', data: { role: 'a' } }],
+    });
+    await process();
+    const { Items = [] } = await db.scan({ TableName: TABLE });
+    for (const { PK, SK, mutualData } of Items) {
+      if (mutualData?.M?.role?.S !== 'a') continue;
+      await db.updateItem({
+        TableName: TABLE,
+        Key: { PK, SK },
+        UpdateExpression: 'SET mutualData.legacy = :old',
+        ExpressionAttributeValues: { ':old': { S: 'x' } },
+      });
+    }
+    await updateStudent('s4', {
+      guildIds: [{ id: 'g1', data: { role: 'b' } }],
+    });
+    const result = await process();
+
+    expect(result?.batchItemFailures ?? []).toEqual([]);
+    expect(await linkData('s4', 'guild', 'g1')).toMatchObject({ role: 'b' });
   });
 
   it('is checked at every level of links stored as entities', async () => {

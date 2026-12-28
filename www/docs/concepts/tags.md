@@ -73,7 +73,7 @@ A single processor can return multiple entries. For example, an order that belon
 ```ts
 tags: {
   status: ({ data }) => {
-    const entries = [{ group: data.status }];
+    const entries: { group: string }[] = [{ group: data.status }];
     // Also index by payment status
     if (data.paymentStatus) {
       entries.push({ group: `payment-${data.paymentStatus}` });

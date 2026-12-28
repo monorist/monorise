@@ -255,6 +255,10 @@ Each mutual object returned by hooks contains:
 }
 ```
 
+::: warning Link data that changes on its own
+Relations are applied in the background, and only the newest update of a list is sure to be. If two updates of the same list are sent close together, link data that only the older one carried can be lost. Change the data of one link with [`editMutual`](/react#mutual-actions) or `updateMutual`.
+:::
+
 ## Advanced: materializing a mutual as an entity (`asEntity`)
 
 By default, finding mutuals means scanning and filtering edges from one side (`GET /core/mutual/student/:studentId/course`, or the reverse). That's fine for "all courses for this student", but there's no way to ask "all enrollments with role `auditor`" without listing every mutual and filtering in application code.

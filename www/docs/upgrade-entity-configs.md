@@ -23,6 +23,11 @@ Give it the folder that holds your entity and mutual configs. It converts what i
 - **A `mutualDataProcessor`** becomes the relation's [`data` function](/concepts/mutuals#computing-link-data).
 - **An `effect`** becomes one or more [rules](/concepts/entities#rules).
 - **A list with `.max(1)`** can become a `one` relation, which takes an ID instead of a list. Clients then send it differently.
+- **A field that `baseSchema` and `createSchema` validated differently.** The first held for updates and the second for creates. One validator now holds for both, and the command keeps the one from `createSchema`. If stored values wouldn't pass it, loosen it.
+- **A `.default()` inside `.partial()`.** Zod 3 never applied it and Zod 4 does. Remove the default to keep the old behaviour.
+- **An `authMethod`.** See [Emails that must stay unique](#emails-that-must-stay-unique).
+
+A link without a `name` gets one from its two entities, such as `order-product`. If you use [analytics](/concepts/analytics), that starts a dataset for it.
 
 Run your formatter afterwards, then:
 
@@ -48,6 +53,7 @@ Zod 4 has changes of its own. The ones you're most likely to meet:
 - `z.record(value)` needs its key too: `z.record(z.string(), value)`.
 - `{ required_error: '…' }` is now `{ error: '…' }`.
 - `z.string().email()` and `z.string().datetime()` still work, but `z.email()` and `z.iso.datetime()` are preferred.
+- `z.string().transform(Number)`, `z.date()` and `z.custom()` can't be fields: their values can't be stored as they're described. Transform in your own code, and store dates as ISO strings.
 - A `z.record()` with an enum as its key needs every key. Use `z.partialRecord()` when some can be missing.
 
 See [Zod's migration guide](https://zod.dev/v4/changelog) for the rest.
@@ -61,7 +67,10 @@ See [Zod's migration guide](https://zod.dev/v4/changelog) for the rest.
 - An upsert over an existing entity needs only what an update does. One that creates the entity needs what a create does.
 - A rule holds for calls from your own code as well as for API requests.
 - An adjustment of a field that isn't stored starts from its `.default()`, not always from 0.
-- Link data sent with a relation is checked with the request, not later in the background.
+- Link data sent with a relation is checked with the request. So is a new link without the data its link requires. Data that a relation's `data` function returns is checked when the link is written, in the background.
+- `?asEntity=`, or `options.asEntity` in your own code, can't name another entity than the `asEntity` in the pair's `defineLink`.
+- `maxObjectUpdateLevel` can't be used on a link stored as an entity that has rules.
+- The proxy shows your rules a relationship `update` for link data sent with a relation in an update.
 
 **Reads**
 
@@ -78,6 +87,14 @@ See [Zod's migration guide](https://zod.dev/v4/changelog) for the rest.
 | Two fields linking to the same entity type | One relation, with the difference in the [link's data](/concepts/mutuals#links-with-data) |
 
 Turning `searchableFields` into `search` builds an index on the first deploy. Until it's built, queries on that type scan its entities, with the same results.
+
+### Emails that must stay unique
+
+`authMethod: { email }` kept emails unique through records of its own. Put `'email'` in [`unique`](/concepts/entities#unique-fields) instead. Entities written before that hold no claim on their email, so another could take it until they're next given one. Before you rely on it, write a claim for each: change its email to a placeholder and back.
+
+### From an earlier 2.0 pre-release
+
+Let the relationship and tree queues, and their dead-letter queues, empty before you deploy. The events in them have the old shape. Coming from 1.x there's nothing to do.
 
 ## 4. Lock down fields
 

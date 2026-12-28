@@ -51,7 +51,7 @@ export type AnalyticsManifest = {
   unnamedMutuals: string[];
   schemaFingerprint: string;
   /**
-   * Columns removed from the schema in earlier builds, by dataset identifier,
+   * Columns removed from the schema in earlier builds, by dataset (see `keyOf`),
    * including every column of a removed dataset. The curated tables keep them
    * with their types, so a field that comes back is checked against them.
    * Deployment and materialization read only `datasets`.
@@ -60,6 +60,16 @@ export type AnalyticsManifest = {
 };
 
 export type AnalyticsConfig = AnyEntity;
+
+/**
+ * What tells a dataset from the others: an entity and the link that makes it,
+ * through `asEntity`, can share a name.
+ */
+const keyOf = ({
+  kind,
+  identifier,
+}: Pick<AnalyticsDataset, 'kind' | 'identifier'>) =>
+  kind === 'entity' ? identifier : `mutual:${identifier}`;
 
 const lowerKebabCase = /^[a-z]+(?:-[a-z]+)*$/;
 
@@ -202,15 +212,15 @@ export function validateSchemaEvolution(
   };
 
   const nextDatasets = new Map(
-    next.datasets.map((dataset) => [dataset.identifier, dataset]),
+    next.datasets.map((dataset) => [keyOf(dataset), dataset]),
   );
   for (const previousDataset of previous.datasets) {
-    const nextDataset = nextDatasets.get(previousDataset.identifier);
+    const nextDataset = nextDatasets.get(keyOf(previousDataset));
     if (!nextDataset) {
       warnings.push(
         `Analytics dataset ${previousDataset.name} was removed. If analytics is deployed, the next deploy drops its raw table; its S3 data and curated tables are kept.`,
       );
-      remember(previousDataset.identifier, previousDataset.columns);
+      remember(keyOf(previousDataset), previousDataset.columns);
       continue;
     }
     const nextColumns = new Map(
@@ -222,7 +232,7 @@ export function validateSchemaEvolution(
         warnings.push(
           `Analytics field ${previousDataset.name}.${previousColumn.sourceName} was removed or renamed. Its column stays: new history records leave it empty, and in the current table existing rows keep their last value. A renamed field starts a new column.`,
         );
-        remember(previousDataset.identifier, [previousColumn]);
+        remember(keyOf(previousDataset), [previousColumn]);
         continue;
       }
       if (nextColumn.type !== previousColumn.type) {
@@ -235,7 +245,7 @@ export function validateSchemaEvolution(
 
   // A removed field or dataset that comes back must keep its old types.
   for (const nextDataset of next.datasets) {
-    const removed = removedColumns[nextDataset.identifier];
+    const removed = removedColumns[keyOf(nextDataset)];
     if (!removed) continue;
     for (const column of nextDataset.columns) {
       const old = removed.find((candidate) => candidate.name === column.name);
@@ -249,9 +259,8 @@ export function validateSchemaEvolution(
     const stillRemoved = removed.filter(
       (old) => !nextDataset.columns.some((column) => column.name === old.name),
     );
-    if (stillRemoved.length)
-      removedColumns[nextDataset.identifier] = stillRemoved;
-    else delete removedColumns[nextDataset.identifier];
+    if (stillRemoved.length) removedColumns[keyOf(nextDataset)] = stillRemoved;
+    else delete removedColumns[keyOf(nextDataset)];
   }
   return { warnings, removedColumns };
 }
@@ -316,13 +325,14 @@ export function createAnalyticsManifest(
       );
     }
     const identifier = normalizeSqlIdentifier(name);
-    const existing = identifiers.get(identifier);
+    const key = keyOf({ kind, identifier });
+    const existing = identifiers.get(key);
     if (existing) {
       throw new Error(
         `Analytics dataset identifier collision: ${existing} and ${name} both normalize to ${identifier}.`,
       );
     }
-    identifiers.set(identifier, name);
+    identifiers.set(key, name);
     const idColumn = `${identifier}_id`;
     const datasetEndpoints =
       kind === 'mutual' && mutualEntities ? endpoints(mutualEntities) : [];

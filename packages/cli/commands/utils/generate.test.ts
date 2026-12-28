@@ -98,9 +98,20 @@ test('generateConfigFile points a config from before 2.0 to the codemod', async 
       path.join(configDir, 'course.ts'),
       "export default { name: 'course', baseSchema: {} };",
     );
+    const converted =
+      /course\.ts must export what defineEntity\(\) returns.*monorise codemod/;
     await assert.rejects(
       () => generateConfigFile(configDir, outDir, root),
-      /course\.ts must export what defineEntity\(\) returns.*monorise codemod/,
+      converted,
+    );
+    // One that still imports what's gone fails before it's a config at all.
+    fs.writeFileSync(
+      path.join(configDir, 'course.ts'),
+      "import { createEntityConfig } from 'monorise/base';\nexport default createEntityConfig({ name: 'course' });",
+    );
+    await assert.rejects(
+      () => generateConfigFile(configDir, outDir, root),
+      converted,
     );
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

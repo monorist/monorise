@@ -81,7 +81,7 @@ export default function WalletPage() {
         <h1 className="text-2xl font-bold">Wallet</h1>
         <p className="text-sm text-muted-foreground">
           Demonstrates <code>adjustEntity</code> with{' '}
-          <code>adjustmentConstraints</code> — balance cannot go below $0.00
+          a named <code>adjustmentConditions</code> entry — balance cannot go below $0.00
         </p>
       </div>
 
@@ -194,7 +194,7 @@ export default function WalletPage() {
         </CardHeader>
         <CardContent className="prose prose-sm max-w-none text-muted-foreground">
           <p>
-            This wallet uses <code>adjustmentConstraints: {'{ balance: { min: 0 } }'}</code> —
+            Withdrawals here name the <code>withdraw</code> condition from <code>adjustmentConditions</code> —
             the balance can never go below $0.00, enforced at the database level.
           </p>
           <p className="font-medium text-foreground">To test concurrent safety:</p>
@@ -215,7 +215,7 @@ export default function WalletPage() {
             </li>
           </ol>
           <p>
-            Without <code>adjustmentConstraints</code>, both withdrawals would succeed and the
+            Without <code>adjustmentConditions</code>, both withdrawals would succeed and the
             balance would go to -$40.00. The constraint prevents this at the database level —
             no matter how fast the requests arrive.
           </p>

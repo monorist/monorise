@@ -1535,6 +1535,7 @@ const state = {
   totalCount: 0,
   editorMode: 'create',
   editingId: null,
+  editingData: null,
   connectionBusy: false,
   entityBusy: false,
   connectionVersion: 0,
@@ -2296,6 +2297,7 @@ function openEditor(mode, item) {
       ? 'New ' + entity.displayName
       : entity.displayName + ' · ' + item.entityId;
   elements.save.textContent = mode === 'create' ? 'Create entity' : 'Save changes';
+  state.editingData = item ? item.data : null;
   elements.jsonEditor.value = JSON.stringify(
     mode === 'create' ? entity.createTemplate : item.data || {},
     null,
@@ -2320,6 +2322,20 @@ async function saveEntity() {
       error instanceof SyntaxError ? 'Enter valid JSON: ' + error.message : error.message;
     elements.editorError.hidden = false;
     return;
+  }
+
+  if (state.editingData) {
+    // Only what changed: Core refuses some fields in any update.
+    const before = state.editingData;
+    payload = Object.fromEntries(
+      Object.entries(payload).filter(
+        ([key, value]) => JSON.stringify(value) !== JSON.stringify(before[key]),
+      ),
+    );
+    if (!Object.keys(payload).length) {
+      elements.dialog.close();
+      return;
+    }
   }
 
   elements.save.disabled = true;

@@ -154,17 +154,14 @@ with either a prefix or a range.
 For this tag:
 
 ```ts
-tags: [
-  {
-    name: 'by-organisation',
-    processor: (entity) => [
-      {
-        group: entity.data.organisationId,
-        sortValue: entity.createdAt,
-      },
-    ],
-  },
-],
+tags: {
+  'by-organisation': (entity) => [
+    {
+      group: entity.data.organisationId,
+      sortValue: entity.createdAt,
+    },
+  ],
+},
 ```
 
 select **Tag · by-organisation** and enter an organisation ID in **Group**.

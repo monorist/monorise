@@ -5,6 +5,9 @@ const SKIPPED = new Set(['node_modules', 'dist', 'build', 'out', 'coverage']);
 const OLD_CONFIG = /\b(?:createEntityConfig|createMutualConfig)\b/;
 
 const sourceFiles = (target: string): string[] => {
+  if (!fs.existsSync(target)) {
+    throw new Error(`No such file or folder: ${target}`);
+  }
   if (!fs.statSync(target).isDirectory()) return [target];
   return fs
     .readdirSync(target, { withFileTypes: true })
