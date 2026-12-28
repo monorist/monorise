@@ -224,13 +224,12 @@ export class MutualService {
     debugLog('[MONORISE_DEBUG] createMutual payload parsed:', parsedMutualPayload);
 
     debugLog('[MONORISE_DEBUG] createMutual fetching entities...');
-    // Strongly consistent: the link keeps each entity's createdAt, and a
-    // lagging copy can be an entity deleted from under the id.
+    // The link keeps each entity's createdAt as read here. A lagging read can
+    // return an entity deleted from under the id; the check after the write,
+    // which reads both strongly consistently, corrects it (refreshNewLinks).
     const readEntity = async (type: EntityType, id: string) => {
       const data = entitiesInTransaction?.get(entityInTransactionKey(type, id));
-      return data
-        ? { data }
-        : this.entityRepository.getEntity(type, id, { consistentRead: true });
+      return data ? { data } : this.entityRepository.getEntity(type, id);
     };
     const [byEntity, targetEntity] = await Promise.all([
       readEntity(byEntityType, byEntityId),

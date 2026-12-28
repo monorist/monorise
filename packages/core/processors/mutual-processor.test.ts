@@ -1237,6 +1237,22 @@ describe("mutual-processor handler — an entity created again under a deleted e
     expect(mutualRepository.createMutual).not.toHaveBeenCalled();
   });
 
+  // The entity is read strongly consistently only when a decision rests on
+  // its createdAt.
+  it('reads no entity strongly consistently when every link matches', async () => {
+    const getEntity = vi.fn().mockResolvedValue({ data: {}, createdAt });
+    const { container, mutualRepository } = setUp(
+      { mutualId: 'live-link', byEntityCreatedAt: createdAt },
+      getEntity,
+    );
+
+    expect((await run(container, ['course-1'])).batchItemFailures).toEqual([]);
+    expect(mutualRepository.createMutual).not.toHaveBeenCalled();
+    expect(
+      getEntity.mock.calls.filter(([, , opts]) => opts?.consistentRead),
+    ).toEqual([]);
+  });
+
   // Right after the delete and the new create, a lagging copy of the
   // entity can still be the deleted one.
   describe('when an eventually consistent read returns the deleted entity', () => {

@@ -347,4 +347,53 @@ describe('an entity created again under the id of a removed one', () => {
       expect((await get(Key))?.R1PK?.S).toBe(pkOf('m8'));
     }
   });
+
+  // Creating a relationship reads its entities eventually consistently, and
+  // a link keeps their createdAt. Right after a delete and a new create, the
+  // read can return the deleted entity; the strongly consistent check after
+  // the write corrects what the link keeps.
+  it('corrects the createdAt a new relationship kept from a lagging read', async () => {
+    await container.entityRepository.createEntity(
+      PRODUCT,
+      { name: 'p10' } as never,
+      'p10',
+    );
+    const entity = await container.entityRepository.createEntity(
+      MEMBER,
+      { name: 'hal' } as never,
+      'm10',
+    );
+    const repo = container.entityRepository;
+    const read = repo.getEntity.bind(repo);
+    const getEntity = vi.spyOn(repo, 'getEntity').mockImplementation((async (
+      type: EntityType,
+      id: string,
+      opts?: { consistentRead?: boolean },
+    ) => {
+      const found = await read(type, id, opts);
+      return id === 'm10' && !opts?.consistentRead
+        ? Object.assign(Object.create(Object.getPrototypeOf(found)), found, {
+            _createdAt: new Date('2020-01-01T00:00:00.000Z'),
+          })
+        : found;
+    }) as never);
+    try {
+      await container.mutualService.createMutual({
+        byEntityType: PRODUCT,
+        byEntityId: 'p10',
+        entityType: MEMBER,
+        entityId: 'm10',
+        mutualPayload: {},
+      } as never);
+    } finally {
+      getEntity.mockRestore();
+    }
+
+    expect(
+      (await get(key('product#p10', pkOf('m10'))))?.entityCreatedAt?.S,
+    ).toBe(entity.createdAt);
+    expect(
+      (await get(key(pkOf('m10'), 'product#p10')))?.byEntityCreatedAt?.S,
+    ).toBe(entity.createdAt);
+  });
 });

@@ -661,6 +661,67 @@ export class MutualRepository extends Repository {
   }
 
   /**
+   * Sets the createdAt a new link keeps of each entity: `byEntity` for the
+   * entity it's made by, `entity` for the other. Each goes on the row under
+   * that entity as `byEntityCreatedAt`, and on the row under the other as
+   * `entityCreatedAt`. A row that is no longer this link's is left alone.
+   */
+  async restampLink<
+    B extends Entity,
+    T extends Entity,
+    M extends Record<string, unknown>,
+  >(
+    link: Mutual<B, T, M>,
+    createdAt: { byEntity?: string; entity?: string },
+  ): Promise<void> {
+    const rows = [
+      {
+        Key: { PK: { S: link.byFullEntityId }, SK: { S: link.fullEntityId } },
+        own: createdAt.byEntity,
+        other: createdAt.entity,
+      },
+      {
+        Key: { PK: { S: link.fullEntityId }, SK: { S: link.byFullEntityId } },
+        own: createdAt.entity,
+        other: createdAt.byEntity,
+      },
+    ];
+    await Promise.all(
+      rows.map(({ Key, own, other }) => {
+        const values = {
+          ...(own !== undefined && { ':own': { S: own } }),
+          ...(other !== undefined && { ':other': { S: other } }),
+        };
+        const sets = [
+          own !== undefined && '#own = :own',
+          other !== undefined && '#other = :other',
+        ].filter(Boolean);
+        return this.dynamodbClient
+          .updateItem({
+            TableName: this.TABLE_NAME,
+            Key,
+            UpdateExpression: `SET ${sets.join(', ')}`,
+            ConditionExpression: '#mutualId = :mutualId',
+            ExpressionAttributeNames: {
+              '#mutualId': 'mutualId',
+              ...(own !== undefined && { '#own': 'byEntityCreatedAt' }),
+              ...(other !== undefined && { '#other': 'entityCreatedAt' }),
+            },
+            ExpressionAttributeValues: {
+              ':mutualId': { S: link.mutualId as string },
+              ...values,
+            },
+          })
+          .catch((err: unknown) => {
+            if ((err as Error)?.name !== 'ConditionalCheckFailedException') {
+              throw err;
+            }
+          });
+      }),
+    );
+  }
+
+  /**
    * @description Resolves the live mutual and builds the TransactWriteItems that update its
    * `mutualData` on all three records, without writing them. `updateMutual` writes them on their
    * own; `TransactionService` folds them into a larger transaction. Throws `MUTUAL_IS_UNDEFINED`

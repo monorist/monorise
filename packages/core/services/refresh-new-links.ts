@@ -44,7 +44,10 @@ export const refreshNewLinks = async (
     mutualRepository,
   }: {
     entityRepository: Pick<EntityRepository, 'getEntity'>;
-    mutualRepository: Pick<MutualRepository, 'refreshCopy' | 'removeLink'>;
+    mutualRepository: Pick<
+      MutualRepository,
+      'refreshCopy' | 'removeLink' | 'restampLink'
+    >;
   },
   links: Link[],
   onRemoved?: (link: Link) => void,
@@ -85,12 +88,26 @@ export const refreshNewLinks = async (
         { side: 'entity', entity, copied: link.data },
         { side: 'byEntity', entity: byEntity, copied: link.byData },
       ] as const;
-      await Promise.all(
-        sides.map(async ({ side, entity, copied }) => {
+      // The link keeps each entity's createdAt as read before the write. A
+      // lagging read can return an entity deleted from under the id; this
+      // read can't, so it corrects that.
+      const restamp = (stored: string | undefined, current?: string) =>
+        stored !== undefined && current !== undefined && stored !== current
+          ? current
+          : undefined;
+      const createdAt = {
+        byEntity: restamp(link.byEntityCreatedAt, byEntity.createdAt),
+        entity: restamp(link.entityCreatedAt, entity.createdAt),
+      };
+      await Promise.all([
+        ...sides.map(async ({ side, entity, copied }) => {
           if (isDeepStrictEqual(entity.data, copied)) return;
           await write(() => mutualRepository.refreshCopy(link, side, entity));
         }),
-      );
+        ...(createdAt.byEntity || createdAt.entity
+          ? [write(() => mutualRepository.restampLink(link, createdAt))]
+          : []),
+      ]);
     }),
   );
   const failed = results.find((result) => result.status === 'rejected');
