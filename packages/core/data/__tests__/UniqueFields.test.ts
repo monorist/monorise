@@ -58,6 +58,36 @@ async function holderOf(field: string, fieldValue: string) {
   return entity.entityId;
 }
 
+type Item = {
+  Put?: { Item: Record<string, { S?: string }> };
+  Update?: { Key: Record<string, { S?: string }> };
+  Delete?: { Key: Record<string, { S?: string }> };
+};
+
+// The transactions `run` sends, as the items of each.
+async function transactionsOf(run: () => Promise<unknown>) {
+  const spy = vi.spyOn(dynamodbClient, 'transactWriteItems');
+  try {
+    await run();
+    return spy.mock.calls.map(
+      ([input]) => (input.TransactItems ?? []) as unknown as Item[],
+    );
+  } finally {
+    spy.mockRestore();
+  }
+}
+
+// The PKs of the UNIQUE# rows `items` delete.
+const releasedKeys = (items: Item[]) =>
+  items.flatMap((item) => (item.Delete ? [item.Delete.Key.PK.S] : []));
+
+// Every row `items` write, as `PK SK`.
+const writtenKeys = (items: Item[]) =>
+  items.map((item) => {
+    const key = item.Put?.Item ?? item.Update?.Key ?? item.Delete?.Key ?? {};
+    return `${key.PK?.S} ${key.SK?.S}`;
+  });
+
 describe('unique fields', () => {
   beforeAll(async () => {
     await createTestTable(TABLE_NAME, dynamodbClient);
@@ -110,6 +140,108 @@ describe('unique fields', () => {
       await expect(
         repo.getUniqueFieldValueAvailability(MEMBER, 'handle', oldHandle),
       ).resolves.toBeUndefined();
+    });
+
+    it('claims a value set for the first time without releasing any old one', async () => {
+      const member = await repo.createEntity(MEMBER, { name: 'Draft' });
+      const handle = value('handle');
+
+      const [items, ...more] = await transactionsOf(() =>
+        repo.updateEntity(MEMBER, member.entityId as string, {
+          data: { handle },
+        }),
+      );
+
+      expect(more).toEqual([]);
+      expect(releasedKeys(items)).toEqual([]);
+      expect(await holderOf('handle', handle)).toBe(member.entityId);
+    });
+
+    it('claims a value over a stored null without releasing any old one', async () => {
+      // Stored before `handle` was unique; a unique field refuses null.
+      const member = await beforeUnique.createEntity(MEMBER, {
+        handle: null,
+      } as never);
+      const handle = value('handle');
+
+      const [items, ...more] = await transactionsOf(() =>
+        repo.updateEntity(MEMBER, member.entityId as string, {
+          data: { handle },
+        }),
+      );
+
+      expect(more).toEqual([]);
+      expect(releasedKeys(items)).toEqual([]);
+      expect(await holderOf('handle', handle)).toBe(member.entityId);
+    });
+
+    // LocalStack doesn't raise TransactionConflict, so this checks that the
+    // two transactions write no row in common, which is what would make
+    // DynamoDB cancel one of them.
+    it('sets a value for the first time on two entities at once, sharing no row', async () => {
+      const [first, second] = await Promise.all([
+        repo.createEntity(MEMBER, { name: 'First' }),
+        repo.createEntity(MEMBER, { name: 'Second' }),
+      ]);
+      const [firstHandle, secondHandle] = [value('handle'), value('handle')];
+
+      const transactions = await transactionsOf(() =>
+        Promise.all([
+          repo.updateEntity(MEMBER, first.entityId as string, {
+            data: { handle: firstHandle },
+          }),
+          repo.updateEntity(MEMBER, second.entityId as string, {
+            data: { handle: secondHandle },
+          }),
+        ]),
+      );
+
+      expect(transactions).toHaveLength(2);
+      const [a, b] = transactions.map(writtenKeys);
+      expect(a.filter((key) => b.includes(key))).toEqual([]);
+      expect(await holderOf('handle', firstHandle)).toBe(first.entityId);
+      expect(await holderOf('handle', secondHandle)).toBe(second.entityId);
+    });
+
+    it('releases only the value it held when it also sets another for the first time', async () => {
+      const [oldHandle, newHandle, code] = [
+        value('handle'),
+        value('handle'),
+        value('code'),
+      ];
+      const member = await repo.createEntity(MEMBER, { handle: oldHandle });
+
+      const [items] = await transactionsOf(() =>
+        repo.updateEntity(MEMBER, member.entityId as string, {
+          data: { handle: newHandle, code },
+        }),
+      );
+
+      expect(releasedKeys(items)).toEqual([`UNIQUE#handle#${oldHandle}`]);
+      expect(await holderOf('handle', newHandle)).toBe(member.entityId);
+      expect(await holderOf('code', code)).toBe(member.entityId);
+      await expect(
+        repo.getUniqueFieldValueAvailability(MEMBER, 'handle', oldHandle),
+      ).resolves.toBeUndefined();
+    });
+
+    // A unique field can't be cleared: null isn't a value it takes.
+    it('refuses null for a unique field, keeping the stored value claimed', async () => {
+      const handle = value('handle');
+      const member = await repo.createEntity(MEMBER, { handle });
+
+      const transactions = await transactionsOf(() =>
+        expect(
+          repo.updateEntity(MEMBER, member.entityId as string, {
+            data: { handle: null } as never,
+          }),
+        ).rejects.toMatchObject({ code: 'INVALID_UNIQUE_VALUE_TYPE' }),
+      );
+
+      expect(transactions).toEqual([]);
+      const fetched = await repo.getEntity(MEMBER, member.entityId as string);
+      expect(fetched.data.handle).toBe(handle);
+      expect(await holderOf('handle', handle)).toBe(member.entityId);
     });
 
     it("keeps another entity's claim on the old value when the updated entity never owned it", async () => {
@@ -213,6 +345,19 @@ describe('unique fields', () => {
       expect(await holderOf('handle', handle)).toBe(member.entityId);
     });
 
+    it('claims a value set for the first time on an existing entity without releasing any old one', async () => {
+      const member = await repo.createEntity(MEMBER, { name: 'Draft' });
+      const handle = value('handle');
+
+      const [items, ...more] = await transactionsOf(() =>
+        repo.upsertEntity(MEMBER, member.entityId as string, { handle }),
+      );
+
+      expect(more).toEqual([]);
+      expect(releasedKeys(items)).toEqual([]);
+      expect(await holderOf('handle', handle)).toBe(member.entityId);
+    });
+
     it('creates the entity, claiming its unique values, when it does not exist', async () => {
       const entityId = ulid();
       const handle = value('handle');
@@ -304,5 +449,55 @@ describe('unique fields: requests sent to DynamoDB', () => {
           .length,
     );
     expect(deletes).toEqual([2, 1, 0]);
+  });
+
+  // A field the entity had no value for has no Delete, so the reasons after
+  // the Puts are for the fields that do have one.
+  it('drops the release another entity owns when another field had no value', async () => {
+    const client = stubClient({ code: 'c1' });
+    // Items: Update, Put handle, Put code, then Delete code.
+    client.transactWriteItems
+      .mockRejectedValueOnce(canceled(OK, OK, OK, FAILED))
+      .mockResolvedValueOnce({});
+    const stubbed = new EntityRepository(
+      uniqueConfig,
+      TABLE_NAME,
+      client as never,
+      [],
+    );
+
+    const updated = await stubbed.updateEntity(MEMBER, 'm-1', {
+      data: { handle: 'h2', code: 'c2' },
+    });
+
+    expect(updated.data).toEqual({ handle: 'h2', code: 'c2' });
+    const released = client.transactWriteItems.mock.calls.map(
+      ([{ TransactItems }]) => releasedKeys(TransactItems as Item[]),
+    );
+    expect(released).toEqual([['UNIQUE#code#c1'], []]);
+  });
+
+  it('builds no release for an old value that is missing or null', () => {
+    const stubbed = new EntityRepository(
+      uniqueConfig,
+      TABLE_NAME,
+      stubClient({}) as never,
+      [],
+    );
+    const entity = new Entity(MEMBER, 'm-1', { handle: 'h2', code: 'c2' });
+
+    const items = stubbed.updateEntityTransactItems(
+      entity,
+      { TableName: TABLE_NAME, Key: entity.keys() },
+      { handle: undefined, code: null } as never,
+      new Entity(MEMBER, 'm-1', {}),
+    );
+
+    expect(releasedKeys(items as Item[])).toEqual([]);
+    expect(
+      (items as Item[]).flatMap((item) =>
+        item.Put ? [item.Put.Item.PK.S] : [],
+      ),
+    ).toEqual(['UNIQUE#handle#h2', 'UNIQUE#code#c2']);
   });
 });
