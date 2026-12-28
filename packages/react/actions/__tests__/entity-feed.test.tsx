@@ -107,11 +107,18 @@ const setup = (
     (_type: unknown, copy: { data: object }) =>
       ({ ...copy, data: { ...copy.data, kept: true } }) as never,
   );
+  // Keeps a relationship record's entity copy, as the core actions do; here
+  // it marks the record it returns.
+  const receiveLinkedCopy = vi.fn(
+    (_state: unknown, _type: unknown, record: object) =>
+      ({ ...record, linked: true }) as never,
+  );
   const actions = initWebSocketActions(store, {
     listEntities: vi.fn(),
     listEntitiesByEntity: vi.fn(),
     refetchMutuals,
     receiveServerCopy,
+    receiveLinkedCopy,
   });
   let ticket = 0;
   const pending = [...statuses];
@@ -138,6 +145,7 @@ const setup = (
     refetchMutuals.mock.calls.map(([by, type, id]) => `${by}/${id}/${type}`);
   return {
     receiveServerCopy,
+    receiveLinkedCopy,
     hook,
     actions,
     store,
@@ -417,6 +425,36 @@ describe('useEntityFeed', () => {
 
     await act(async () => latest().message(link('y')));
     expect(listed()).toContain('y');
+  });
+
+  // Its data is a copy of the linked entity, at the version it says.
+  it("hands a relationship event's record to the core actions and keeps what they return", async () => {
+    const { store, receiveLinkedCopy } = setup();
+    await settle();
+    await act(async () => latest().emit('connected'));
+    const record = { entityId: 'y', data: { text: 'y' }, dataUpdatedAt: T };
+
+    await act(async () =>
+      latest().message({
+        type: 'mutual.created',
+        id: 'e1',
+        payload: {
+          byEntityType: 'channel',
+          byEntityId: 'c1',
+          mutualEntityType: 'message',
+          entityId: 'y',
+          data: record,
+        },
+      }),
+    );
+
+    // Its first argument is a draft of the store, gone once the update is.
+    expect(receiveLinkedCopy.mock.calls.map(([, ...rest]) => rest)).toEqual([
+      ['message', record],
+    ]);
+    expect(
+      store.getState().mutual['channel/c1/message']?.dataMap.get('y'),
+    ).toEqual({ ...record, linked: true });
   });
 });
 

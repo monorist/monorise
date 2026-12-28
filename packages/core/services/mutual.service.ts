@@ -70,8 +70,14 @@ type CreateMutualParams<
     // Entities a transaction creates alongside this mutual, keyed by
     // `entityInTransactionKey`. They aren't in the table until it commits, so
     // their data comes from here instead of a read.
-    entitiesInTransaction?: ReadonlyMap<string, Record<string, unknown>>;
+    entitiesInTransaction?: ReadonlyMap<string, EntityInTransaction>;
   };
+};
+
+/** An entity a transaction creates: its data, and the stamp it's created with. */
+export type EntityInTransaction = {
+  data: Record<string, unknown>;
+  updatedAt?: string;
 };
 
 export const entityInTransactionKey = (
@@ -224,14 +230,18 @@ export class MutualService {
     debugLog('[MONORISE_DEBUG] createMutual payload parsed:', parsedMutualPayload);
 
     debugLog('[MONORISE_DEBUG] createMutual fetching entities...');
-    const readEntity = async (type: EntityType, id: string) => {
-      const data = entitiesInTransaction?.get(entityInTransactionKey(type, id));
-      return data ? { data } : this.entityRepository.getEntity(type, id);
-    };
-    const [{ data: byEntityData }, { data: entityData }] = await Promise.all([
+    const readEntity = async (
+      type: EntityType,
+      id: string,
+    ): Promise<{ data: Record<string, unknown>; updatedAt?: string }> =>
+      entitiesInTransaction?.get(entityInTransactionKey(type, id)) ??
+      this.entityRepository.getEntity(type, id);
+    const [byEntity, linkedEntity] = await Promise.all([
       readEntity(byEntityType, byEntityId),
       readEntity(entityType, entityId),
     ]);
+    const byEntityData = byEntity.data;
+    const entityData = linkedEntity.data;
     debugLog('[MONORISE_DEBUG] createMutual entities fetched:', {
       hasByEntityData: !!byEntityData,
       hasEntityData: !!entityData,
@@ -262,6 +272,9 @@ export class MutualService {
       currentDatetime,
       currentDatetime,
       currentDatetime,
+      undefined,
+      linkedEntity.updatedAt,
+      byEntity.updatedAt,
     );
     debugLog('[MONORISE_DEBUG] createMutual mutual object created:', {
       mutualId: mutual.mutualId,

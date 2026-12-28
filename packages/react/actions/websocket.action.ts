@@ -134,6 +134,18 @@ export const initWebSocketActions = (
       copy: C,
       cached?: C,
     ) => C;
+    /**
+     * A relationship event's record, on a draft of the store. When it says
+     * which version of its entity its data is (`dataUpdatedAt`), that's a
+     * server copy too: remembered, and cached in place of an older copy.
+     * Returns the record to keep, with a newer copy's data.
+     */
+    receiveLinkedCopy?: <M>(
+      // biome-ignore lint/suspicious/noExplicitAny: an immer draft of the store
+      state: any,
+      entityType: Entity,
+      record: M,
+    ) => M;
     /** An entity was deleted. Called before the store drops it. */
     noteDelete?: (entityType: Entity, entityId: string) => void;
     /** Whether a copy is of an entity deleted a moment ago, which it lags. */
@@ -169,6 +181,19 @@ export const initWebSocketActions = (
     copy: C,
     cached?: C,
   ): C => httpActions?.receiveServerCopy?.(entityType, copy, cached) ?? copy;
+  // A relationship event's record, as the core actions keep it. As it arrived
+  // without them.
+  const keepLinkedCopy = <M,>(
+    // biome-ignore lint/suspicious/noExplicitAny: an immer draft of the store
+    state: any,
+    entityType: string,
+    record: M,
+  ): M =>
+    httpActions?.receiveLinkedCopy?.(
+      state,
+      entityType as unknown as Entity,
+      record,
+    ) ?? record;
 
   const isDeletedCopy = (entityType: Entity, copy: CreatedEntity<Entity>) =>
     httpActions?.isDeletedCopy?.(entityType, copy) ?? false;
@@ -514,7 +539,11 @@ export const initWebSocketActions = (
                     }
                     state.mutual[mutualKey].dataMap.set(
                       payload.entityId,
-                      payload.data!,
+                      keepLinkedCopy(
+                        state,
+                        payload.mutualEntityType,
+                        payload.data!,
+                      ),
                     );
                   }),
                 );
@@ -1035,7 +1064,10 @@ export const initWebSocketActions = (
                 if (!state.mutual[mutualKey]) {
                   state.mutual[mutualKey] = { dataMap: new Map(), isFirstFetched: false, lastKey: undefined };
                 }
-                state.mutual[mutualKey].dataMap.set(payload.entityId, payload.data);
+                state.mutual[mutualKey].dataMap.set(
+                  payload.entityId,
+                  keepLinkedCopy(state, payload.mutualEntityType, payload.data),
+                );
               }),
             );
           }

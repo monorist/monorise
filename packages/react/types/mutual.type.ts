@@ -27,6 +27,11 @@ type Mutual<B extends Entity = Entity, T extends Entity = Entity> = {
   createdAt: string;
   updatedAt: string;
   mutualUpdatedAt: string;
+  /**
+   * The version of `data`: the related entity's `updatedAt` when it was
+   * copied. Missing on a record Core wrote before it stored this.
+   */
+  dataUpdatedAt?: string;
 };
 
 export type { MutualDataWithIndex, MutualDataMapping, MutualData, Mutual };

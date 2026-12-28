@@ -67,7 +67,7 @@ The `forceFetch` option works on `useEntities`, `useEntity`, `useEntityByUniqueF
 
 - **It isn't a timer.** Nothing is read while the component stays mounted, however old the data gets. For data that must follow changes, use [`useEntityFeed`](/websocket#entity-feed).
 - **The age is the data's, not the hook's.** Components reading the same data share it: a read by one, or a `refetch()`, makes it fresh for all, and each applies its own `refetchAfterMs`. So one that stays mounted without the option doesn't stop another from reading again when it mounts.
-- **What counts as a read:** for a list, reading its first page, not `listMore()`. For an entity, any copy the server sent: a read, a list it was in, an answer to a write or a live update. Local changes such as `updateLocalEntity` don't count.
+- **What counts as a read:** for a list, reading its first page, not `listMore()`. For an entity, any copy the server sent: a read, a list it was in, an answer to a write or a live update. Local changes such as `updateLocalEntity` don't count, and nor does a relationship's copy of the entity: the cache can then hold the relationship in the entity's place, with the link's timestamps.
 - **A list answers for its rows.** When a list and its rows mount together, only the list is read. An entity the list no longer holds is dropped from the cache if the page read covers its ID; other rows read themselves.
 - **If the read fails,** the cached data stays, and a mount tries again once `refetchAfterMs` has passed since. `refetch()` still reads at once. Don't pass `0`, or `forceFetch`, to a component that gets unmounted while its own data loads: each load mounts it again, so it reads without end.
 - **A list is read again as `refetch()` does.** So `useMutuals` and `useTaggedEntities` go back to page one, and `useEntities` drops [entities deleted elsewhere](#deleted-entities).
@@ -80,12 +80,14 @@ The `forceFetch` option works on `useEntities`, `useEntity`, `useEntityByUniqueF
 
 ### Newer copies win
 
-Lists, unique lookups and even entity fetches can read a copy of an entity that lags its latest change. Tag lists and unique lookups read indexes that update a moment after each write, and a fetch straight after a save can read the copy from before it. So the client remembers the newest copy of each entity it got from the server, from a write or a create, `getEntity`, an entity list, a tag list, a unique lookup, a search or a live update, and an older copy never replaces it. A response from a `customUrl` may have any shape, so it isn't remembered, but it still gives way to a newer copy:
+Lists, unique lookups and even entity fetches can read a copy of an entity that lags its latest change. Tag lists and unique lookups read indexes that update a moment after each write, and a fetch straight after a save can read the copy from before it. So the client remembers the newest copy of each entity it got from the server, from a write or a create, `getEntity`, an entity list, a tag list, a unique lookup, a search, a live update, or a relationship whose `dataUpdatedAt` says which version of the entity its `data` is, and an older copy never replaces it. A response from a `customUrl` may have any shape, so it isn't remembered, but it still gives way to a newer copy:
 
 - `getEntity` and `useEntity`, forced fetches and fetches through a `customUrl` included, return and cache the newer copy.
 - `useTaggedEntities` shows the newer copy, and so does `useEntityByUniqueField`, through a `customUrl` too.
 - `useEntities`, its `listMore` and its search results keep the newer of a listed copy and the one cached, and live updates from `useEntityFeed` and `useEntitySocket`, and `useEntitySocket`'s own list reads, do the same. Through a `customUrl`, a list keeps a copy already cached, as its rows may be partial.
-- `useMutuals` items take the newer copy's `data` and `updatedAt` when it's newer than the item's `updatedAt`, and keep their own relationship fields.
+- `useMutuals` items take the newer copy's `data` when it's newer than the item's: as of its `dataUpdatedAt`, or for an item without one, its `updatedAt`. They keep their own relationship fields, and their `updatedAt` doesn't go back.
+- A relationship read by `useMutuals`, `useMutual` or `getMutual`, or a live update from `useMutualSocket` or `useEntityFeed`, replaces the cached entity with its copy when that's newer, and leaves a newer cached copy alone. A live update changes only an entity already cached.
+- A relationship written before Core stored `dataUpdatedAt` doesn't have it until its copy is next written. It isn't remembered as a copy, and a live update for it doesn't change the cached entity, as before.
 
 Local changes (`updateLocalEntity`, `upsertLocalMutual` and the like) aren't server copies, and they don't count as versions either. A local copy keeps the `createdAt` and `updatedAt` of the copy it replaced, so the next server copy read after it replaces it, even one whose `updatedAt` is a moment before your local change. The exception is a read older than the server copy the local change was made on: it brings nothing newer, so the local change stays. A local entity with no copy before it has an empty `updatedAt`. An upserted local relationship keeps its link's ID and timestamps.
 
@@ -417,13 +419,15 @@ Each `mutual` object contains:
   createdAt: string;
   updatedAt: string;
   mutualUpdatedAt: string;
+  dataUpdatedAt?: string;
 }
 ```
 
 Timestamps on a mutual:
 
-- `updatedAt` follows `data`. A change to the related entity sets it to that entity's `updatedAt`. Creating the relationship sets it to the time the link was made, which is usually later than the entity's last change. So it isn't always the entity's version: compare it with an entity's `updatedAt` only to tell that the entity is newer.
-- `mutualUpdatedAt` is the version of `mutualData`. Changing the relationship sets it, and leaves `updatedAt` as it is.
+- `dataUpdatedAt` is the version of `data`: the related entity's `updatedAt` when its data was copied. Compare it with an entity's `updatedAt` to tell which copy is newer. A relationship written before Core stored it doesn't have it until its copy is next written.
+- `updatedAt` follows `data`. A change to the related entity sets it to that entity's `updatedAt`. Creating the relationship sets it to the time the link was made, which is usually later than the entity's last change. So it isn't always the entity's version: use `dataUpdatedAt` for that.
+- `mutualUpdatedAt` is the version of `mutualData`. Changing the relationship sets it, and leaves `updatedAt` and `dataUpdatedAt` as they are.
 
 ### `useMutual`
 

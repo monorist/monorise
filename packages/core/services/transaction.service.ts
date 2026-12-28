@@ -48,7 +48,11 @@ import type {
 import { adjustmentLimits, bothConditions } from './adjustment-schema';
 import type { EntityServiceLifeCycle } from './entity-service-lifecycle';
 import type { Mutual } from '../data/Mutual';
-import { type MutualService, entityInTransactionKey } from './mutual.service';
+import {
+  type EntityInTransaction,
+  type MutualService,
+  entityInTransactionKey,
+} from './mutual.service';
 import {
   isNamedCondition,
   resolveAdjustmentCondition,
@@ -194,12 +198,12 @@ export class TransactionService {
         }
       }),
     );
-    const entitiesInTransaction = new Map<string, Record<string, unknown>>();
+    const entitiesInTransaction = new Map<string, EntityInTransaction>();
     for (const { resultEntry } of processed.filter(Boolean)) {
       if (resultEntry.operation === 'createEntity' && resultEntry.data) {
         entitiesInTransaction.set(
           entityInTransactionKey(resultEntry.entityType, resultEntry.entityId),
-          resultEntry.data,
+          { data: resultEntry.data, updatedAt: resultEntry.updatedAt },
         );
       }
     }
@@ -505,7 +509,7 @@ export class TransactionService {
 
   private async processOperation(
     op: TransactionOperation,
-    entitiesInTransaction?: ReadonlyMap<string, Record<string, unknown>>,
+    entitiesInTransaction?: ReadonlyMap<string, EntityInTransaction>,
     stampFloors?: ReadonlyMap<string, string>,
     ordered = true,
   ): Promise<ProcessedOperation> {
@@ -611,7 +615,7 @@ export class TransactionService {
   // projection is written in the same transaction.
   private async processCreateMutual(
     op: TransactionCreateMutual,
-    entitiesInTransaction?: ReadonlyMap<string, Record<string, unknown>>,
+    entitiesInTransaction?: ReadonlyMap<string, EntityInTransaction>,
   ): Promise<ProcessedOperation> {
     this.assertMutualOperation(op);
     const mutualPayload = op.payload ?? {};

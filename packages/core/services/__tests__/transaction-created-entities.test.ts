@@ -26,7 +26,10 @@ const EntityConfig = {
 describe('createMutual with an entity created in the same transaction', () => {
   it('takes that entity from the transaction instead of reading it', async () => {
     const entityRepository = {
-      getEntity: vi.fn().mockResolvedValue({ data: { name: 'Ada' } }),
+      getEntity: vi.fn().mockResolvedValue({
+        data: { name: 'Ada' },
+        updatedAt: '2026-11-25T00:00:00.000Z',
+      }),
       createEntityTransactItems: vi.fn().mockReturnValue([]),
     };
     const service = new MutualService(
@@ -49,7 +52,13 @@ describe('createMutual with an entity created in the same transaction', () => {
       mutualPayload: {},
       options: {
         entitiesInTransaction: new Map([
-          [entityInTransactionKey(course, 'c1'), { title: 'Maths' }],
+          [
+            entityInTransactionKey(course, 'c1'),
+            {
+              data: { title: 'Maths' },
+              updatedAt: '2026-11-26T00:00:00.000Z',
+            },
+          ],
         ]),
       },
     });
@@ -59,6 +68,9 @@ describe('createMutual with an entity created in the same transaction', () => {
     expect(entityRepository.getEntity).toHaveBeenCalledWith(student, 's1');
     expect(mutual.byData).toEqual({ name: 'Ada' });
     expect(mutual.data).toEqual({ title: 'Maths' });
+    // Each copy's version, from where its data came.
+    expect(mutual.byDataUpdatedAt).toBe('2026-11-25T00:00:00.000Z');
+    expect(mutual.dataUpdatedAt).toBe('2026-11-26T00:00:00.000Z');
   });
 
   it('passes the entities a transaction creates to its createMutual operations', async () => {
@@ -114,7 +126,12 @@ describe('createMutual with an entity created in the same transaction', () => {
     expect(prepareCreateMutual).toHaveBeenCalledWith(
       expect.objectContaining({
         options: {
-          entitiesInTransaction: new Map([['course#c1', { title: 'Maths' }]]),
+          entitiesInTransaction: new Map([
+            [
+              'course#c1',
+              { data: { title: 'Maths' }, updatedAt: expect.any(String) },
+            ],
+          ]),
         },
       }),
     );
