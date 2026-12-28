@@ -8,7 +8,9 @@ import type {
 import { z } from 'zod';
 import type { Entity, EntityRepository } from '../data/Entity';
 import type { EventUtils } from '../data/EventUtils';
+import type { MutualRepository } from '../data/Mutual';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
+import { isZodError } from '../errors/zod-error';
 import type { EntityConfigs } from '../helpers/entity-config';
 import {
   ignoreEventNotSent,
@@ -23,7 +25,13 @@ import {
   resolveAdjustmentCondition,
   resolveUpdateCondition,
 } from './resolve-condition';
-import { planGuardedChange, writeGuarded } from './rule-guard';
+import { readLinkData } from './mutual.service';
+import {
+  GUARD_ATTEMPTS,
+  guardConflict,
+  planGuardedChange,
+  writeGuarded,
+} from './rule-guard';
 import {
   type WriteAccess,
   assertAdjustable,
@@ -31,6 +39,11 @@ import {
   parseUpdate,
   requireEntity,
 } from './write-body';
+
+const isMissing = (err: unknown) =>
+  err instanceof StandardError &&
+  (err.code === StandardErrorCode.ENTITY_NOT_FOUND ||
+    err.code === StandardErrorCode.ENTITY_IS_UNDEFINED);
 
 export class EntityService {
   constructor(
@@ -40,7 +53,29 @@ export class EntityService {
     private publishEvent: typeof publishEventType,
     private entityServiceLifeCycle: EntityServiceLifeCycle,
     private eventUtils: EventUtils,
+    // Reads the links a body's link data depends on. Without it, that data is
+    // only checked when the links are written.
+    private mutualRepository?: MutualRepository,
   ) {}
+
+  private assertLinks = (
+    entityType: EntityType,
+    entityId: string,
+    relations: Record<string, unknown>,
+    access: WriteAccess,
+  ) => {
+    const { mutualRepository } = this;
+    return assertSentLinks(
+      this.EntityConfig,
+      entityType,
+      relations,
+      'update',
+      access,
+      mutualRepository &&
+        ((target, id) =>
+          readLinkData(mutualRepository, entityType, entityId, target, id)),
+    );
+  };
 
   private readData =
     (entityType: EntityType, entityId: string) =>
@@ -85,7 +120,13 @@ export class EntityService {
       entityPayload,
       access,
     );
-    assertSentLinks(this.EntityConfig, entityType, relations, 'create', access);
+    await assertSentLinks(
+      this.EntityConfig,
+      entityType,
+      relations,
+      'create',
+      access,
+    );
     await this.assertEmailAvailable(entityType, data);
 
     const entity = await this.entityRepository.createEntity(
@@ -187,13 +228,7 @@ export class EntityService {
       const config = requireEntity(this.EntityConfig, entityType);
       const { data, relations } = parseUpdate(config, entityPayload, access);
       errorContext.relations = relations;
-      assertSentLinks(
-        this.EntityConfig,
-        entityType,
-        relations,
-        'update',
-        access,
-      );
+      await this.assertLinks(entityType, entityId, relations, access);
 
       if (condition && !config.updateConditions) {
         throw new StandardError(
@@ -227,7 +262,7 @@ export class EntityService {
       // The entity is saved. Every event is sent, and one that wasn't is
       // logged and counted by publishEvent, not answered as a failure.
       await this.eventUtils
-        .publishRelationEvents('update', entity, relations)
+        .publishRelationEvents('update', entity, relations, access)
         .catch(ignoreEventNotSent);
       await this.publishUpdated(entity);
 
@@ -294,28 +329,38 @@ export class EntityService {
   }) => {
     const config = requireEntity(this.EntityConfig, entityType);
     const { data, relations } = parseUpdate(config, entityPayload, access);
-    assertSentLinks(this.EntityConfig, entityType, relations, 'update', access);
+    await this.assertLinks(entityType, entityId, relations, access);
 
-    let entity: Entity<T>;
-    try {
-      entity = await this.writeUpdate(
-        config,
-        entityType,
-        entityId,
-        data,
-        access,
+    const read = this.readData(entityType, entityId);
+    const exists = () =>
+      read({ consistentRead: true }).then(
+        () => true,
+        (err) => {
+          if (isMissing(err)) return false;
+          throw err;
+        },
       );
-    } catch (err) {
-      if (
-        !(err instanceof StandardError) ||
-        (err.code !== StandardErrorCode.ENTITY_NOT_FOUND &&
-          err.code !== StandardErrorCode.ENTITY_IS_UNDEFINED)
-      ) {
+    const update = async () => {
+      try {
+        return await this.writeUpdate(
+          config,
+          entityType,
+          entityId,
+          data,
+          access,
+        );
+      } catch (err) {
+        // Rules for updates alone say nothing about an entity to create.
+        if (isMissing(err) || (isZodError(err) && !(await exists()))) {
+          return undefined;
+        }
         throw err;
       }
+    };
+    const create = async () => {
       const created = parseCreate(config, entityPayload, access);
       // Every link is new, so each needs its whole data.
-      assertSentLinks(
+      await assertSentLinks(
         this.EntityConfig,
         entityType,
         created.relations,
@@ -323,15 +368,27 @@ export class EntityService {
         access,
       );
       await this.assertEmailAvailable(entityType, created.data);
-      entity = await this.entityRepository.createEntity(
-        entityType,
-        created.data as EntitySchemaMap[T],
-        entityId,
-      );
+      try {
+        return await this.entityRepository.createEntity(
+          entityType,
+          created.data as EntitySchemaMap[T],
+          entityId,
+        );
+      } catch (err) {
+        // Another request created it since: update that one.
+        if (await exists()) return undefined;
+        throw err;
+      }
+    };
+
+    let entity: Entity<T> | undefined;
+    for (let attempt = 1; !entity; attempt++) {
+      if (attempt > GUARD_ATTEMPTS) throw guardConflict();
+      entity = (await update()) ?? (await create());
     }
 
     await this.eventUtils
-      .publishRelationEvents('update', entity, relations)
+      .publishRelationEvents('update', entity, relations, access)
       .catch(ignoreEventNotSent);
     // The tag processor takes this event as it takes entity-created and
     // entity-updated, and its rule skips the ones with hasTags: false.

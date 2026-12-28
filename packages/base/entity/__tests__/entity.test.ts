@@ -439,3 +439,77 @@ describe('validateEntities', () => {
     ]);
   });
 });
+
+describe('configs with unusual schemas', () => {
+  const only = (field: z.ZodType, options = {}) =>
+    defineEntity('thing', { fields: { field }, ...options } as never);
+
+  it.each([
+    ['a lazy field', z.lazy(() => z.string().default('x'))],
+    ['a union', z.union([z.string().default('x'), z.number()])],
+    ['a preprocessed field', z.preprocess((v) => v, z.string().default('x'))],
+    [
+      'an overwritten one',
+      z
+        .string()
+        .optional()
+        .overwrite((v) => v ?? 'x'),
+    ],
+  ])('fills no default in on an update for %s', (_what, field) => {
+    expect(deriveSchemas(only(field)).update.parse({})).toEqual({});
+  });
+
+  it("doesn't make a value of a missing coerced field", () => {
+    expect(fillDefaults(only(z.coerce.string()), {})).toEqual({});
+  });
+
+  it('refuses names that every object has', () => {
+    expect(() =>
+      defineEntity('thing', { fields: { constructor: z.string() } } as never),
+    ).toThrow('constructor');
+  });
+
+  it('refuses a check over the whole of a link’s data', () => {
+    expect(() =>
+      defineLink({
+        name: 'a-b',
+        between: ['a', 'b'],
+        data: z
+          .object({ from: z.number(), to: z.number() })
+          .refine(({ from, to }) => from <= to),
+      }),
+    ).toThrow();
+  });
+
+  it('refuses a rule that answers with a promise', () => {
+    const entity = defineEntity('thing', {
+      fields: { field: z.string() },
+      rules: {
+        later: {
+          fields: ['field'],
+          check: (async () => false) as never,
+          message: 'no',
+        },
+      },
+    });
+    expect(checkRules(entity, 'create', { next: { field: 'a' } })).toHaveLength(
+      1,
+    );
+  });
+
+  it('reports an async check, and keeps a pipe that narrows the same type', () => {
+    expect(
+      validateEntities({
+        thing: only(
+          z
+            .string()
+            .optional()
+            .refine(async () => true),
+        ),
+      }),
+    ).not.toEqual([]);
+    expect(
+      validateEntities({ thing: only(z.string().trim().pipe(z.email())) }),
+    ).toEqual([]);
+  });
+});

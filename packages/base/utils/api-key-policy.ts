@@ -329,6 +329,18 @@ export const validateApiKeyPolicies = (
     }
   };
 
+  // Why a key can't be granted writing a field, if it can't.
+  const writeProblem = (
+    config: AnyEntity | undefined,
+    key: string,
+    field: string,
+  ) =>
+    key !== 'read' && config?.serverOnly.includes(field)
+      ? `'${field}' is serverOnly, so no policy can grant writing it`
+      : key === 'update' && config?.immutable.includes(field)
+        ? `'${field}' is immutable, so no policy can grant updating it`
+        : undefined;
+
   const checkMutualGrant = (
     where: string,
     grant: unknown,
@@ -348,7 +360,9 @@ export const validateApiKeyPolicies = (
         : undefined;
     for (const key of ['read', 'create', 'update', 'write']) {
       if (grant[key] === undefined) continue;
-      checkFieldList(`${where}.${key}`, grant[key], allowed, () => undefined);
+      checkFieldList(`${where}.${key}`, grant[key], allowed, (field) =>
+        writeProblem(entityConfigs[link?.asEntity ?? ''], key, field),
+      );
     }
     if (grant.delete !== undefined && typeof grant.delete !== 'boolean') {
       errors.push(`${where}.delete must be a boolean`);
@@ -385,13 +399,7 @@ export const validateApiKeyPolicies = (
         if (hasOwn(config.relations, field)) {
           return `'${field}' is a relation; grant it under 'mutuals' instead`;
         }
-        if (key !== 'read' && config.serverOnly.includes(field)) {
-          return `'${field}' is serverOnly, so no policy can grant writing it`;
-        }
-        if (key === 'update' && config.immutable.includes(field)) {
-          return `'${field}' is immutable, so no policy can grant updating it`;
-        }
-        return undefined;
+        return writeProblem(config, key, field);
       });
     }
     if (grant.delete !== undefined && typeof grant.delete !== 'boolean') {
@@ -434,11 +442,23 @@ export const validateApiKeyPolicies = (
     }
   };
 
+  const takesNothing = (schema: Fields[string]) => {
+    try {
+      return schema.safeParse(undefined).success;
+    } catch {
+      // An async check, which `validateEntities` reports.
+      return true;
+    }
+  };
+
   // A create grant that can never succeed is almost certainly a mistake.
   const checkCreateIsSatisfiable = (
     where: string,
     policy: CompiledApiKeyPolicy,
     entityType: string,
+    // Whether the policy grants fields of this entity, rather than all of
+    // them by a shorthand that covers it among others.
+    isListed: boolean,
   ) => {
     const config = entityConfigs[entityType];
     const { create } = policy.entity(entityType);
@@ -447,9 +467,10 @@ export const validateApiKeyPolicies = (
     const missing = Object.entries(config.fields as Fields)
       .filter(
         ([field, schema]) =>
-          !schema.safeParse(undefined).success &&
-          (config.serverOnly.includes(field) ||
-            (create !== '*' && !create.has(field))),
+          !takesNothing(schema) &&
+          (config.serverOnly.includes(field)
+            ? isListed
+            : create !== '*' && !create.has(field)),
       )
       .map(([field]) => field);
     if (missing.length) {
@@ -473,11 +494,12 @@ export const validateApiKeyPolicies = (
   // fields tells a key about the others, which it may not be able to read.
   const checkRulesAreReadable = (
     where: string,
-    policy: CompiledApiKeyPolicy,
-    entityType: string,
+    config: AnyEntity,
+    {
+      read,
+      update,
+    }: { read: ApiKeyFieldAccess | null; update: ApiKeyFieldAccess | null },
   ) => {
-    const config = entityConfigs[entityType];
-    const { read, update } = policy.entity(entityType);
     if (update === null || read === '*') return;
 
     for (const [name, rule] of Object.entries(
@@ -546,11 +568,28 @@ export const validateApiKeyPolicies = (
     const compiled = compileApiKeyPolicy(name, policy as ApiKeyPolicy);
     for (const entityType of entityNames) {
       const entityWhere = `${where}.entities.${entityType}`;
-      checkCreateIsSatisfiable(entityWhere, compiled, entityType);
-      checkRulesAreReadable(entityWhere, compiled, entityType);
+      checkCreateIsSatisfiable(
+        entityWhere,
+        compiled,
+        entityType,
+        isPlainObject(entities[entityType]),
+      );
+      checkRulesAreReadable(
+        entityWhere,
+        entityConfigs[entityType],
+        compiled.entity(entityType),
+      );
 
       for (const target of entityNames) {
         const asEntity = linkOf(entityType, target)?.asEntity;
+        const access = compiled.mutual(entityType, target);
+        if (asEntity && access) {
+          checkRulesAreReadable(
+            `${entityWhere}.mutuals.${target}`,
+            entityConfigs[asEntity],
+            access,
+          );
+        }
         if (
           asEntity &&
           compiled.mutual(entityType, target)?.create &&

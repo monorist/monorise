@@ -1,29 +1,87 @@
 import * as z from 'zod';
 import type { AnyEntity, Fields, Link, Relation } from './define';
 
-/** A JSON Schema reduced to the values it allows, to compare two. */
-const typesOnly = (node: unknown): unknown => {
-  if (Array.isArray(node)) return node.map(typesOnly);
-  if (typeof node !== 'object' || node === null) return node;
-  return Object.fromEntries(
-    Object.entries(node)
-      .filter(
-        ([key]) =>
-          !['default', 'required', 'additionalProperties', '$schema'].includes(
-            key,
-          ),
-      )
-      .map(([key, value]) => [key, typesOnly(value)]),
+type Node = Record<string, unknown>;
+const isNode = (value: unknown): value is Node =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** The values a JSON Schema node lists, if it lists any. */
+const valuesOf = (node: Node): unknown[] | undefined =>
+  Array.isArray(node.enum)
+    ? node.enum
+    : 'const' in node
+      ? [node.const]
+      : undefined;
+
+const typesOf = (node: Node): string => {
+  if (node.type !== undefined) return [node.type].flat().sort().join();
+  const types = valuesOf(node)?.map((value) =>
+    value === null ? 'null' : typeof value,
+  );
+  return [...new Set(types)].sort().join();
+};
+
+const SHAPES = ['properties', 'patternProperties', '$defs'];
+const LISTS = ['anyOf', 'oneOf', 'allOf', 'prefixItems'];
+const NODES = ['items', 'additionalProperties', 'propertyNames'];
+const STRUCTURE = [
+  'type',
+  'enum',
+  'const',
+  '$ref',
+  ...SHAPES,
+  ...LISTS,
+  ...NODES,
+];
+
+/**
+ * Whether what a schema stores is of the types it takes, going by its output
+ * and input as JSON Schemas. Limits and formats don't count: a value that
+ * passed them once passes them again.
+ */
+const fits = (output: unknown, input: unknown): boolean => {
+  // `true`, `false` or none: no types to compare.
+  if (!isNode(input) || !isNode(output)) return !isNode(input);
+  if (!STRUCTURE.some((key) => key in input)) return true;
+
+  const [from, to] = [typesOf(output), typesOf(input)];
+  if (from !== to && !(from === 'integer' && to === 'number')) return false;
+  const taken = valuesOf(input);
+  if (taken && !valuesOf(output)?.every((value) => taken.includes(value))) {
+    return false;
+  }
+  if (output.$ref !== input.$ref) return false;
+
+  return (
+    SHAPES.every((key) => {
+      const [a, b] = [output[key] ?? {}, input[key] ?? {}] as [Node, Node];
+      return (
+        Object.keys(a).length === Object.keys(b).length &&
+        Object.keys(a).every(
+          (name) => Object.keys(b).includes(name) && fits(a[name], b[name]),
+        )
+      );
+    }) &&
+    LISTS.every((key) => {
+      const [a, b] = [output[key] ?? [], input[key] ?? []] as unknown[][];
+      return a.length === b.length && a.every((node, i) => fits(node, b[i]));
+    }) &&
+    NODES.every((key) => fits(output[key], input[key]))
   );
 };
 
 /** Why a field can't be stored as its validator describes, if it can't. */
 const fieldProblem = (schema: z.ZodType): string | undefined => {
   try {
+    schema.safeParse(undefined);
+  } catch {
+    return 'has an async check, which fields and their defaults take none of';
+  }
+  try {
     const [input, output] = (['input', 'output'] as const).map((io) =>
-      JSON.stringify(typesOnly(z.toJSONSchema(schema, { io }))),
+      z.toJSONSchema(schema, { io }),
     );
-    return input === output
+    return fits(output, input)
       ? undefined
       : 'changes type when parsed, so a stored value would fail its own validation';
   } catch (error) {

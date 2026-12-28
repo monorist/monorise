@@ -750,3 +750,38 @@ describe('apiKeyAuth', () => {
     error.mockRestore();
   });
 });
+
+describe('validateApiKeyPolicies, on links stored as entities', () => {
+  const link = defineLink({
+    name: 'learner-cohort',
+    between: ['learner', 'cohort'],
+    asEntity: 'enrollment',
+  });
+  const configs = {
+    learner: defineEntity('learner', {
+      fields: {},
+      relations: { cohortIds: relation(link) },
+    }),
+    cohort: defineEntity('cohort', { fields: {} }),
+    enrollment: defineEntity('enrollment', {
+      fields: { role: z.string().optional(), points: z.number().default(0) },
+      serverOnly: ['points'],
+    }),
+  };
+  const problems = (create: string[]) =>
+    validateApiKeyPolicies(
+      {
+        app: {
+          entities: {
+            learner: { mutuals: { cohort: { create } } },
+          },
+        },
+      } as never,
+      configs,
+    );
+
+  it("checks the granted fields against the entity's own", () => {
+    expect(problems(['role'])).toEqual([]);
+    expect(problems(['points']).join()).toContain('points');
+  });
+});

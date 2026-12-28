@@ -98,6 +98,48 @@ const withoutDefaults = (schema: z.ZodType): z.ZodType => {
   return schema;
 };
 
+/**
+ * What a field gets when a body leaves it out: its default, or nothing. A
+ * coerced field, which would turn a missing value into text, gets nothing.
+ */
+export const valueWhenMissing = (field: z.ZodType): unknown => {
+  try {
+    return z.object({ field }).safeParse({}).data?.field;
+  } catch {
+    // An async check, which can't run here.
+    return undefined;
+  }
+};
+
+/**
+ * A field as an update takes it: left out, it stays left out. A value it
+ * would still give itself, from a default `withoutDefaults` can't reach, such
+ * as one inside a union or a preprocess, is dropped.
+ */
+const patchField = (field: z.ZodType): z.ZodType => {
+  const schema = withoutDefaults(field);
+  const optional = schema.optional();
+  let leftOut: unknown;
+  try {
+    leftOut = optional.safeParse(undefined).data;
+  } catch {
+    // An async check: it fails on the value itself.
+  }
+  if (leftOut === undefined) return optional;
+  return z
+    .unknown()
+    .transform((value, ctx) => {
+      if (value === undefined) return undefined;
+      const parsed = schema.safeParse(value);
+      if (parsed.success) return parsed.data;
+      for (const issue of parsed.error.issues) {
+        ctx.issues.push({ ...issue, input: value } as z.core.$ZodRawIssue);
+      }
+      return z.NEVER;
+    })
+    .optional();
+};
+
 const linkItem = (data: z.ZodObject | undefined) => {
   const id = z.string().min(1);
   // Only the keys sent are checked here. The whole of the link's data is
@@ -107,7 +149,7 @@ const linkItem = (data: z.ZodObject | undefined) => {
         Object.fromEntries(
           Object.entries(data.shape).map(([key, field]) => [
             key,
-            withoutDefaults(field as z.ZodType).optional(),
+            patchField(field as z.ZodType),
           ]),
         ),
       )
@@ -168,7 +210,7 @@ export function deriveSchemas<E extends AnyEntity>(
   const updateOf = (names: string[]) =>
     z.strictObject({
       ...Object.fromEntries(
-        names.map((name) => [name, withoutDefaults(fields[name]).optional()]),
+        names.map((name) => [name, patchField(fields[name])]),
       ),
       ...relationShape('update'),
     });
@@ -204,17 +246,6 @@ export function fieldsFor(
   };
 }
 
-const hasDefault = (schema: z.ZodType): boolean =>
-  schema instanceof z.ZodDefault || schema instanceof z.ZodPrefault
-    ? true
-    : schema instanceof z.ZodOptional ||
-        schema instanceof z.ZodNullable ||
-        schema instanceof z.ZodReadonly
-      ? hasDefault(schema.def.innerType as z.ZodType)
-      : schema instanceof z.ZodPipe
-        ? hasDefault(schema.def.in as z.ZodType)
-        : false;
-
 const defaulted = new WeakMap<object, [string, z.ZodType][]>();
 
 /**
@@ -230,8 +261,8 @@ export function fillDefaults<T extends Record<string, unknown>>(
 ): T {
   let fields = defaulted.get(entity);
   if (!fields) {
-    fields = Object.entries(entity.fields as Fields).filter(([, schema]) =>
-      hasDefault(schema),
+    fields = Object.entries(entity.fields as Fields).filter(
+      ([, schema]) => valueWhenMissing(schema) !== undefined,
     );
     defaulted.set(entity, fields);
   }
@@ -239,10 +270,8 @@ export function fillDefaults<T extends Record<string, unknown>>(
   const missing: Record<string, unknown> = {};
   for (const [name, schema] of fields) {
     if (data[name] !== undefined) continue;
-    const parsed = schema.safeParse(undefined);
-    if (parsed.success && parsed.data !== undefined) {
-      missing[name] = parsed.data;
-    }
+    const value = valueWhenMissing(schema);
+    if (value !== undefined) missing[name] = value;
   }
   return Object.keys(missing).length ? { ...data, ...missing } : data;
 }
@@ -263,7 +292,7 @@ export function linkSchemas(link: Link): {
       Object.fromEntries(
         Object.entries(data.shape).map(([key, field]) => [
           key,
-          withoutDefaults(field as z.ZodType).optional(),
+          patchField(field as z.ZodType),
         ]),
       ),
     ),

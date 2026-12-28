@@ -1,4 +1,5 @@
-import type { DraftEntity, Entity } from './monorise.type';
+import type { DraftEntity, Entity, EntityPatch } from './monorise.type';
+import type { EntitySchemaMap } from './monorise.type';
 
 /**
  * @description An access level used as shorthand.
@@ -21,7 +22,15 @@ export type ApiKeySystemField = '$entityId' | '$createdAt';
 /** `'*'` for every field, present and future, or an allowlist. */
 export type ApiKeyFieldList<F extends string = string> = '*' | F[];
 
-type EntityField<T extends Entity> = Extract<keyof DraftEntity<T>, string>;
+type EntityField<T extends Entity> = T extends keyof EntitySchemaMap
+  ? Extract<keyof EntitySchemaMap[T], string>
+  : string;
+// The fields a client may write: not `serverOnly` ones, nor relations, which
+// are granted under `mutuals`.
+type CreateField<T extends Entity> = EntityField<T> &
+  Extract<keyof DraftEntity<T>, string>;
+type UpdateField<T extends Entity> = EntityField<T> &
+  Extract<keyof EntityPatch<T>, string>;
 
 /**
  * @description Each entity type's tag names. The CLI augments this from the
@@ -89,11 +98,11 @@ export type ApiKeyEntityGrant<T extends Entity = Entity> =
        * so an object grant lists only when it says so.
        */
       list?: boolean;
-      /** Must include every field `createSchema` requires. */
-      create?: ApiKeyFieldList<EntityField<T> | ApiKeySystemField>;
-      update?: ApiKeyFieldList<EntityField<T>>;
+      /** Must include every field a create requires. */
+      create?: ApiKeyFieldList<CreateField<T> | ApiKeySystemField>;
+      update?: ApiKeyFieldList<UpdateField<T>>;
       /** Same as `create` and `update` with this list. */
-      write?: ApiKeyFieldList<EntityField<T> | ApiKeySystemField>;
+      write?: ApiKeyFieldList<CreateField<T> | ApiKeySystemField>;
       delete?: boolean;
       /** Defaults to every tag when `read` is `'*'`, otherwise to none. */
       tags?: ApiKeyFieldList<TagName<T>>;

@@ -446,6 +446,29 @@ describe('parseOperations: relationship fields', () => {
     ]);
   });
 
+  it('names the update of a kept link that data sent with an ID makes', () => {
+    for (const method of ['PATCH', 'PUT'] as const) {
+      expect(
+        operations(method, '/entity/learner/l1', {
+          courseIds: ['c1', { id: 'c2', data: { role: 'lead' } }],
+        }).filter(
+          (operation) =>
+            operation.kind === 'relationship' && operation.action === 'update',
+        ),
+      ).toEqual([
+        {
+          kind: 'relationship',
+          action: 'update',
+          byEntityType: 'learner',
+          byEntityId: 'l1',
+          entityType: 'course',
+          entityId: 'c2',
+          payload: { role: 'lead' },
+        },
+      ]);
+    }
+  });
+
   it('describes a list with anything but IDs in it, rather than leave it out', () => {
     const ids = (courseIds: unknown) =>
       operations('POST', '/entity/learner', { courseIds })

@@ -12,7 +12,7 @@ import {
 import { EVENT } from '../types/event';
 import type { EntityServiceLifeCycle } from './entity-service-lifecycle';
 import type { WriteAccess } from './write-body';
-import { linkRules } from './link-data';
+import { assertSentLinks, linkRules } from './link-data';
 import { refreshNewLinks } from './refresh-new-links';
 import {
   GUARD_ATTEMPTS,
@@ -22,6 +22,7 @@ import {
 } from './rule-guard';
 import type { EntityConfigs } from '../helpers/entity-config';
 import { debugLog } from '../helpers/debug';
+import { withLinkDefaults } from '../helpers/stored-defaults';
 
 /** The condition value that marks a link's write as guarded. */
 export const LINK_GUARD = ':ruleStamp';
@@ -73,6 +74,33 @@ export const entityInTransactionKey = (
   entityType: EntityType | string,
   entityId: string,
 ) => `${entityType}#${entityId}`;
+
+export const readLinkData = async (
+  mutualRepository: MutualRepository,
+  byEntityType: EntityType,
+  byEntityId: string,
+  entityType: string,
+  entityId: string,
+): Promise<Record<string, unknown> | undefined> => {
+  try {
+    const { mutualData } = await mutualRepository.getMutual(
+      byEntityType,
+      byEntityId,
+      entityType as unknown as EntityType,
+      entityId,
+      { consistentRead: true },
+    );
+    return (mutualData ?? {}) as Record<string, unknown>;
+  } catch (err) {
+    if (
+      err instanceof StandardError &&
+      err.code === StandardErrorCode.MUTUAL_IS_UNDEFINED
+    ) {
+      return undefined;
+    }
+    throw err;
+  }
+};
 
 export class MutualService {
   constructor(
@@ -147,6 +175,15 @@ export class MutualService {
       mutualPayload,
       access,
     );
+    if (rules.asEntity) {
+      await assertSentLinks(
+        this.EntityConfig,
+        rules.asEntity.name,
+        relations,
+        'create',
+        access,
+      );
+    }
     debugLog(
       '[MONORISE_DEBUG] createMutual payload parsed:',
       parsedMutualPayload,
@@ -333,7 +370,12 @@ export class MutualService {
       parsedMutualPayload,
       publishedAt: new Date().toISOString(),
     };
-    if (removed) return { mutual, eventPayload };
+    // As a read returns it; what's stored has no defaults filled in.
+    const created = withLinkDefaults(
+      this.EntityConfig,
+      Object.assign(Object.create(Object.getPrototypeOf(mutual)), mutual),
+    ) as typeof mutual;
+    if (removed) return { mutual: created, eventPayload };
 
     const [afterCreate] = await Promise.allSettled([
       entity
@@ -353,7 +395,7 @@ export class MutualService {
       ignoreEventNotSent(afterCreate.reason);
     debugLog('[MONORISE_DEBUG] createMutual service complete');
 
-    return { mutual, eventPayload };
+    return { mutual: created, eventPayload };
   };
 
   /**
@@ -370,6 +412,7 @@ export class MutualService {
     },
     mutualPayload: Record<string, unknown>,
     access: WriteAccess,
+    maxObjectUpdateLevel?: number,
   ) => {
     const { asEntity, parsePatch } = linkRules(
       this.EntityConfig,
@@ -378,6 +421,13 @@ export class MutualService {
     );
     const data = parsePatch(mutualPayload, access);
     if (!asEntity) return { data };
+    if (maxObjectUpdateLevel && Object.keys(asEntity.rules).length) {
+      // The rules are checked on the values as sent, not merged deeper.
+      throw new StandardError(
+        StandardErrorCode.INVALID_MUTUAL,
+        `'maxObjectUpdateLevel' can't be used on a link stored as '${asEntity.name}', which has rules: send the whole value`,
+      );
+    }
 
     const change = planGuardedChange(asEntity, 'update', data, {
       allowImmutable: access === 'server',
@@ -401,6 +451,18 @@ export class MutualService {
         : undefined,
     };
   };
+
+  /** The stored data of an entity's link to another, or undefined for none. */
+  readLinkData =
+    (byEntityType: EntityType, byEntityId: string) =>
+    (entityType: string, entityId: string) =>
+      readLinkData(
+        this.mutualRepository,
+        byEntityType,
+        byEntityId,
+        entityType,
+        entityId,
+      );
 
   /**
    * @description Reads the live mutual for a pair, with its stored `data` and `mutualData` —
@@ -456,6 +518,7 @@ export class MutualService {
         { byEntityType, byEntityId, entityType, entityId },
         mutualPayload,
         access,
+        options?.maxObjectUpdateLevel,
       );
       const { mutual, TransactItems } =
         await this.mutualRepository.prepareUpdateMutual(
@@ -523,6 +586,7 @@ export class MutualService {
         pair,
         mutualPayload,
         access,
+        options?.maxObjectUpdateLevel,
       );
       parsedMutualPayload = data;
       try {

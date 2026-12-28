@@ -28,6 +28,15 @@ const hasOwn = (object: object, key: PropertyKey) =>
 
 const NAME = /^[a-z]+(-[a-z]+)*$/;
 
+/** Refuses a key every object already has, such as `constructor`. */
+const checkKeys = (where: string, shape: object) => {
+  for (const key of Object.keys(shape)) {
+    if (key in Object.prototype) {
+      throw new Error(`${where}: '${key}' can't be a field's name`);
+    }
+  }
+};
+
 const checkName = (kind: string, name: string) => {
   if (!NAME.test(name)) {
     throw new Error(
@@ -39,6 +48,11 @@ const checkName = (kind: string, name: string) => {
 // ------------------------------------------------------------------- links
 
 type NoData = z.ZodObject<Record<never, never>>;
+/**
+ * The data of a link stored as an entity: that entity's, which its config
+ * checks. Its fields aren't known where the link is defined.
+ */
+type EntityLinkData = z.ZodObject<Record<never, never>, z.core.$loose>;
 
 /**
  * @description The relationship between two entity types, when it carries data
@@ -73,6 +87,7 @@ export interface Link<
 export function defineLink<
   const E extends readonly [EntityName, EntityName],
   D extends z.ZodObject = NoData,
+  const A extends EntityName | undefined = undefined,
 >(def: {
   /** Lower-kebab-case and unique. Also the link's analytics dataset name. */
   name: string;
@@ -83,15 +98,26 @@ export function defineLink<
    * Also store each link as an entity of this type, whose data is the link's.
    * Takes the place of `data`: the entity's fields are the link's data.
    */
-  asEntity?: EntityName;
-}): Link<E, D> {
+  asEntity?: A;
+}): Link<E, A extends string ? EntityLinkData : D> {
   checkName('link', def.name);
   if (def.data && def.asEntity) {
     throw new Error(
       `link '${def.name}': 'data' and 'asEntity' can't both be set. With 'asEntity', the link's data is that entity's fields.`,
     );
   }
-  return { kind: 'link', ...def } as Link<E, D>;
+  if (def.data) {
+    checkKeys(`link '${def.name}'`, def.data.shape);
+    if (def.data.def.checks?.length) {
+      throw new Error(
+        `link '${def.name}': a check across the fields of 'data' would be skipped when only some of them change. Store the link 'asEntity', and give that entity 'rules'.`,
+      );
+    }
+  }
+  return { kind: 'link', ...def } as Link<
+    E,
+    A extends string ? EntityLinkData : D
+  >;
 }
 
 // --------------------------------------------------------------- relations
@@ -414,6 +440,8 @@ export function defineEntity<
     }
   };
 
+  checkKeys(`entity '${name}'`, def.fields);
+  checkKeys(`entity '${name}'`, def.relations ?? {});
   for (const key of ['entityId', 'createdAt', 'updatedAt']) {
     if (isField(key)) fail(`'${key}' is kept by monorise and can't be a field`);
   }

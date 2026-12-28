@@ -580,7 +580,7 @@ export class TransactionService {
         return {
           items: [item],
           guardHolds,
-          events: this.collectUpdateEvents(op, updatedAt, relations),
+          events: this.collectUpdateEvents(op, updatedAt, relations, access),
           resultEntry: {
             operation: 'updateEntity',
             entityType: op.entityType,
@@ -892,7 +892,7 @@ export class TransactionService {
   }> {
     const config = requireEntity(this.EntityConfig, op.entityType);
     const { data, relations } = parseCreate(config, op.payload, access);
-    assertSentLinks(
+    await assertSentLinks(
       this.EntityConfig,
       op.entityType,
       relations,
@@ -971,12 +971,13 @@ export class TransactionService {
     }
 
     const { data, relations } = parseUpdate(config, op.payload, access);
-    assertSentLinks(
+    await assertSentLinks(
       this.EntityConfig,
       op.entityType,
       relations,
       'update',
       access,
+      this.mutualService?.readLinkData(op.entityType, op.entityId),
     );
     const parsedPayload = data as Partial<EntitySchemaMap[EntityType]>;
 
@@ -1310,11 +1311,13 @@ export class TransactionService {
     op: TransactionUpdateEntity,
     updatedAt: string,
     relations: Record<string, unknown>,
+    access: WriteAccess,
   ): PendingEvent[] {
     const events = this.eventUtils.relationEvents(
       'update',
       { entityType: op.entityType, entityId: op.entityId, updatedAt },
       relations,
+      access,
     );
 
     // Entity updated event

@@ -10,6 +10,7 @@ import {
   throwFirstFailure,
 } from '../helpers/event';
 import { type EventDetail, EVENT } from '../types/event';
+import type { WriteAccess } from '../services/write-body';
 import type { Entity } from './Entity';
 
 export type PendingEvent = {
@@ -32,6 +33,7 @@ export class EventUtils {
     write: 'create' | 'update',
     entity: { entityType: EntityType; entityId: string; updatedAt?: string },
     relations: Record<string, unknown>,
+    access: WriteAccess = 'server',
   ): PendingEvent[] {
     const publishedAt = entity.updatedAt || new Date().toISOString();
     return Object.entries(
@@ -55,6 +57,7 @@ export class EventUtils {
             field,
             mutualIds: ids,
             sent,
+            ...(access === 'client' && { access }),
             publishedAt,
           },
         },
@@ -67,6 +70,7 @@ export class EventUtils {
     write: 'create' | 'update',
     entity: Entity<T>,
     relations: Record<string, unknown>,
+    access?: WriteAccess,
   ) => {
     const events = this.relationEvents(
       write,
@@ -76,6 +80,7 @@ export class EventUtils {
         updatedAt: entity.updatedAt,
       },
       relations,
+      access,
     );
     throwFirstFailure(
       await Promise.allSettled(events.map((event) => this.publishEvent(event))),

@@ -3,6 +3,7 @@ import { TransactionCanceledException } from '@aws-sdk/client-dynamodb';
 import type { Entity } from '@monorise/base';
 import type { Context, SQSBatchItemFailure } from 'aws-lambda';
 import { ulid } from 'ulid';
+import { ZodError } from 'zod';
 // import { EntityConfig } from '#/lambda-layer/monorise';
 import { Entity as EntityRecord } from '../data/Entity';
 import { Mutual } from '../data/Mutual';
@@ -18,7 +19,11 @@ import {
   relationTo,
   relationsOf,
 } from '../helpers/entity-config';
-import { linkRules, relationLinkData } from '../services/link-data';
+import {
+  immutableIssues,
+  linkRules,
+  relationLinkData,
+} from '../services/link-data';
 import { refreshNewLinks } from '../services/refresh-new-links';
 import {
   GUARD_ATTEMPTS,
@@ -39,6 +44,8 @@ export type EventDetailBody = {
   publishedAt: string;
   /** The link data the body sent, by the linked entity's ID. */
   sent?: Record<string, Record<string, unknown>>;
+  /** Set when a client sent it, which can't change `immutable` fields. */
+  access?: 'client';
   /** What a tree's processors passed on. */
   treeContext?: Record<string, unknown>;
 };
@@ -129,6 +136,7 @@ export const handler =
           field,
           publishedAt,
           sent,
+          access,
           treeContext,
         } = detail;
         errorContext.body = body;
@@ -164,6 +172,9 @@ export const handler =
           const asEntity = rules.asEntity?.name as unknown as
             | Entity
             | undefined;
+          // The event's JSON has a prototype, and an ID can be `constructor`.
+          const sentFor = (id: string) =>
+            sent && Object.hasOwn(sent, id) ? sent[id] : undefined;
           const linkData = (id: string, current?: Record<string, unknown>) =>
             relationLinkData(config, {
               id,
@@ -171,7 +182,7 @@ export const handler =
               // A copy, so a function that edits it in place doesn't make it
               // look unchanged.
               ...(current && { current: structuredClone(current) }),
-              sent: sent?.[id],
+              sent: sentFor(id),
               context: treeContext,
             });
 
@@ -458,10 +469,28 @@ export const handler =
                 | undefined;
               // `{}` changes nothing: a relation with no data of its own, for a
               // link the body sent none for.
-              const storedMutualData = rules.parsePatch(
-                linkData(id, current),
-                'server',
-              );
+              const computed = linkData(id, current);
+              for (const [key, value] of Object.entries(computed)) {
+                // Copied from a link stored before the field was removed.
+                if (
+                  !rules.declares(key) &&
+                  isDeepStrictEqual(value, current?.[key])
+                ) {
+                  delete computed[key];
+                }
+              }
+              const storedMutualData = rules.parsePatch(computed, 'server');
+
+              // The request checked this on the link as it was then.
+              const own = sentFor(id);
+              if (access === 'client' && rules.asEntity && own) {
+                const issues = immutableIssues(
+                  rules.asEntity,
+                  own,
+                  current ?? {},
+                );
+                if (issues.length) throw new ZodError(issues);
+              }
 
               // A link that keeps its data isn't written, unless the other
               // side edits it too: then it gets this event's mutualUpdatedAt,

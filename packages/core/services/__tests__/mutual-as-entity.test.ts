@@ -145,8 +145,12 @@ describe('MutualService.createMutual — asEntity integration', () => {
     expect(createEntityEventCalls(deps.publishEvent)).toHaveLength(0);
   });
 
-  it('imperative call-site asEntity (no config-level asEntity) creates the entity in the same transaction', async () => {
+  it('imperative call-site asEntity (no defineLink for the pair) creates the entity in the same transaction', async () => {
     const EntityConfig = buildEntityConfig(mutualWithoutAsEntity);
+    EntityConfig[TestEntity.STUDENT] = defineEntity('student', {
+      fields: {},
+      relations: { courseIds: relation('course') },
+    });
     const deps = buildDeps();
     const service = new MutualService(
       EntityConfig,
@@ -215,7 +219,7 @@ describe('MutualService.createMutual — asEntity integration', () => {
     expect(createEntityEventCalls(deps.publishEvent)).toHaveLength(0);
   });
 
-  it('precedence: call-site options.asEntity overrides a config-level asEntity', async () => {
+  it('refuses a call-site asEntity other than the one the link is defined with', async () => {
     const EntityConfig = buildEntityConfig(mutualWithAsEntity);
     const deps = buildDeps();
     const service = new MutualService(
@@ -227,7 +231,7 @@ describe('MutualService.createMutual — asEntity integration', () => {
       deps.entityServiceLifeCycle as any,
     );
 
-    await service.createMutual({
+    const creating = service.createMutual({
       byEntityType: TestEntity.STUDENT as unknown as EntityType,
       byEntityId: 'student-1',
       entityType: TestEntity.COURSE as unknown as EntityType,
@@ -236,11 +240,8 @@ describe('MutualService.createMutual — asEntity integration', () => {
       options: { asEntity: TestEntity.BADGE as unknown as EntityType },
     });
 
-    expect(
-      deps.entityServiceLifeCycle.afterCreateEntityHook.mock.calls[0][0]
-        .entityType,
-    ).toBe(TestEntity.BADGE);
-    expect(createEntityEventCalls(deps.publishEvent)).toHaveLength(0);
+    await expect(creating).rejects.toThrow("isn't stored as 'badge'");
+    expect(deps.ddbUtils.executeTransactWrite).not.toHaveBeenCalled();
   });
 
   it("storage stays narrowed while afterCreateEntityHook receives the target entity's own mutual-field keys", async () => {

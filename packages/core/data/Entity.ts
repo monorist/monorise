@@ -959,9 +959,18 @@ export class EntityRepository extends Repository {
           // move comes from this read. A stale copy would release the wrong
           // value and leak the real one; a missing one would turn an upsert
           // of a just-created entity into a duplicate create.
-          previousEntity = await this.getEntity(entityType, entityId, {
-            consistentRead: hasUniqueFields,
-            raw: true,
+          const read = (consistentRead: boolean) =>
+            this.getEntity(entityType, entityId, { consistentRead, raw: true });
+          previousEntity = await read(hasUniqueFields).catch((err) => {
+            // One just created may not have reached the copy that was read.
+            if (
+              !hasUniqueFields &&
+              err instanceof StandardError &&
+              err.code === StandardErrorCode.ENTITY_IS_UNDEFINED
+            ) {
+              return read(true);
+            }
+            throw err;
           });
         } catch (err) {
           if (
@@ -1178,15 +1187,18 @@ export class EntityRepository extends Repository {
               ([, value]) => value !== undefined,
             ),
           );
-          return new Entity<T>(
-            entityType,
-            entityId,
-            { ...previousEntity.data, ...written },
-            previousEntity.createdAt
-              ? new Date(previousEntity.createdAt)
-              : undefined,
-            new Date(currentDatetime),
-            effectiveExpiresAtDate,
+          return withDefaults(
+            this.EntityConfig,
+            new Entity<T>(
+              entityType,
+              entityId,
+              { ...previousEntity.data, ...written },
+              previousEntity.createdAt
+                ? new Date(previousEntity.createdAt)
+                : undefined,
+              new Date(currentDatetime),
+              effectiveExpiresAtDate,
+            ),
           );
         }
       }

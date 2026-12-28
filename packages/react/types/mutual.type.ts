@@ -15,15 +15,18 @@ type LinkDataIn<Map, B, T> = B extends keyof Map
 
 /**
  * A link's data: what `MutualDataMapping` declares, or else the generated
- * config. Any object for a pair neither has.
+ * config. Any object for a pair neither has, or when either end is any entity,
+ * so that a `Mutual` of one pair is a `Mutual`.
  */
-type MutualData<B extends Entity, T extends Entity> = [
-  LinkDataIn<MutualDataMapping, B, T>,
-] extends [never]
-  ? [LinkDataIn<EntityLinkMap, B, T>] extends [never]
+type MutualData<B extends Entity, T extends Entity> = [Entity] extends [B]
+  ? Record<string, any>
+  : [Entity] extends [T]
     ? Record<string, any>
-    : LinkDataIn<EntityLinkMap, B, T>
-  : LinkDataIn<MutualDataMapping, B, T>;
+    : [LinkDataIn<MutualDataMapping, B, T>] extends [never]
+      ? [LinkDataIn<EntityLinkMap, B, T>] extends [never]
+        ? Record<string, any>
+        : LinkDataIn<EntityLinkMap, B, T>
+      : LinkDataIn<MutualDataMapping, B, T>;
 
 type Mutual<B extends Entity = Entity, T extends Entity = Entity> = {
   entityId: string;

@@ -328,7 +328,9 @@ const relationshipCreate = (
  * the new list replaces the old one, so it can also remove relationships the
  * request doesn't name: one `delete` without an `entityId` stands for those.
  *
- * An item is an ID, or `{ id, data }` with the link's data. One `create`
+ * An item is an ID, or `{ id, data }` with the link's data. On update that also
+ * changes the data of a link that's already there, so it's an `update` of it
+ * too: the proxy can't tell which it will be. One `create`
  * without an `entityId` stands for anything in the value that is neither.
  */
 const relationshipFieldOperations = (
@@ -381,7 +383,14 @@ const relationshipFieldOperations = (
         ),
       );
     }
-    if (write === 'update') operations.push({ ...base, action: 'delete' });
+    if (write === 'update') {
+      for (const sent of links) {
+        if ('payload' in sent) {
+          operations.push({ ...base, action: 'update', ...sent });
+        }
+      }
+      operations.push({ ...base, action: 'delete' });
+    }
   }
   return operations;
 };

@@ -41,6 +41,19 @@ const asStored = (value: unknown): AttributeValue | undefined =>
 const isSame = (a: unknown, b: unknown) =>
   isDeepStrictEqual(asStored(a), asStored(b));
 
+/**
+ * The numbers around a fraction, which read back as it. DynamoDB adds in
+ * decimals, so an adjusted field can hold more digits than the number it's
+ * read as, and would never equal it.
+ */
+const roundedRange = (
+  value: unknown,
+): [AttributeValue, AttributeValue] | undefined => {
+  if (typeof value !== 'number' || Number.isInteger(value)) return undefined;
+  const step = Math.abs(value) * Number.EPSILON;
+  return [{ N: String(value - step) }, { N: String(value + step) }];
+};
+
 /** Throws a ZodError when a new entity's data breaks a rule. */
 export const assertCreateRules = (entity: AnyEntity, data: Data): void => {
   const issues = checkRules(
@@ -141,6 +154,14 @@ export const planGuardedChange = (
         const value = asStored(stored[field]);
         if (value === undefined) {
           conditions.push(`attribute_not_exists(#data.#guard${index})`);
+          continue;
+        }
+        const range = roundedRange(stored[field]);
+        if (range) {
+          [guarded[`:guard${index}`], guarded[`:guard${index}to`]] = range;
+          conditions.push(
+            `#data.#guard${index} BETWEEN :guard${index} AND :guard${index}to`,
+          );
           continue;
         }
         guarded[`:guard${index}`] = value;

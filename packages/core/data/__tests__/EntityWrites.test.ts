@@ -281,17 +281,28 @@ describe.each(Object.entries(updates))('an update by %s', (_way, write) => {
   it('sends an event for a relation it names, its links’ data apart', async () => {
     const id = await create();
     const { status } = await write('client', id, {
-      guestIds: ['g1', { id: 'g2', data: { table: 4 } }],
+      hostIds: ['h1'],
+      guestIds: [{ id: 'g2', data: { table: 4 } }],
     });
     expect(status).toBe(200);
     expect(relationEvents()).toMatchObject([
+      { field: 'hostIds', mutualIds: ['h1'], sent: {} },
       {
         field: 'guestIds',
-        mutualIds: ['g1', 'g2'],
+        mutualIds: ['g2'],
         sent: { g2: { table: 4 } },
       },
     ]);
     expect(await read(id)).not.toHaveProperty('guestIds');
+  });
+
+  it('refuses a new link without the data it needs, and writes nothing', async () => {
+    const id = await create();
+    const before = await read(id);
+    const { status } = await write('client', id, { guestIds: ['g1'] });
+    expect(status).toBe(400);
+    expect(await read(id)).toEqual(before);
+    expect(relationEvents()).toEqual([]);
   });
 
   it('sends an event for an empty list, which removes the links', async () => {

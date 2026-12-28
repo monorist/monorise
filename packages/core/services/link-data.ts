@@ -12,6 +12,7 @@ import {
   linksIn,
   relationsOf,
 } from '../helpers/entity-config';
+import { planGuardedChange } from './rule-guard';
 import {
   type WriteAccess,
   parseCreate,
@@ -32,6 +33,8 @@ export type LinkRules = {
     data: unknown,
     access: WriteAccess,
   ) => { data: Data; relations: Data };
+  /** Whether a link's data can have this key. */
+  declares: (key: string) => boolean;
   /** Parses a change to a link's data: only the keys it names. */
   parsePatch: (data: unknown, access: WriteAccess) => Data;
 };
@@ -40,7 +43,8 @@ const anyData = z.record(z.string(), z.unknown());
 
 /**
  * How the data of the links between two types is checked. `asEntity` is the
- * type the caller asks to store the link as, over the link's own.
+ * type the caller asks to store the link as. For two types with a `defineLink`
+ * it must be the link's own, or a link could skip the checks its config gives.
  *
  * Two types with no `defineLink` between them take any data, unchecked.
  */
@@ -51,11 +55,22 @@ export const linkRules = (
   asEntity?: EntityType | string,
 ): LinkRules => {
   const link = linkBetween(configs, a, b);
-  const storedAs = asEntity ?? link?.asEntity;
+  if (link && asEntity && asEntity !== link.asEntity) {
+    throw new z.ZodError([
+      {
+        code: 'custom',
+        path: ['asEntity'],
+        message: `The link between '${a}' and '${b}' isn't stored as '${asEntity}'. Set 'asEntity' in its defineLink`,
+        input: asEntity,
+      },
+    ]);
+  }
+  const storedAs = link ? link.asEntity : asEntity;
   if (storedAs) {
     const entity = requireEntity(configs, storedAs);
     return {
       asEntity: entity,
+      declares: (key) => Object.hasOwn(entity.fields, key),
       parseNew: (data, access) => parseCreate(entity, data ?? {}, access),
       parsePatch: (data, access) => {
         const patch = parseUpdate(entity, data, access);
@@ -76,12 +91,14 @@ export const linkRules = (
   }
   if (!link) {
     return {
+      declares: () => true,
       parseNew: (data) => ({ data: anyData.parse(data ?? {}), relations: {} }),
       parsePatch: (data) => anyData.parse(data),
     };
   }
   const { create, update } = linkSchemas(link);
   return {
+    declares: (key) => Object.hasOwn(create.shape, key),
     parseNew: (data) => ({
       data: create.parse(data ?? {}) as Data,
       relations: {},
@@ -110,46 +127,103 @@ export const relationLinkData = (
     : { ...link.sent, ...(data as Data | undefined) };
 };
 
+/** The `immutable` fields a client sent for a kept link with another value. */
+export const immutableIssues = (
+  asEntity: AnyEntity,
+  sent: Data,
+  stored: Data,
+): z.core.$ZodIssue[] => {
+  const fixed = Object.fromEntries(
+    Object.entries(sent).filter(([key]) => asEntity.immutable.includes(key)),
+  );
+  return planGuardedChange(asEntity, 'update', fixed)
+    .issues(stored)
+    .filter(
+      ({ params }) => params.rule === 'immutable',
+    ) as unknown as z.core.$ZodIssue[];
+};
+
 /**
  * Checks the link data a body sends with its relations, so that bad data is
  * refused with the request. The links themselves are written after it, by the
  * relationship processor, where a refusal would reach no one.
+ *
+ * `readLink` gives the stored data of the entity's link to another, if there
+ * is one. An update calls it for a link whose data is only valid for a kept
+ * one, and for one that's also stored as an entity, whose config has a say.
  */
-export const assertSentLinks = (
+export const assertSentLinks = async (
   configs: EntityConfigs,
   entityType: EntityType | string,
   relations: Data,
   write: 'create' | 'update',
   access: WriteAccess,
-): void => {
+  readLink?: (target: string, id: string) => Promise<Data | undefined>,
+): Promise<void> => {
   const issues: z.core.$ZodIssue[] = [];
-  for (const [field, relation] of Object.entries(
-    relationsOf(entityConfigOf(configs, entityType)),
-  )) {
-    if (relations[field] === undefined) continue;
+  const checkLink = async (field: string, relation: Relation, id: string) => {
     const rules = linkRules(configs, entityType, relation.target);
     const { ids, sent } = linksIn(relations[field]);
-    for (const id of ids) {
-      try {
-        if (sent[id]) rules.parsePatch(sent[id], access);
-        // Every link of a create is new, so all it lacks is known now, unless
-        // the relation computes its data.
-        if (write === 'create' && typeof relation.data !== 'function') {
-          rules.parseNew(
-            relationLinkData(relation, { id, ids, sent: sent[id] }),
-            'server',
-          );
-        }
-      } catch (err) {
-        if (!(err instanceof z.ZodError)) throw err;
-        issues.push(
-          ...err.issues.map((issue) => ({
-            ...issue,
-            path: [field, id, ...issue.path],
-          })),
-        );
-      }
+    const own = sent[id];
+    if (own) rules.parsePatch(own, access);
+
+    // What a function makes of the link is only known when it's written.
+    const data =
+      typeof relation.data === 'function'
+        ? undefined
+        : relationLinkData(relation, { id, ids, sent: own });
+    let refusal: z.ZodError | undefined;
+    try {
+      if (data) rules.parseNew(data, 'server');
+    } catch (err) {
+      if (!(err instanceof z.ZodError)) throw err;
+      refusal = err;
     }
-  }
+    if (write === 'create') {
+      if (refusal) throw refusal;
+      return;
+    }
+
+    const { asEntity } = rules;
+    if (!readLink || (!refusal && !(asEntity && own))) return;
+    const stored = await readLink(relation.target, id);
+    if (!stored) {
+      if (refusal) throw refusal;
+      return;
+    }
+    if (!asEntity) return;
+    const found = [
+      ...(own && access === 'client'
+        ? immutableIssues(asEntity, own, stored)
+        : []),
+      ...(data
+        ? planGuardedChange(asEntity, 'update', data, {
+            allowImmutable: true,
+          }).issues(stored)
+        : []),
+    ];
+    if (found.length) {
+      throw new z.ZodError(found as unknown as z.core.$ZodIssue[]);
+    }
+  };
+
+  await Promise.all(
+    Object.entries(relationsOf(entityConfigOf(configs, entityType))).flatMap(
+      ([field, relation]) =>
+        relations[field] === undefined
+          ? []
+          : linksIn(relations[field]).ids.map((id) =>
+              checkLink(field, relation, id).catch((err) => {
+                if (!(err instanceof z.ZodError)) throw err;
+                issues.push(
+                  ...err.issues.map((issue) => ({
+                    ...issue,
+                    path: [field, id, ...issue.path],
+                  })),
+                );
+              }),
+            ),
+    ),
+  );
   if (issues.length) throw new z.ZodError(issues);
 };

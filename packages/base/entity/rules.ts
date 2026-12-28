@@ -53,12 +53,15 @@ export function checkRules(
     let holds = false;
     try {
       const next = pick(values.next, rule.fields);
-      holds = rule.check
+      const result: unknown = rule.check
         ? rule.check(next)
         : rule.change({
             next,
             ...(values.prev && { prev: pick(values.prev, rule.fields) }),
           });
+      // A promise is truthy whatever it resolves to.
+      if (result instanceof Promise) throw new Error("A rule can't be async");
+      holds = !!result;
     } catch (error) {
       options.onThrow?.(name, error);
     }
