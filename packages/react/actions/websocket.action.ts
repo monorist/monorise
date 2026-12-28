@@ -76,6 +76,14 @@ const MAX_HELD_SENDS = 100;
 const isDeletedLink = (data: unknown) =>
   (data as { expiresAt?: unknown } | null | undefined)?.expiresAt != null;
 
+// A deleted relationship leaves its list, and the slot `useMutual` keeps it
+// in when read on its own (`getMutualStateKey` with the entity ID).
+// biome-ignore lint/suspicious/noExplicitAny: an immer draft of the store
+const dropLink = (state: any, mutualKey: string, entityId: string) => {
+  state.mutual[mutualKey]?.dataMap?.delete(entityId);
+  delete state.mutual[`${mutualKey}/${entityId}`];
+};
+
 let globalWsManager: WebSocketManager | null = null;
 let wsEndpoint: string | undefined;
 
@@ -524,7 +532,7 @@ export const initWebSocketActions = (
               if (isDeletedLink(payload.data)) {
                 monoriseStore.setState(
                   produce((state) => {
-                    state.mutual[mutualKey]?.dataMap.delete(payload.entityId);
+                    dropLink(state, mutualKey, payload.entityId);
                   }),
                 );
               } else if (payload.data) {
@@ -551,7 +559,7 @@ export const initWebSocketActions = (
             } else if (msg.type === 'mutual.deleted') {
               monoriseStore.setState(
                 produce((state) => {
-                  state.mutual[mutualKey]?.dataMap.delete(payload.entityId);
+                  dropLink(state, mutualKey, payload.entityId);
                 }),
               );
             }
@@ -1055,7 +1063,7 @@ export const initWebSocketActions = (
           if (isDeletedLink(payload.data)) {
             monoriseStore.setState(
               produce((state) => {
-                state.mutual[mutualKey]?.dataMap?.delete(payload.entityId);
+                dropLink(state, mutualKey, payload.entityId);
               }),
             );
           } else if (payload.data) {
@@ -1081,7 +1089,7 @@ export const initWebSocketActions = (
           const mutualKey = `${payload.byEntityType}/${payload.byEntityId}/${payload.mutualEntityType}`;
           monoriseStore.setState(
             produce((state) => {
-              state.mutual[mutualKey]?.dataMap?.delete(payload.entityId);
+              dropLink(state, mutualKey, payload.entityId);
             }),
           );
         } else if (msg.type === 'ephemeral') {

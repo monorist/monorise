@@ -172,6 +172,10 @@ const stableKey = (value: unknown) =>
       : item;
   });
 
+// The slot of a relationship read on its own, beside its list's slot. The
+// same key as getMutualStateKey(byType, byId, type, id).
+const aloneKey = (listKey: string, id: string) => `${listKey}/${id}`;
+
 // Whether an entity ID is in a listing's range. Core compares the list rows'
 // `type#id` sort keys, which orders IDs the same way.
 const inRange = (id: string, range: { start: string; end: string }) =>
@@ -282,7 +286,9 @@ const initCoreActions = (
     }),
     mutual: (stateKey: string, id: string): ReadRef => ({
       key: `mutual/${stateKey}/${id}`,
-      isHeld: ({ mutual }) => !!mutual?.[stateKey]?.dataMap?.has(id),
+      isHeld: ({ mutual }) =>
+        !!mutual?.[stateKey]?.dataMap?.has(id) ||
+        !!mutual?.[aloneKey(stateKey, id)]?.dataMap?.has(id),
     }),
     mutualList: (stateKey: string): ReadRef => ({
       key: `mutual-list/${stateKey}`,
@@ -745,6 +751,19 @@ const initCoreActions = (
       getMutualStateKey(entityType, entityId, byEntityType),
       byEntityId,
       linked,
+    );
+  };
+
+  // How many mounted useMutual hooks show each relationship, by the key of
+  // its slot on its own. A read of page one keeps a link one shows, on its
+  // own beside the list, as the link may be on a later page.
+  const linkWatchers = new Map<string, number>();
+  // A relationship's cached copy: in its list, or on its own.
+  const cachedLink = (listKey: string, id: string): Mutual | undefined => {
+    const { mutual } = monoriseStore.getState();
+    return (
+      mutual[listKey]?.dataMap?.get(id) ??
+      mutual[aloneKey(listKey, id)]?.dataMap?.get(id)
     );
   };
 
@@ -1366,6 +1385,21 @@ const initCoreActions = (
         recentChange(entityType, entityId)?.createdAt,
     });
     serverCopies.get(entityType)?.delete(entityId);
+    // A link to it shown on its own goes too: a live update drops only the
+    // entity.
+    const gone = Object.keys(monoriseStore.getState().mutual).filter((key) => {
+      const parsed = parseMutualStateKey(key);
+      return parsed.entity === entityType && parsed.entityId === entityId;
+    });
+    if (gone.length) {
+      monoriseStore.setState(
+        produce((state) => {
+          for (const key of gone) delete state.mutual[key];
+        }),
+        undefined,
+        `mr/entity/delete/${entityType}/${entityId}/links`,
+      );
+    }
   };
   const isOlderThanServerCopy = (
     entityType: Entity,
@@ -1813,6 +1847,8 @@ const initCoreActions = (
               if (entry.operation === 'deleteMutual') {
                 state.mutual[bySide]?.dataMap.delete(entityId);
                 state.mutual[side]?.dataMap.delete(byEntityId);
+                delete state.mutual[aloneKey(bySide, entityId)];
+                delete state.mutual[aloneKey(side, byEntityId)];
                 return;
               }
 
@@ -2033,6 +2069,42 @@ const initCoreActions = (
     return dataMap;
   };
 
+  // The relationships shown on their own beside a list, after a page of it
+  // was read. One the page lists is shown from the list. Page one may leave
+  // out one a mounted useMutual shows, which may be on a later page: it's
+  // kept, or moved out of the list, on its own. The others go, as from the
+  // list. Page one with no page after it is the whole list, so one it leaves
+  // out has gone.
+  const settleLinksAlone = (
+    // biome-ignore lint/suspicious/noExplicitAny: an immer draft of the store, as the other store helpers take it
+    state: any,
+    listKey: string,
+    page: Mutual[],
+    before: { dataMap?: Map<string, Mutual> } | undefined,
+    { isPageOne, isWholeList }: { isPageOne: boolean; isWholeList: boolean },
+  ) => {
+    for (const { entityId } of page) {
+      delete state.mutual[aloneKey(listKey, entityId)];
+    }
+    if (!isPageOne) return;
+
+    const prefix = aloneKey(listKey, '');
+    for (const key of Object.keys(state.mutual)) {
+      if (!key.startsWith(prefix) || key.includes('/', prefix.length)) continue;
+      if (isWholeList || !linkWatchers.has(key)) delete state.mutual[key];
+    }
+    if (isWholeList) return;
+    const listed = state.mutual[listKey].dataMap;
+    for (const key of linkWatchers.keys()) {
+      if (!key.startsWith(prefix)) continue;
+      const id = key.slice(prefix.length);
+      const link = before?.dataMap?.get(id);
+      if (link && !listed.has(id)) {
+        state.mutual[key] = { dataMap: new Map([[id, link]]) };
+      }
+    }
+  };
+
   const readEntitiesByEntity = async <B extends Entity, T extends Entity>(
     byEntityType: B,
     entityType: T,
@@ -2140,6 +2212,14 @@ const initCoreActions = (
             isFirstFetched: true,
             lastKey,
           };
+          // useMutual reads a plain list, not one under a custom key or with
+          // a chain query.
+          if (selfKey === getMutualStateKey(byEntityType, id, entityType)) {
+            settleLinksAlone(state, selfKey, entities, existing, {
+              isPageOne: !cursor,
+              isWholeList: !cursor && !lastKey,
+            });
+          }
         }),
         undefined,
         `mr/mutual/list/${selfKey}`,
@@ -2274,8 +2354,6 @@ const initCoreActions = (
     const forceFetch = opts.forceFetch ?? opts.latest;
     const selfKey = getMutualStateKey(byEntityType, byEntityId, entityType);
     const mutualService = makeMutualService(byEntityType, entityType);
-    const store = monoriseStore.getState();
-    const mutualState = store.mutual[selfKey] || {};
     const requestKey = getMutualRequestKey(
       'get',
       byEntityType,
@@ -2286,7 +2364,8 @@ const initCoreActions = (
     const isLoading = checkIsLoading(requestKey);
     const error = getError(requestKey);
     const onError = opts.onError ?? defaultOnError;
-    const cached = mutualState.dataMap?.get(entityId) as Mutual<B, T>;
+    const linkKey = aloneKey(selfKey, entityId);
+    const cached = cachedLink(selfKey, entityId) as Mutual<B, T>;
 
     if (!byEntityId) {
       return { data: cached };
@@ -2313,9 +2392,20 @@ const initCoreActions = (
         opts,
       ));
     } catch (err) {
+      const error = toRequestError(err);
+      // The server has no such link. One shown from its list follows the
+      // list.
+      if (error.status === 404 && monoriseStore.getState().mutual[linkKey]) {
+        monoriseStore.setState(
+          produce((state) => {
+            delete state.mutual[linkKey];
+          }),
+          undefined,
+          `mr/mutual/get/${linkKey}`,
+        );
+      }
       // A failed refresh leaves what was read before, not the default.
       if (!opts.defaultMutualData || cached) {
-        const error = toRequestError(err);
         return { error };
       }
 
@@ -2343,11 +2433,18 @@ const initCoreActions = (
       mutual = withNewestData(entityType, mutual as Mutual<B, T>);
       noteRead(readRef.mutual(selfKey, entityId));
       // Into the store as it is now, not a copy from before the request.
+      // Into the list when it holds the link. Otherwise on its own, so the
+      // list shows only what its pages read.
       monoriseStore.setState(
         produce((state) => {
-          state.mutual[selfKey] ??= {};
-          state.mutual[selfKey].dataMap ??= new Map();
-          state.mutual[selfKey].dataMap.set(mutual.entityId, mutual);
+          if (state.mutual[selfKey]?.dataMap?.has(mutual.entityId)) {
+            state.mutual[selfKey].dataMap.set(mutual.entityId, mutual);
+            delete state.mutual[linkKey];
+          } else {
+            state.mutual[linkKey] = {
+              dataMap: new Map([[mutual.entityId, mutual]]),
+            };
+          }
           state.entity[entityType] ??= { dataMap: new Map() };
           const entityMap = entitySlice(state, entityType).dataMap;
           // Nor over a delete just seen, which the read may lag, as for a
@@ -2450,10 +2547,10 @@ const initCoreActions = (
       entityId,
       mutualData,
       data as EntitySchemaMap[T],
-      monoriseStore
-        .getState()
-        .mutual[getMutualStateKey(byEntityType, byEntityId, entityType)]
-        ?.dataMap.get(entityId),
+      cachedLink(
+        getMutualStateKey(byEntityType, byEntityId, entityType),
+        entityId,
+      ),
     );
 
     monoriseStore.setState(
@@ -2536,10 +2633,10 @@ const initCoreActions = (
       entityId,
       mutualData,
       data as EntitySchemaMap[T],
-      monoriseStore
-        .getState()
-        .mutual[getMutualStateKey(byEntityType, byEntityId, entityType)]
-        ?.dataMap.get(entityId),
+      cachedLink(
+        getMutualStateKey(byEntityType, byEntityId, entityType),
+        entityId,
+      ),
     );
 
     monoriseStore.setState(
@@ -2670,6 +2767,8 @@ const initCoreActions = (
           // succeeded, so don't report it as failed.
           state.mutual[bySide]?.dataMap.delete(data.entityId);
           state.mutual[side]?.dataMap.delete(data.byEntityId);
+          delete state.mutual[aloneKey(bySide, data.entityId)];
+          delete state.mutual[aloneKey(side, data.byEntityId)];
         }),
         undefined,
         `mr/mutual/delete/${getMutualStateKey(byEntityType, byEntityId, entityType, entityId)}`,
@@ -2704,6 +2803,8 @@ const initCoreActions = (
         if (state.mutual[side]) {
           state.mutual[side].dataMap.delete(byEntityId);
         }
+        delete state.mutual[aloneKey(bySide, entityId)];
+        delete state.mutual[aloneKey(side, byEntityId)];
       }),
       undefined,
       `mr/mutual/local-delete/${getMutualStateKey(byEntityType, byEntityId, entityType, entityId)}`,
@@ -3509,6 +3610,44 @@ const initCoreActions = (
     };
   };
 
+  // The reads that read a cached relationship, for refetchAfterMs: reading
+  // the list it's in reads it too. One held on its own has a read time of its
+  // own.
+  const cachedLinkRefs = (listKey: string, id: string) => {
+    const held = monoriseStore.getState().mutual;
+    if (held[listKey]?.dataMap?.has(id)) {
+      return [readRef.mutual(listKey, id), readRef.mutualList(listKey)];
+    }
+    return (
+      !!held[aloneKey(listKey, id)]?.dataMap?.has(id) && [
+        readRef.mutual(listKey, id),
+      ]
+    );
+  };
+
+  // Reads a cached relationship that was due, unless a read of its list
+  // covers it. One held on its own is covered only by a list read that lists
+  // it: a page that leaves it out doesn't read it.
+  const readLinkUnlessListed = (
+    listKey: string,
+    id: string,
+    read: () => unknown,
+  ) => {
+    const list = readRef.mutualList(listKey);
+    const isListed = () =>
+      !!monoriseStore.getState().mutual[listKey]?.dataMap?.has(id);
+    if (isListed()) {
+      return readUnlessListed(
+        listKey,
+        [readRef.mutual(listKey, id), list],
+        read,
+      );
+    }
+    const listReadAt = readTimes.get(list.key)?.at;
+    return readUnlessListed(listKey, [readRef.mutual(listKey, id)], () => {
+      if (!isListed() || readTimes.get(list.key)?.at === listReadAt) read();
+    });
+  };
   const useMutual = <B extends Entity, T extends Entity>(
     byEntityType: B,
     entityType: T,
@@ -3527,7 +3666,10 @@ const initCoreActions = (
     refetch: () => Promise<Mutual<B, T> | undefined>;
   } => {
     const stateKey = getMutualStateKey(byEntityType, byId, entityType);
+    const linkKey = aloneKey(stateKey, id);
     const state = useView((state) => state.mutual[stateKey]);
+    // Read on its own, as the list doesn't hold it.
+    const alone = useView((state) => state.mutual[linkKey]);
     const requestKey = getMutualRequestKey(
       'get',
       byEntityType,
@@ -3538,19 +3680,23 @@ const initCoreActions = (
     const isLoading = useLoadStore(requestKey);
     const error = useErrorStore(requestKey);
 
-    const { dataMap } = state || {
-      dataMap: new Map(),
-    };
+    const mutual = (state?.dataMap?.get(id) ?? alone?.dataMap?.get(id)) as
+      | Mutual<B, T>
+      | undefined;
 
-    const takeForce = useForceOnce(
-      [requestKey, opts?.customUrl],
-      opts,
-      // Reading the list it's in reads it too.
-      () =>
-        monoriseStore.getState().mutual[stateKey]?.dataMap?.has(id) && [
-          readRef.mutual(stateKey, id),
-          readRef.mutualList(stateKey),
-        ],
+    // While mounted, a read of the list's page one keeps the link.
+    useEffect(() => {
+      if (!byId) return;
+      linkWatchers.set(linkKey, (linkWatchers.get(linkKey) ?? 0) + 1);
+      return () => {
+        const count = (linkWatchers.get(linkKey) ?? 1) - 1;
+        if (count) linkWatchers.set(linkKey, count);
+        else linkWatchers.delete(linkKey);
+      };
+    }, [byId, linkKey]);
+
+    const takeForce = useForceOnce([requestKey, opts?.customUrl], opts, () =>
+      cachedLinkRefs(stateKey, id),
     );
 
     useEffect(() => {
@@ -3561,18 +3707,14 @@ const initCoreActions = (
           forceFetch: !!force,
         });
       if (force === 'due') {
-        void readUnlessListed(
-          stateKey,
-          [readRef.mutual(stateKey, id), readRef.mutualList(stateKey)],
-          read,
-        );
-      } else if (force || !dataMap.get(id)) {
+        void readLinkUnlessListed(stateKey, id, read);
+      } else if (force || !mutual) {
         read();
       }
-    }, [byEntityType, byId, entityType, id, opts, dataMap, stateKey, takeForce]);
+    }, [byEntityType, byId, entityType, id, opts, mutual, stateKey, takeForce]);
 
     return {
-      mutual: dataMap.get(id) as Mutual<B, T>,
+      mutual,
       isLoading,
       error,
       requestKey,
@@ -4007,12 +4149,18 @@ const initCoreActions = (
         );
         const removed =
           isLive && getLinkChanges(key)?.get(mutual.entityId)?.linked === false;
-        if (removed || state.mutual[key]?.dataMap.has(mutual.entityId)) return;
-        state.mutual[key] ??= { dataMap: new Map() };
-        state.mutual[key].dataMap.set(
-          mutual.entityId,
-          isLive ? withNewestData(entityType, mutual) : mutual,
-        );
+        if (removed || readRef.mutual(key, mutual.entityId).isHeld(state)) {
+          return;
+        }
+        // On its own, as getMutual keeps it.
+        state.mutual[aloneKey(key, mutual.entityId)] = {
+          dataMap: new Map([
+            [
+              mutual.entityId,
+              isLive ? withNewestData(entityType, mutual) : mutual,
+            ],
+          ]),
+        };
         putMutualEntity(mutual);
         return;
       }
@@ -4111,9 +4259,8 @@ const initCoreActions = (
     if (read.type === 'mutual') {
       const { byEntityType, byEntityId, entityType, mutual } = read;
       const key = getMutualStateKey(byEntityType, byEntityId, entityType);
-      if (!state.mutual[key]?.dataMap.has(mutual.entityId)) {
-        noteRead(readRef.mutual(key, mutual.entityId), readAt);
-      }
+      const ref = readRef.mutual(key, mutual.entityId);
+      if (!ref.isHeld(state)) noteRead(ref, readAt);
     }
     if (read.type === 'mutuals') {
       const { limit, params, noData } = read.options;

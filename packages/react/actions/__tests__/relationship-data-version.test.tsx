@@ -118,7 +118,11 @@ const makeHarness = () => {
   };
   const cachedName = () =>
     store.getState().entity[TEAM]?.dataMap.get('t1')?.data.name;
-  const listed = () => store.getState().mutual[listKey]?.dataMap.get('t1');
+  // The link as useMutual shows it: the list's copy, or the link's own slot
+  // when it was read on its own and the list doesn't hold it.
+  const listed = () =>
+    store.getState().mutual[listKey]?.dataMap.get('t1') ??
+    store.getState().mutual[`${listKey}/t1`]?.dataMap.get('t1');
   // Read through useMutuals, refetched once its first read is done.
   const list = async (record: Mutual) => {
     mutualService.listEntitiesByEntity.mockResolvedValue({
