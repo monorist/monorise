@@ -524,27 +524,35 @@ export class MonoriseCore {
       this.websocket.route('$disconnect', disconnectHandler.arn);
       this.websocket.route('$default', defaultHandler.arn);
 
-      // Where Lambda records a stream batch it gave up broadcasting.
+      // Where Lambda records a stream batch it gave up broadcasting. A
+      // message names only the part of the stream, and nothing replays it,
+      // so it isn't kept long.
       const broadcastDlq = new sst.aws.Queue(`${id}-ws-broadcast-dlq`, {
-        transform: { queue: { name: `${namePrefix}-ws-broadcast-dlq` } },
+        transform: {
+          queue: {
+            name: `${namePrefix}-ws-broadcast-dlq`,
+            messageRetentionSeconds: 24 * 60 * 60,
+          },
+        },
       });
 
-      // A message here is a change live connections never got.
+      // A message here is a change live connections never got. The alarm
+      // counts the messages sent, not those in the queue: nobody empties
+      // it, so it clears a minute later, ready for the next one.
       if (alarms) {
         new aws.cloudwatch.MetricAlarm(`${id}-ws-broadcast-dlq-alarm`, {
           name: `${namePrefix}-ws-broadcast-dlq-alarm`,
           namespace: 'AWS/SQS',
-          metricName: 'ApproximateNumberOfMessagesVisible',
+          metricName: 'NumberOfMessagesSent',
           dimensions: { QueueName: broadcastDlq.nodes.queue.name },
           statistic: 'Sum',
           period: 60,
           evaluationPeriods: 1,
           threshold: 1,
           comparisonOperator: 'GreaterThanOrEqualToThreshold',
-          // As in QFunction: a queue that isn't reporting may still hold messages.
-          treatMissingData: 'ignore',
+          treatMissingData: 'notBreaching',
           alarmDescription:
-            'Alarm when the WebSocket broadcast could not send a change after retrying it.',
+            'Alarm when the WebSocket broadcast gave up on a change: open connections did not get it.',
           alarmActions: [this.alarmTopic.arn],
           okActions: [this.alarmTopic.arn],
         });
@@ -581,18 +589,20 @@ export class MonoriseCore {
             ],
           }),
           transform: {
-            // As the replicator's: the handler reports a record that failed
-            // because AWS or the network did, and Lambda runs it again.
+            // The handler reports a record that failed because AWS or the
+            // network did, and Lambda runs it again, as for the replicator.
             eventSourceMapping: {
               startingPosition: 'LATEST',
               // Lambda reads the handler's batchItemFailures only with this;
               // without it, a failed record counts as delivered.
               functionResponseTypes: ['ReportBatchItemFailures'],
               bisectBatchOnFunctionError: true,
-              // Rides out a DynamoDB error that outlasts the client's own
-              // retries. A record that keeps failing holds up its shard's
-              // broadcasts until these run out, then goes to the DLQ.
-              maximumRetryAttempts: 10,
+              // Fewer than the replicator's, and not past 5 minutes: a record
+              // that keeps failing holds up every broadcast on its shard
+              // (most of a small table's), and each run sends the records
+              // after it again. Then it goes to the DLQ.
+              maximumRetryAttempts: 3,
+              maximumRecordAgeInSeconds: 300,
               destinationConfig: {
                 onFailure: { destinationArn: broadcastDlq.arn },
               },

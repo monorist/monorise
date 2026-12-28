@@ -176,7 +176,7 @@ describe("MonoriseCore's WebSocket broadcast", () => {
 
   // A change the function couldn't send after its client's retries was
   // logged and dropped, for every connection.
-  it('has Lambda retry the records the handler reports as failed, as the replicator does', () => {
+  it('has Lambda retry the records the handler reports as failed, briefly', () => {
     withWebSocket();
     const { fn, args } = subscription();
     const mapping = args.transform.eventSourceMapping;
@@ -184,37 +184,70 @@ describe("MonoriseCore's WebSocket broadcast", () => {
     // Without it Lambda ignores batchItemFailures and skips those records.
     expect(mapping.functionResponseTypes).toEqual(['ReportBatchItemFailures']);
     expect(mapping.bisectBatchOnFunctionError).toBe(true);
-    expect(mapping.maximumRetryAttempts).toBe(10);
+    // A stuck record holds up its shard's broadcasts, so not for long.
+    expect(mapping.maximumRetryAttempts).toBe(3);
+    expect(mapping.maximumRecordAgeInSeconds).toBe(300);
     expect(`${mapping.destinationConfig.onFailure.destinationArn}`).toBe(
       'sst.aws.Queue:core-ws-broadcast-dlq.arn',
     );
     expect(mapping.startingPosition).toBe('LATEST');
     // Lambda needs to send to the queue.
-    expect(fn.link.map(String)).toContain('sst.aws.Queue:core-ws-broadcast-dlq');
+    expect(fn.link.map(String)).toContain(
+      'sst.aws.Queue:core-ws-broadcast-dlq',
+    );
     const queue = made.find((m) => m.name === 'core-ws-broadcast-dlq');
-    expect(queue?.args.transform.queue.name).toBe('shop-dev-core-ws-broadcast-dlq');
+    expect(queue?.args.transform.queue).toEqual({
+      name: 'shop-dev-core-ws-broadcast-dlq',
+      // Nothing replays a message, so it's kept a day, not SQS's 4.
+      messageRetentionSeconds: 86400,
+    });
   });
 
-  it('alarms on its dead-letter queue, unless alarms are off', () => {
+  it("leaves the replicator's retries as they are", () => {
+    withWebSocket();
+    const call = calls.find((c) => c.args[0] === 'core-core-replicator');
+    const mapping = call?.args[2].transform.eventSourceMapping;
+    expect(mapping.maximumRetryAttempts).toBe(10);
+    expect(mapping).not.toHaveProperty('maximumRecordAgeInSeconds');
+  });
+
+  // Nobody empties the queue, so an alarm on the messages in it would stay
+  // on, and say nothing of the next change dropped.
+  it('alarms on each message sent to its dead-letter queue, and clears after', () => {
     withWebSocket();
     const alarm = made.find(
       (m) => m.args?.name === 'shop-dev-core-ws-broadcast-dlq-alarm',
     );
+    expect(alarm?.args).toMatchObject({
+      namespace: 'AWS/SQS',
+      metricName: 'NumberOfMessagesSent',
+      statistic: 'Sum',
+      period: 60,
+      evaluationPeriods: 1,
+      threshold: 1,
+      comparisonOperator: 'GreaterThanOrEqualToThreshold',
+      treatMissingData: 'notBreaching',
+    });
     expect(`${alarm?.args.dimensions.QueueName}`).toBe(
       'sst.aws.Queue:core-ws-broadcast-dlq.nodes.queue.name',
     );
-    expect(alarm?.args.threshold).toBe(1);
+    expect(alarm?.args.okActions.map(String)).toEqual(
+      alarm?.args.alarmActions.map(String),
+    );
+  });
 
-    made = [];
+  it('has no alarm with `alarms: false`', () => {
     withWebSocket({ alarms: false });
-    expect(
-      made.filter((m) => m.kind === 'aws.cloudwatch.MetricAlarm'),
-    ).toEqual([]);
+    expect(made.filter((m) => m.kind === 'aws.cloudwatch.MetricAlarm')).toEqual(
+      [],
+    );
   });
 
   it('makes no broadcast queue without WebSocket', () => {
     new MonoriseCore('core');
-    expect(made.find((m) => m.name === 'core-ws-broadcast-dlq')).toBeUndefined();
+    expect(
+      made.find((m) => m.name === 'core-ws-broadcast-dlq'),
+    ).toBeUndefined();
   });
 });
 

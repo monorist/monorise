@@ -234,4 +234,29 @@ describe('a broadcast that fails', () => {
     expect(await run(repo(), batch)).toEqual({ batchItemFailures: [] });
     expect(sentTo()).toEqual(['conn-1', 'conn-2', 'conn-3']);
   });
+
+  // The batch caches each type's feed notes. A failed read stayed cached,
+  // so every later record of that type failed without reading again.
+  it("reads a type's feed notes again for the next record after a read fails", async () => {
+    const wsRepo = repo();
+    wsRepo.queryFeedEntityTypes
+      .mockRejectedValueOnce(
+        new ProvisionedThroughputExceededException({
+          message: 'Throughput exceeded',
+          $metadata: { httpStatusCode: 400 },
+        }),
+      )
+      .mockResolvedValue(['student']);
+    wsRepo.queryFeedSubscriptions.mockImplementation(
+      async (_: string, entityId: string) => [
+        { connectionId: `feed-${entityId}` },
+      ],
+    );
+
+    const result = await run(wsRepo, batch.slice(0, 2));
+
+    expect(result).toEqual({ batchItemFailures: [{ itemIdentifier: '101' }] });
+    expect(wsRepo.queryFeedEntityTypes).toHaveBeenCalledTimes(2);
+    expect(sentTo()).toEqual(['conn-1', 'conn-2', 'feed-s2']);
+  });
 });

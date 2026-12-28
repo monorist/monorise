@@ -922,8 +922,15 @@ export async function broadcastToFeedSubscribers(
 ): Promise<void> {
   let noted = feedEntityTypes.get(changedEntityType);
   if (!noted) {
-    noted = wsRepo.queryFeedEntityTypes(changedEntityType);
-    feedEntityTypes.set(changedEntityType, noted);
+    const reading = wsRepo.queryFeedEntityTypes(changedEntityType);
+    noted = reading;
+    feedEntityTypes.set(changedEntityType, reading);
+    // A read that fails is read again by the next record, not failed with it.
+    reading.catch(() => {
+      if (feedEntityTypes.get(changedEntityType) === reading) {
+        feedEntityTypes.delete(changedEntityType);
+      }
+    });
   }
   const feedTypes = await noted;
   if (!feedTypes.length) return;
