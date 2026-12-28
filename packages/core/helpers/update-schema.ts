@@ -7,7 +7,7 @@ import type { z } from 'zod';
  * ZodObject per schema rather than rebuilding one per request. WeakMap (not
  * Map) so a config discarded by a test suite can still be collected.
  */
-const partialCache = new WeakMap<object, z.AnyZodObject>();
+const partialCache = new WeakMap<object, z.ZodObject>();
 
 // Keyed on the schema object so the warning below fires once per offending
 // config rather than once per request. WeakMap-backed for the same reason
@@ -41,9 +41,9 @@ const warnedNonPartialable = new WeakSet<object>();
  * has no business silently reappearing in a patch and clobbering the stored
  * value of a field the caller never mentioned.
  */
-export const toPartialUpdateSchema = <T extends z.AnyZodObject>(
+export const toPartialUpdateSchema = <T extends z.ZodObject>(
   schema: T,
-): z.AnyZodObject => {
+): z.ZodObject => {
   const cached = partialCache.get(schema);
   if (cached) return cached;
 

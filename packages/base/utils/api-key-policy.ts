@@ -1,4 +1,4 @@
-import type { z } from 'zod';
+import type * as z from 'zod';
 import type {
   ApiKeyAccessLevel,
   ApiKeyEntityGrant,
@@ -258,18 +258,18 @@ export const compileApiKeyPolicy = (
  * entity type.
  */
 export type ApiKeyPolicyEntityConfig = {
-  baseSchema: z.AnyZodObject;
-  createSchema?: z.AnyZodObject;
+  baseSchema: z.ZodObject;
+  createSchema?: z.ZodObject;
   tags?: { name: string }[];
   mutual?: {
-    mutualSchema?: z.AnyZodObject;
-    createMutualSchema?: z.AnyZodObject;
+    mutualSchema?: z.ZodObject;
+    createMutualSchema?: z.ZodObject;
     mutualFields?: Record<
       string,
       {
         entityType: string | Entity;
         mutual?: {
-          mutualDataSchema?: z.AnyZodObject;
+          mutualDataSchema?: z.ZodObject;
           asEntity?: { name: string | Entity };
         };
       }

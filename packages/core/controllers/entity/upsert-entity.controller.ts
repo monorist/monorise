@@ -18,7 +18,7 @@ import { jsonBody } from '../json-body';
 type EntityConfigOf = ReturnType<typeof createEntityConfig>;
 
 // Built once per entity config, as finalSchema is.
-const storedSchemas = new WeakMap<object, z.AnyZodObject>();
+const storedSchemas = new WeakMap<object, z.ZodObject>();
 const overwriteFinalSchemas = new WeakMap<object, z.ZodTypeAny>();
 
 /**
@@ -32,7 +32,7 @@ const overwriteFinalSchemas = new WeakMap<object, z.ZodTypeAny>();
  * over the stored value. The finalSchema parse still requires the ones
  * `baseSchema` requires.
  */
-const storedSchema = (config: EntityConfigOf): z.AnyZodObject => {
+const storedSchema = (config: EntityConfigOf): z.ZodObject => {
   const { baseSchema, createSchema } = config;
   if (!createSchema) return baseSchema;
   let schema = storedSchemas.get(config);

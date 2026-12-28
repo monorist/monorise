@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import * as z from 'zod';
 import type {
   // Named here so the declaration emitted for createEntityConfig's return
   // type can refer to them.
@@ -29,10 +29,10 @@ import { validateSearchSettings } from './search';
  * taking precedence on overlap, since it's the stricter one) keeps every
  * mutual field in play while still enforcing the create-only requirement.
  */
-function resolveEffectiveMutualSchema<M extends z.AnyZodObject | undefined>(
+function resolveEffectiveMutualSchema<M extends z.ZodObject | undefined>(
   mutualSchema: M,
-  createMutualSchema?: z.AnyZodObject,
-): M extends z.AnyZodObject ? z.AnyZodObject : z.AnyZodObject | undefined {
+  createMutualSchema?: z.ZodObject,
+): M extends z.ZodObject ? z.ZodObject : z.ZodObject | undefined {
   if (!createMutualSchema) return mutualSchema as any;
   if (!mutualSchema) return createMutualSchema as any;
 
@@ -46,10 +46,10 @@ function makeSchema<
   M extends z.ZodRawShape,
   CO extends z.ZodObject<C> | undefined = undefined,
   MO extends z.ZodObject<M> | undefined = undefined,
-  CMO extends z.AnyZodObject | undefined = undefined,
+  CMO extends z.ZodObject | undefined = undefined,
 >(
   config: MonoriseEntityConfig<T, B, C, M, CO, MO, CMO>,
-  effectiveMutualSchema: z.AnyZodObject | undefined,
+  effectiveMutualSchema: z.ZodObject | undefined,
 ) {
   const { baseSchema, createSchema, effect } = config;
 
@@ -60,11 +60,11 @@ function makeSchema<
   // fields are never stored, so a required createMutualSchema field must
   // stay optional here; only the create-path runtime validation is allowed
   // to be strict.
-  type FinalSchemaType = CO extends z.AnyZodObject
-    ? MO extends z.AnyZodObject
+  type FinalSchemaType = CO extends z.ZodObject
+    ? MO extends z.ZodObject
       ? z.ZodObject<B & CO['shape'] & MO['shape']>
       : z.ZodObject<B & CO['shape']>
-    : MO extends z.AnyZodObject
+    : MO extends z.ZodObject
       ? z.ZodObject<B & MO['shape']>
       : z.ZodObject<B>;
 
@@ -75,7 +75,7 @@ function makeSchema<
   }) as FinalSchemaType;
 
   if (effect) {
-    return effect(finalSchema) as z.ZodEffects<FinalSchemaType>;
+    return effect(finalSchema) as unknown as FinalSchemaType;
   }
 
   return finalSchema;
@@ -88,7 +88,7 @@ const createEntityConfig = <
   M extends z.ZodRawShape,
   CO extends z.ZodObject<C> | undefined = undefined,
   MO extends z.ZodObject<M> | undefined = undefined,
-  CMO extends z.AnyZodObject | undefined = undefined,
+  CMO extends z.ZodObject | undefined = undefined,
   AA = Record<string, ConditionArgsSchema>,
   UA = Record<string, ConditionArgsSchema>,
 >(

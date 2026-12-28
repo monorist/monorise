@@ -1,4 +1,4 @@
-import type { z } from 'zod';
+import type * as z from 'zod';
 import type { createEntityConfig } from '../utils';
 import type {
   AdjustmentConditions,
@@ -189,7 +189,7 @@ export interface MonoriseEntityConfig<
   M extends z.ZodRawShape = z.ZodRawShape,
   CO extends z.ZodObject<C> | undefined = undefined,
   MO extends z.ZodObject<M> | undefined = undefined,
-  CMO extends z.AnyZodObject | undefined = undefined,
+  CMO extends z.ZodObject | undefined = undefined,
   // Each named condition's `args` schema, inferred from the config so a
   // condition's `where` gets its args typed.
   AA = Record<string, ConditionArgsSchema>,
@@ -368,7 +368,7 @@ export interface MonoriseEntityConfig<
    */
   effect?: (
     schema: z.ZodObject<z.ZodRawShape>,
-  ) => z.ZodEffects<z.ZodObject<z.ZodRawShape>>;
+  ) => z.ZodObject<z.ZodRawShape>;
 
   /**
    * @description (Optional) Use tags to create additional access patterns for the entity.
