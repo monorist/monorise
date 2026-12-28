@@ -342,7 +342,15 @@ const config = createEntityConfig({
 
 `processor` is called again on every update/upsert, using the entity's data as it will be *after* the update is applied — so a sliding-expiration TTL (e.g. extending a session on activity) works out of the box. If `processor` returns `undefined` on an update, any existing `expiresAt` is left untouched rather than cleared.
 
+A transaction's `createEntity` and `updateEntity` work the same way: a create stores the expiry on the entity and on every copy written with it, and an update recomputes it from the stored data merged with the change. An adjustment doesn't call `processor`, on its own or in a transaction, so it leaves `expiresAt` as it is, even when it changes a field `processor` reads.
+
+An entity created in a transaction by an earlier Core has no `expiresAt`, so it never expires, and an update in a transaction didn't recompute it. Nothing backfills these entities. To give one its expiry, update it: any update calls `processor`. Or delete it. When DynamoDB deletes an expired entity, its copies, such as its list and unique-value rows, are deleted with it.
+
 Internally, this always writes to an `expiresAt` attribute — the same attribute name the DynamoDB table's TTL is configured on (see [SST SDK](/sst)), so there's nothing else to wire up.
+
+The entity's copies carry the same `expiresAt`: its list row, its unique-value rows, its email row and its search rows. DynamoDB deletes each of them by its own `expiresAt`, so when an update moves the expiry, the replication processor moves it on every copy, in the same write that copies the new data. An update that moves the expiry later therefore keeps the entity in lists, keeps its unique values and email claimed, and keeps it findable by search for as long as the entity lives. Until the replication processor has run, usually within seconds, the copies still hold the old expiry. The entity's rows under related entities and its tag rows don't carry its expiry; they're deleted when the entity's removal is replicated.
+
+Earlier versions of Core copied only the data, so a copy kept the expiry it was written with. Such a copy gets the entity's current expiry the next time the entity is updated; nothing backfills it before then. An update only refreshes copies that still exist, so a copy that DynamoDB has already deleted isn't written again.
 
 ## Transactional writes
 

@@ -46,6 +46,16 @@ const transactionConflict = (err: TransactionCanceledException) =>
       )
     : undefined;
 
+// Of `fields`, those whose old value can have a UNIQUE# row to release: a
+// string, the only value one is written for. A field the entity had no
+// value for, or a null, has none, and a Delete of `UNIQUE#<field>#undefined`
+// would write a key that every such update of the type shares.
+const releasable = (
+  fields: string[],
+  previousValues: Record<string, unknown>,
+): string[] =>
+  fields.filter((field) => typeof previousValues[field] === 'string');
+
 export class Entity<T extends EntityType> extends Item {
   public fullId: string;
 
@@ -156,9 +166,9 @@ export class EntityRepository extends Repository {
    * Computes the `expiresAt` Date for an entity via its `ttl.processor` config, if any.
    * When `mergeWithExisting` is true, the processor receives the previous entity's data
    * merged with `incomingData` (falls back to `incomingData` alone if no previous entity
-   * exists yet, eg. an upsert-as-create).
+   * exists yet, eg. an upsert-as-create). Transactions use it too.
    */
-  private async computeExpiresAt<T extends EntityType>(
+  async computeExpiresAt<T extends EntityType>(
     entityType: T,
     entityId: string,
     incomingData: Partial<EntitySchemaMap[T]>,
@@ -757,7 +767,8 @@ export class EntityRepository extends Repository {
   /**
    * The main row's Update, then a Put claiming each new unique value, in
    * `previousUniqueFieldValues` key order, then a Delete releasing the old
-   * value of each field in `releaseFields`.
+   * value of each field in `releaseFields` whose old value is a string. A
+   * field set for the first time, or over a null, has no old row: no Delete.
    *
    * A Delete only goes through when the old value's row is this entity's or
    * already gone. An entity can hold a value without owning its row: one that
@@ -767,7 +778,7 @@ export class EntityRepository extends Repository {
   updateEntityTransactItems<T extends EntityType>(
     entity: Entity<T>,
     updateParams: UpdateItemCommandInput,
-    previousUniqueFieldValues: Record<string, string>,
+    previousUniqueFieldValues: Record<string, unknown>,
     previousEntity: Entity<T>,
     expiresAt?: Date,
     releaseFields: string[] = Object.keys(previousUniqueFieldValues),
@@ -816,7 +827,7 @@ export class EntityRepository extends Repository {
       });
     }
 
-    for (const field of releaseFields) {
+    for (const field of releasable(releaseFields, previousUniqueFieldValues)) {
       transactItems.push({
         Delete: {
           TableName: this.TABLE_NAME,
@@ -1002,7 +1013,7 @@ export class EntityRepository extends Repository {
       );
 
       let updatedUniqueFields: string[] = [];
-      let previousUniqueFieldValues: Record<string, string> = {};
+      let previousUniqueFieldValues: Record<string, unknown> = {};
 
       if (hasUniqueFields && previousEntity) {
         // check if any of the unique fields has changed
@@ -1047,7 +1058,13 @@ export class EntityRepository extends Repository {
               ? new Date(previousEntity.expiresAt * 1000)
               : undefined);
 
-          let releaseFields = updatedUniqueFields;
+          // Only old values that can have a row. The transaction has a Delete for
+          // each of these and no other, so the reasons after the Puts line up
+          // with this list.
+          let releaseFields = releasable(
+            updatedUniqueFields,
+            previousUniqueFieldValues,
+          );
           // Each retry releases at least one value fewer, so this ends.
           for (;;) {
             const TransactItems = this.updateEntityTransactItems(
@@ -1337,6 +1354,25 @@ export class EntityRepository extends Repository {
           SK: { S: entityType as unknown as string },
         })),
     ];
+  }
+
+  /**
+   * For a type with email login, the key of the entity's email row by the
+   * email in `data`. The row keeps its key when the email changes, so the
+   * key may name no row: write it only under a condition that needs one.
+   */
+  emailCopyKey(
+    entityType: EntityType,
+    entityId: string,
+    data: Record<string, unknown> = {},
+  ): Record<string, AttributeValue> | undefined {
+    if (
+      !this.EmailAuthEnabledEntities.includes(entityType) ||
+      typeof data.email !== 'string'
+    ) {
+      return undefined;
+    }
+    return new Entity(entityType, entityId, data).emailKeys;
   }
 
   /**
