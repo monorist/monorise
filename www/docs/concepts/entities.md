@@ -342,6 +342,10 @@ const config = createEntityConfig({
 
 `processor` is called again on every update/upsert, using the entity's data as it will be *after* the update is applied — so a sliding-expiration TTL (e.g. extending a session on activity) works out of the box. If `processor` returns `undefined` on an update, any existing `expiresAt` is left untouched rather than cleared.
 
+A transaction's `createEntity` and `updateEntity` work the same way: a create stores the expiry on the entity and on every copy written with it, and an update recomputes it from the stored data merged with the change. An adjustment doesn't call `processor`, on its own or in a transaction, so it leaves `expiresAt` as it is, even when it changes a field `processor` reads.
+
+An entity created in a transaction by an earlier Core has no `expiresAt`, so it never expires, and an update in a transaction didn't recompute it. Nothing backfills these entities. To give one its expiry, update it: any update calls `processor`. Or delete it. When DynamoDB deletes an expired entity, its copies, such as its list and unique-value rows, are deleted with it.
+
 Internally, this always writes to an `expiresAt` attribute — the same attribute name the DynamoDB table's TTL is configured on (see [SST SDK](/sst)), so there's nothing else to wire up.
 
 ## Transactional writes

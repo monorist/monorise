@@ -166,9 +166,9 @@ export class EntityRepository extends Repository {
    * Computes the `expiresAt` Date for an entity via its `ttl.processor` config, if any.
    * When `mergeWithExisting` is true, the processor receives the previous entity's data
    * merged with `incomingData` (falls back to `incomingData` alone if no previous entity
-   * exists yet, eg. an upsert-as-create).
+   * exists yet, eg. an upsert-as-create). Transactions use it too.
    */
-  private async computeExpiresAt<T extends EntityType>(
+  async computeExpiresAt<T extends EntityType>(
     entityType: T,
     entityId: string,
     incomingData: Partial<EntitySchemaMap[T]>,

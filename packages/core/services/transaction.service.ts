@@ -870,12 +870,25 @@ export class TransactionService {
     ) as EntitySchemaMap[EntityType];
 
     const currentDatetime = new Date();
+    const entityId = op.entityId || ulid();
+    // As a plain create: the entity and every copy written with it carry the
+    // expiry its type's ttl.processor gives it.
+    const expiresAt = config.ttl?.processor
+      ? await this.entityRepository.computeExpiresAt(
+          op.entityType,
+          entityId,
+          parsedPayload,
+          currentDatetime.toISOString(),
+          { mergeWithExisting: false },
+        )
+      : undefined;
     const entity = new Entity(
       op.entityType,
-      op.entityId || ulid(),
+      entityId,
       parsedPayload,
       currentDatetime,
       currentDatetime,
+      expiresAt,
     );
 
     // Extract unique field values
@@ -945,9 +958,54 @@ export class TransactionService {
     const currentDatetime = stampAfter(
       stampFloors?.get(new Entity(op.entityType, op.entityId).pk),
     );
+
+    // The stored entity, read once if the expiry or the condition needs it.
+    // Strongly consistent for a type with ttl, so a read just after the
+    // entity's create finds it: the expiry is computed from the whole entity.
+    const hasTtl = !!config.ttl?.processor;
+    let storedEntity: Promise<Entity<EntityType>> | undefined;
+    const readStoredEntity = () => {
+      storedEntity ??= hasTtl
+        ? this.entityRepository.getEntity(op.entityType, op.entityId, {
+            consistentRead: true,
+          })
+        : this.entityRepository.getEntity(op.entityType, op.entityId);
+      return storedEntity;
+    };
+
+    // As a plain update: the processor gets the stored data merged with the
+    // change. Undefined leaves the stored expiry as it is.
+    let expiresAt: Date | undefined;
+    if (hasTtl) {
+      const previousEntity = await readStoredEntity().catch((err) => {
+        if (
+          err instanceof StandardError &&
+          err.code === StandardErrorCode.ENTITY_IS_UNDEFINED
+        ) {
+          return undefined;
+        }
+        throw err;
+      });
+      // Not found: no expiry from the change alone, which could miss fields
+      // the processor reads. The stored expiry stays, and the write's
+      // condition refuses an entity that isn't there.
+      if (previousEntity) {
+        expiresAt = await this.entityRepository.computeExpiresAt(
+          op.entityType,
+          op.entityId,
+          parsedPayload,
+          currentDatetime,
+          { mergeWithExisting: true, previousEntity },
+        );
+      }
+    }
+
     const toUpdateExpressions = this.entityRepository.toUpdate({
       updatedAt: currentDatetime,
       data: parsedPayload,
+      ...(expiresAt && {
+        expiresAt: Math.floor(expiresAt.getTime() / 1000),
+      }),
     });
 
     // Resolve condition if provided
@@ -972,13 +1030,7 @@ export class TransactionService {
       conditionOpts = await resolveUpdateCondition({
         condition: op.condition,
         conditions: updateConditions,
-        getEntityData: async () => {
-          const entity = await this.entityRepository.getEntity(
-            op.entityType,
-            op.entityId,
-          );
-          return entity?.data ?? {};
-        },
+        getEntityData: async () => (await readStoredEntity())?.data ?? {},
       });
     }
 
