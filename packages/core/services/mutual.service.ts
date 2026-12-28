@@ -74,10 +74,14 @@ type CreateMutualParams<
   };
 };
 
-/** An entity a transaction creates: its data, and the stamp it's created with. */
+/**
+ * An entity a transaction creates: its data, the stamp it's created with, and
+ * its createdAt, which a link to it keeps.
+ */
 export type EntityInTransaction = {
   data: Record<string, unknown>;
   updatedAt?: string;
+  createdAt?: string;
 };
 
 export const entityInTransactionKey = (
@@ -233,8 +237,6 @@ export class MutualService {
     // The link keeps each entity's createdAt as read here. A lagging read can
     // return an entity deleted from under the id; the check after the write,
     // which reads both strongly consistently, corrects it (refreshNewLinks).
-    // An entity this transaction creates has none here: its link then counts
-    // as the entity's, as one made before links kept it.
     const readEntity = async (
       type: EntityType,
       id: string,

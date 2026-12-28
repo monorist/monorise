@@ -202,11 +202,10 @@ export const handler =
           // The entity's createdAt tells its links from those of an entity
           // deleted from under its id. An eventually consistent read can lag
           // behind such a delete and the new create, so the entity is read
-          // again, strongly consistently, when a decision rests on its
-          // createdAt: a link would count as stale, or a new link, which
-          // keeps it, is written. Otherwise the first read does.
+          // again, strongly consistently, before a link counts as stale. A
+          // new link keeps the createdAt read here; the check after it's
+          // written (refreshNewLinks) reads strongly and corrects it.
           const newMutualIds = new Set(mutualIds ?? []);
-          const listedIds = new Set(mutuals.items.map((link) => link.entityId));
           const differsFrom =
             (createdAt?: string) => (link: { byEntityCreatedAt?: string }) =>
               link.byEntityCreatedAt !== undefined &&
@@ -214,10 +213,7 @@ export const handler =
               link.byEntityCreatedAt !== createdAt;
           const byEntity =
             firstRead instanceof EntityGone ||
-            !(
-              mutuals.items.some(differsFrom(firstRead.createdAt)) ||
-              [...newMutualIds].some((id) => !listedIds.has(id))
-            )
+            !mutuals.items.some(differsFrom(firstRead.createdAt))
               ? firstRead
               : await readEntity(byEntityType, byEntityId, [
                   { consistentRead: true },
@@ -272,10 +268,7 @@ export const handler =
           // with the full schema: the value the create hook wires an
           // `asEntity` projection's own relationships from.
           const newLinkData = async (id: string) => {
-            // Strongly consistent, as the new link keeps its createdAt.
-            const entity = await readEntity(entityType, id, [
-              { consistentRead: true },
-            ]).catch(warnIfGone);
+            const entity = await readEntity(entityType, id).catch(warnIfGone);
             const processedMutualData = mutualDataProcessor(
               mutualIds,
               new Mutual(

@@ -683,7 +683,9 @@ export class MutualRepository extends Repository {
    * Sets the createdAt a new link keeps of each entity: `byEntity` for the
    * entity it's made by, `entity` for the other. Each goes on the row under
    * that entity as `byEntityCreatedAt`, and on the row under the other as
-   * `entityCreatedAt`. A row that is no longer this link's is left alone.
+   * `entityCreatedAt`; the relationship's own item holds them as the row
+   * under `byEntity` does. An item that is no longer this link's is left
+   * alone.
    */
   async restampLink<
     B extends Entity,
@@ -694,6 +696,11 @@ export class MutualRepository extends Repository {
     createdAt: { byEntity?: string; entity?: string },
   ): Promise<void> {
     const rows = [
+      {
+        Key: link.mainKeys(),
+        own: createdAt.byEntity,
+        other: createdAt.entity,
+      },
       {
         Key: { PK: { S: link.byFullEntityId }, SK: { S: link.fullEntityId } },
         own: createdAt.byEntity,

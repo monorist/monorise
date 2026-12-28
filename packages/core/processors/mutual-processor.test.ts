@@ -220,9 +220,12 @@ function buildContainer(
         data,
         mutualData,
         createdAt: opts?.createAndUpdateDatetime?.toISOString(),
+        byEntityCreatedAt: opts?.byEntityCreatedAt,
+        entityCreatedAt: opts?.entityCreatedAt,
       }),
     ),
     refreshCopy: vi.fn().mockResolvedValue(undefined),
+    restampLink: vi.fn().mockResolvedValue(undefined),
     removeLink: vi.fn().mockResolvedValue(undefined),
     updateMutual: vi.fn().mockResolvedValue(undefined),
   };
@@ -1272,6 +1275,22 @@ describe("mutual-processor handler — an entity created again under a deleted e
     ).toEqual([]);
   });
 
+  // As before links kept the createdAt: each entity read eventually
+  // consistently, and strongly consistently once after the write.
+  it('reads as before when it adds a link', async () => {
+    const getEntity = vi.fn().mockResolvedValue({ data: {}, createdAt });
+    const { container, mutualRepository } = setUp({}, getEntity);
+    mutualRepository.listEntitiesByEntity.mockResolvedValue({ items: [] });
+
+    expect((await run(container, ['course-1'])).batchItemFailures).toEqual([]);
+    expect(mutualRepository.createMutual).toHaveBeenCalledTimes(1);
+    const strong = getEntity.mock.calls.filter(
+      ([, , opts]) => opts?.consistentRead,
+    );
+    expect(strong).toHaveLength(2);
+    expect(getEntity.mock.calls).toHaveLength(4);
+  });
+
   // Right after the delete and the new create, a lagging copy of the
   // entity can still be the deleted one.
   describe('when an eventually consistent read returns the deleted entity', () => {
@@ -1288,7 +1307,7 @@ describe("mutual-processor handler — an entity created again under a deleted e
       );
     const live = { mutualId: 'live-link', byEntityCreatedAt: createdAt };
 
-    it('keeps a live link, and gives a new one the createdAt of the entity there now', async () => {
+    it('keeps a live link, and corrects the createdAt a new one kept', async () => {
       const { container, mutualRepository } = setUp(live, lagging());
 
       expect(
@@ -1297,10 +1316,17 @@ describe("mutual-processor handler — an entity created again under a deleted e
       expect(mutualRepository.createMutual).toHaveBeenCalledTimes(1);
       const [call] = mutualRepository.createMutual.mock.calls;
       expect(call[4]).toBe('course-2');
+      // The entity was read again to judge the live link; the new link's
+      // target wasn't, so the check after the write corrects it.
       expect(call[7]).toMatchObject({
         byEntityCreatedAt: createdAt,
-        entityCreatedAt: createdAt,
+        entityCreatedAt: before,
         replacesMutualId: undefined,
+      });
+      expect(mutualRepository.restampLink).toHaveBeenCalledTimes(1);
+      expect(mutualRepository.restampLink.mock.calls[0][1]).toEqual({
+        byEntity: undefined,
+        entity: createdAt,
       });
     });
 

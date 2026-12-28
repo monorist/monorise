@@ -377,6 +377,11 @@ describe('an entity created again under the id of a removed one', () => {
           })
         : found;
     }) as never);
+    // The correction is tried again after a failure.
+    const restampLink = vi
+      .spyOn(container.mutualRepository, 'restampLink')
+      .mockRejectedValueOnce(new Error('throttled'));
+    let restamps = 0;
     try {
       await container.mutualService.createMutual({
         byEntityType: PRODUCT,
@@ -385,15 +390,55 @@ describe('an entity created again under the id of a removed one', () => {
         entityId: 'm10',
         mutualPayload: {},
       } as never);
+      restamps = restampLink.mock.calls.length;
     } finally {
       getEntity.mockRestore();
+      restampLink.mockRestore();
     }
+    expect(restamps).toBe(2);
 
-    expect(
-      (await get(key('product#p10', pkOf('m10'))))?.entityCreatedAt?.S,
-    ).toBe(entity.createdAt);
+    const link = await get(key('product#p10', pkOf('m10')));
+    expect(link?.entityCreatedAt?.S).toBe(entity.createdAt);
     expect(
       (await get(key(pkOf('m10'), 'product#p10')))?.byEntityCreatedAt?.S,
     ).toBe(entity.createdAt);
+    // The relationship's own item agrees.
+    expect(
+      (await get(key(`MUTUAL#${link?.mutualId?.S}`, '#METADATA#')))
+        ?.entityCreatedAt?.S,
+    ).toBe(entity.createdAt);
+  });
+
+  it('keeps the createdAt of an entity created in the same transaction as its link', async () => {
+    await container.entityRepository.createEntity(
+      PRODUCT,
+      { name: 'p11' } as never,
+      'p11',
+    );
+    await container.transactionService.executeTransaction([
+      {
+        operation: 'createEntity',
+        entityType: MEMBER,
+        entityId: 'm11',
+        payload: { name: 'ida' },
+      },
+      {
+        operation: 'createMutual',
+        byEntityType: PRODUCT,
+        byEntityId: 'p11',
+        entityType: MEMBER,
+        entityId: 'm11',
+        payload: {},
+      },
+    ] as never);
+
+    const createdAt = (await get(mainKey('m11')))?.createdAt?.S;
+    expect(createdAt).toBeDefined();
+    expect(
+      (await get(key('product#p11', pkOf('m11'))))?.entityCreatedAt?.S,
+    ).toBe(createdAt);
+    expect(
+      (await get(key(pkOf('m11'), 'product#p11')))?.byEntityCreatedAt?.S,
+    ).toBe(createdAt);
   });
 });
