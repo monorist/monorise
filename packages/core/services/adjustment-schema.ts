@@ -116,6 +116,18 @@ const toDecimal = (value: number): { digits: bigint; exponent: number } => {
 
 const powerOfTen = (exponent: number) => BigInt(`1${'0'.repeat(exponent)}`);
 
+/** `a + b` as DynamoDB adds them: in decimals, so 0.1 + 0.2 is 0.3. */
+export const addDecimals = (a: number, b: number): number => {
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return a + b;
+  const x = toDecimal(a);
+  const y = toDecimal(b);
+  const exponent = Math.min(x.exponent, y.exponent);
+  const digits =
+    x.digits * powerOfTen(x.exponent - exponent) +
+    y.digits * powerOfTen(y.exponent - exponent);
+  return Number(`${digits}e${exponent}`);
+};
+
 /**
  * `limit - delta` as a DynamoDB number, worked out in decimals: DynamoDB adds
  * them exactly, so a difference in binary floating point would let a result
