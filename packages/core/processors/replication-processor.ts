@@ -87,6 +87,16 @@ const mutualLinkKeys = (
 const isWebSocketRecord = (pk?: string) => /^(CONN|TICKET)#/.test(pk ?? '');
 
 /**
+ * Whether a row is one of an entity's own copies: its list, unique-value,
+ * email or search row. Each is written from the entity with its `expiresAt`,
+ * so DynamoDB deletes it when the entity expires, and has to keep the
+ * entity's when it changes. The entity's other rows don't carry it: on a
+ * relationship's row, `expiresAt` marks the relationship deleted.
+ */
+const isOwnCopy = ({ PK }: Record<string, AttributeValue>) =>
+  /^(LIST|UNIQUE|EMAIL|SEARCH)#/.test(PK?.S ?? '');
+
+/**
  * The keys of an entity's list and unique-value rows, which aren't in
  * ENTITY_REPLICATION_INDEX (nor are its search rows, see
  * `searchRowsToReplicate`), by its latest data in the record. `brought`: of
@@ -230,14 +240,15 @@ export const handler =
             },
           };
 
+          // An entity's copy also keeps the version it copies, as
+          // `dataUpdatedAt`: a relationship row's own `updatedAt` can be
+          // later, the time the link was made. A relationship row written
+          // by an older version has R2SK, which keeps it in
+          // MUTUAL_REPLICATION_INDEX for nothing. No entity copy needs it,
+          // so it goes with the next refresh.
+          const set = `SET #updatedAt = :updatedAt, #data = :data${isEntity ? ', #dataUpdatedAt = :updatedAt' : ''}`;
           const updateExpession = {
-            // An entity's copy also keeps the version it copies, as
-            // `dataUpdatedAt`: a relationship row's own `updatedAt` can be
-            // later, the time the link was made. A relationship row written
-            // by an older version has R2SK, which keeps it in
-            // MUTUAL_REPLICATION_INDEX for nothing. No entity copy needs it,
-            // so it goes with the next refresh.
-            UpdateExpression: `SET #updatedAt = :updatedAt, #data = :data${isEntity ? ', #dataUpdatedAt = :updatedAt REMOVE R2SK' : ''}`,
+            UpdateExpression: `${set}${isEntity ? ' REMOVE R2SK' : ''}`,
             // Only a copy that is still this item's: a UNIQUE# row found by
             // key can be another entity's.
             ConditionExpression: '#updatedAt < :updatedAt AND #RPK = :RPK',
@@ -251,6 +262,24 @@ export const handler =
               ':data': data,
               ':updatedAt': updatedAt,
               ':RPK': modifiedItem.PK,
+            },
+          };
+          // An entity's own copies also take its `expiresAt`, or lose theirs
+          // when it has none. In the same write as the data, under the same
+          // condition, so an older change can't move it back.
+          const expiresAt = modifiedItem.expiresAt;
+          const withExpiry = {
+            ...updateExpession,
+            UpdateExpression: expiresAt
+              ? `${set}, #expiresAt = :expiresAt REMOVE R2SK`
+              : `${set} REMOVE R2SK, #expiresAt`,
+            ExpressionAttributeNames: {
+              ...updateExpession.ExpressionAttributeNames,
+              '#expiresAt': 'expiresAt',
+            },
+            ExpressionAttributeValues: {
+              ...updateExpession.ExpressionAttributeValues,
+              ...(expiresAt && { ':expiresAt': expiresAt }),
             },
           };
 
@@ -281,7 +310,7 @@ export const handler =
                 PK: item.PK,
                 SK: item.SK,
               },
-              ...updateExpession,
+              ...(isEntity && isOwnCopy(item) ? withExpiry : updateExpession),
               // The change wrote this row itself, with the stamp it gave the
               // item, but from the item as read before it committed. A write
               // with an earlier stamp can commit in between: the row then
