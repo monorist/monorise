@@ -171,10 +171,8 @@ Works with VS Code REST Client, JetBrains HTTP Client, and similar tools. SST's 
 **Proposal:** Lifecycle hooks in entity config:
 
 ```typescript
-const config = createEntityConfig({
-  name: 'order',
-  baseSchema,
-  createSchema,
+export default defineEntity('order', {
+  fields: { description: z.string(), slug: z.string().optional() },
   hooks: {
     beforeCreate: async (draft, context) => {
       // Validate, transform, or reject
@@ -248,10 +246,10 @@ Must handle DynamoDB's 25-item batch write limit internally, with progress callb
 import { typedRoute } from 'monorise/core';
 
 app.post('/custom-action', typedRoute({
-  body: orderConfig.createSchema.extend({
+  body: orderFields.extend({
     memberId: z.string(),
   }),
-  response: orderConfig.finalSchema,
+  response: orderFields,
   handler: async (body, c) => {
     // body is fully typed from the schema
     const order = await container.entityService.createEntity({

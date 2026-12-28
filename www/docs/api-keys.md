@@ -110,7 +110,7 @@ At the policy level, `'read'` and `'write'` apply to every entity. `entities['*'
 |---|---|
 | `read` | `'*'` or the fields the key can read. Allows getting a record by ID or unique field |
 | `list` | `true` to also list the whole type: `GET /entity/:type`, search and tag queries |
-| `create` | Fields a create may set. Must include every field `createSchema` requires |
+| `create` | Fields a create may set. Must include every field a create requires. Can't include a `serverOnly` field |
 | `update` | Fields an update may set |
 | `write` | Shorthand for the same list in `create` and `update` |
 | `delete` | `true` to allow delete |

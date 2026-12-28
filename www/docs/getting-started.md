@@ -50,7 +50,7 @@ my-app/
 │   ├── user.ts            # Starter User entity — mutual with Team
 │   └── team.ts            # Starter Team entity — mutual with User
 ├── monorise/mutuals/      # Shared mutual relationship configs
-│   └── team-membership.ts # createMutualConfig — referenced by both sides
+│   └── team-membership.ts # defineLink — used by both sides
 ├── monorise/api-keys.ts   # API key policies — narrow the default key here
 ├── monorise.config.ts     # Points to configs dir, custom routes, API key policies
 ├── sst.config.ts          # SST v4 + Monorise module configured
@@ -70,7 +70,7 @@ my-app/
 | **Global Loader** | `useInterruptiveLoadStore` → full-screen loading overlay via portal |
 | **Global Initializer** | Calls `Monorise.config()` with your entity config on app mount |
 | **API Proxy** | One route at `/api/core/*` that forwards to monorise with [`createProxyHandler`](/proxy); add sign-in and rules as you go |
-| **Mutual relationship** | `User` <-> `Team` via `createMutualConfig`, showing a shared, validated mutual schema |
+| **Mutual relationship** | `User` <-> `Team` via `defineLink`, showing data both sides share |
 | **Path Aliases** | `#/monorise` (or `#/monorise/*`) for generated types, `#/*` for app-local imports |
 
 ### 2. Start development
@@ -100,31 +100,21 @@ entity CRUD, tag queries, mutual CRUD, stage discovery, and API-key selection.
 Define your data model with Zod:
 
 ```ts
-import { createEntityConfig } from 'monorise/base';
-import { z } from 'zod/v4';
+import { defineEntity, relation } from 'monorise/base';
+import * as z from 'zod';
+import teamMembership from '../mutuals/team-membership';
 
-const baseSchema = z
-  .object({
-    displayName: z.string().min(1),
-    email: z.string().email(),
-  })
-  .partial();
-
-const createSchema = z.object({
-  displayName: z.string().min(1),
-  email: z.string().email(),
-});
-
-const config = createEntityConfig({
-  name: 'user',
+export default defineEntity('user', {
   displayName: 'User',
-  baseSchema,
-  createSchema,
-  searchableFields: ['displayName', 'email'],
-  uniqueFields: ['email'],
+  fields: {
+    displayName: z.string().min(1),
+    email: z.email(),
+    firstName: z.string().optional(),
+  },
+  relations: { teamIds: relation(teamMembership) },
+  search: ['displayName', 'email'],
+  unique: ['email'],
 });
-
-export default config;
 ```
 
 ### Frontend page (`apps/web/app/page.tsx`)
@@ -162,24 +152,22 @@ export default function Home() {
 
 ### Mutual relationship (`monorise/mutuals/team-membership.ts`)
 
-The scaffold also demonstrates [`createMutualConfig`](/concepts/mutuals) — a schema defined once and referenced from both sides of a relationship:
+The scaffold also links users to teams. The link has data of its own, the member's role, so it's defined once with [`defineLink`](/concepts/mutuals#links-with-data):
 
 ```ts
-import { createMutualConfig } from 'monorise/base';
-import type { Entity } from 'monorise/base';
-import { z } from 'zod/v4';
+import { defineLink } from 'monorise/base';
+import * as z from 'zod';
 
-const teamMembership = createMutualConfig({
-  entities: ['user', 'team'] as unknown as [Entity, Entity],
-  mutualDataSchema: z.object({
-    role: z.enum(['member', 'admin']),
+export default defineLink({
+  name: 'team-membership',
+  between: ['user', 'team'],
+  data: z.object({
+    role: z.enum(['member', 'admin']).default('member'),
   }),
 });
-
-export default teamMembership;
 ```
 
-`user.ts` and `team.ts` both import `teamMembership` and reference it in their `mutual.mutualFields`, so `mutualData` (the `role` field) is validated identically from either direction. Entity types are referenced as plain strings cast to `Entity` (`'team' as unknown as Entity`) rather than imported from `#/monorise` — that avoids a circular import, since the generated `Entity` enum is itself built from these config files.
+`user.ts` and `team.ts` both use it in their `relations`, so the role is checked the same way from either side. Configs name each other as strings, such as `'team'`, and don't import from `#/monorise`, which is generated from them. A name that isn't an entity fails the build.
 
 ### Build and watch commands
 
@@ -231,7 +219,7 @@ The CLI auto-detects whether your project uses the combined `monorise` package o
 
 ### Entity config directory
 
-The `configDir` should contain one `.ts` file per entity, each exporting a default `createEntityConfig` result:
+The `configDir` should contain one `.ts` file per entity, each with a `defineEntity` as its default export:
 
 ```
 monorise/configs/
@@ -285,7 +273,8 @@ export default app;
 When you run `monorise build` or `monorise dev`, the CLI generates `.monorise/config.ts` which includes:
 
 - An `Entity` enum with all your entity names
-- TypeScript types inferred from each entity's `baseSchema`
+- TypeScript types of what each entity stores, and what a create and an update take
+- `Schemas`, the validators of each write, for your forms: `Schemas[Entity.USER].create`
 - An `EntitySchemaMap` interface mapping entity types to their schemas
 - **Module augmentation** declarations that extend `monorise/base` types
 
@@ -297,7 +286,7 @@ declare module 'monorise/base' {
   export enum Entity {
     USER = 'user',
   }
-  export type UserType = z.infer<typeof userConfig.finalSchema>;
+  export type UserType = EntityData<typeof userConfig>;
   export interface EntitySchemaMap {
     [Entity.USER]: UserType;
   }

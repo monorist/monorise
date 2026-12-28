@@ -37,21 +37,18 @@ cd my-app
 
 ```ts
 // monorise/configs/member.ts
-import { createEntityConfig } from 'monorise/base';
-import { z } from 'zod/v4';
+import { defineEntity } from 'monorise/base';
+import * as z from 'zod';
 
-const baseSchema = z.object({
-  name: z.string(),
-  email: z.string().email(),
-  role: z.enum(['admin', 'member']),
-}).partial();
-
-export default createEntityConfig({
-  name: 'member',
+export default defineEntity('member', {
   displayName: 'Member',
-  baseSchema,
-  searchableFields: ['name', 'email'],
-  uniqueFields: ['email'],
+  fields: {
+    name: z.string().min(1),
+    email: z.email(),
+    role: z.enum(['admin', 'member']).default('member'),
+  },
+  search: ['name', 'email'],
+  unique: ['email'],
 });
 ```
 
@@ -129,7 +126,7 @@ supports:
 - Switching between discovered SST stages, manual Core URLs, and scoped API keys
 - Browsing every configured entity type
 - Listing and paginating records
-- Search for entities with `search` or `searchableFields`
+- Search for entities with `search`
 - Listing records through configured tags with group, prefix, and range filters
 - Creating, inspecting, updating, and deleting configured mutual relationships
   in either direction
@@ -163,7 +160,7 @@ my-app/
 │   ├── user.ts                      # Starter entity — has a Team mutual
 │   └── team.ts                      # Starter entity — has a User mutual
 ├── monorise/mutuals/
-│   └── team-membership.ts           # createMutualConfig, shared by both sides
+│   └── team-membership.ts           # defineLink, shared by both sides
 ├── monorise/api-keys.ts             # API key policies: narrow the default key here
 ├── sst.config.ts                    # SST + Monorise configured
 └── .monorise/                       # Generated types (config.ts + index.ts)
@@ -276,7 +273,7 @@ flowchart LR
 ```mermaid
 flowchart TB
   subgraph Build["Build-time"]
-    Config["Entity configs (zod + mutual/tag/tree)"]
+    Config["Entity configs (zod + relations/tags/trees)"]
     Cli["monorise CLI (dev/build)"]
     Handle[".monorise/handle.ts"]
     Config --> Cli --> Handle
@@ -338,75 +335,26 @@ The default Hono API exposes:
 
 Custom routes can be mounted under `/core/app/*` via `customRoutes`.
 
-`PATCH /core/entity/:entityType/:entityId` supports optional conditional
-preconditions through a top-level `$where` object. This lets you do atomic
-compare-and-set style updates.
+## Conditional updates
 
-## Conditional PATCH updates (atomic $where)
+An update can ask for a precondition by name. The conditions live in the
+entity's config, so a client never sends operators:
 
-Use `$where` in `PATCH /core/entity/:entityType/:entityId` when updates should
-only apply if current values match your preconditions. Monorise compiles this
-to a DynamoDB `ConditionExpression` and executes it atomically in one write.
-
-Without `$where` (existing behavior):
-
-```json
-{
-  "status": "confirmed"
-}
+```ts
+updateConditions: {
+  confirm: { status: { $eq: 'pending' } },
+},
 ```
-
-With `$where`:
 
 ```json
 {
   "status": "confirmed",
-  "confirmedAt": "2026-04-13T00:00:00.000Z",
-  "$where": {
-    "status": { "$eq": "pending" },
-    "retryCount": { "$lt": 3 }
-  }
+  "$condition": "confirm"
 }
 ```
 
-Shorthand equality is supported:
-
-```json
-{
-  "status": "confirmed",
-  "$where": {
-    "status": "pending"
-  }
-}
-```
-
-All `$where` clauses are combined with `AND`.
-
-Supported operators:
-
-| Operator | Meaning |
-|---|---|
-| `$eq` | Equals |
-| `$ne` | Not equals |
-| `$gt` | Greater than |
-| `$lt` | Less than |
-| `$gte` | Greater than or equal |
-| `$lte` | Less than or equal |
-| `$exists` | Field exists / does not exist |
-| `$beginsWith` | String prefix match |
-
-Response behavior for PATCH:
-
-- `200 OK`: update applied
-- `409 CONFLICT`: `$where` precondition failed (`CONDITIONAL_CHECK_FAILED`)
-  - in conditional mode, this also includes missing entities
-- `404 NOT_FOUND`: entity missing in non-conditional mode
-- `400 BAD_REQUEST`: validation errors and unique-value conflicts
-
-Compatibility notes:
-
-- Existing PATCH clients continue to work unchanged (no `$where` required).
-- Top-level `$where` is reserved for conditional update semantics.
+Core checks it in the same atomic write, and answers `409` when it doesn't
+hold. See [Conditional writes](https://monorise.dev/concepts/entities#conditional-writes).
 
 ## Package map
 

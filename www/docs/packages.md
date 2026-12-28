@@ -11,7 +11,7 @@ npm install monorise
 Import from subpaths:
 
 ```ts
-import { createEntityConfig } from 'monorise/base';
+import { defineEntity } from 'monorise/base';
 import { useEntities, useMutuals } from 'monorise/react';
 import CoreFactory from 'monorise/core';
 const { monorise } = await import('monorise/sst');
@@ -31,7 +31,7 @@ import { createProxyHandler } from 'monorise/proxy';
 
 ## `monorise/base`
 
-The foundation package. Exports `createEntityConfig`, `Entity` enum, `EntitySchemaMap`, `CreatedEntity`, and `DraftEntity` types. All entity configurations are built on Zod schemas.
+The foundation package. Exports `defineEntity`, `defineLink` and `relation`, the `Entity` enum, and the `EntitySchemaMap`, `CreatedEntity` and `DraftEntity` types. All entity configurations are built on Zod schemas.
 
 ## `monorise/core`
 

@@ -46,33 +46,21 @@ export default $config({
 ```
 
 ```ts [monorise/configs/member.ts]
-import { createEntityConfig } from 'monorise/base';
-import { z } from 'zod/v4';
+import { defineEntity } from 'monorise/base';
+import * as z from 'zod';
 
-const baseSchema = z.object({
-  name: z.string(),
-  email: z.string().email(),
-  role: z.enum(['admin', 'member']),
-}).partial();
-
-const createSchema = z.object({
-  name: z.string().min(1),
-  email: z.string().email(),
-});
-
-export default createEntityConfig({
-  name: 'member',
+export default defineEntity('member', {
   displayName: 'Member',
-  baseSchema,
-  createSchema,
-  searchableFields: ['name', 'email'],
-  uniqueFields: ['email'],
-  tags: [
-    {
-      name: 'role',
-      processor: (entity) => [{ group: entity.data.role }],
-    },
-  ],
+  fields: {
+    name: z.string().min(1),
+    email: z.email(),
+    role: z.enum(['admin', 'member']).default('member'),
+  },
+  search: ['name', 'email'],
+  unique: ['email'],
+  tags: {
+    role: (entity) => [{ group: entity.data.role }],
+  },
 });
 ```
 

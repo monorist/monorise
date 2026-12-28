@@ -34,6 +34,7 @@ export default defineConfig({
         items: [
           { text: 'Introduction', link: '/getting-started' },
           { text: "What's New in v2", link: '/whats-new-v2' },
+          { text: 'Upgrading Entity Configs', link: '/upgrade-entity-configs' },
           { text: 'Building with Agents', link: '/building-with-agents' },
           { text: 'Devtool', link: '/devtool' },
           { text: 'Deploying', link: '/deploying' },
@@ -46,7 +47,7 @@ export default defineConfig({
           { text: 'Entities', link: '/concepts/entities' },
           { text: 'Mutuals', link: '/concepts/mutuals' },
           { text: 'Tags', link: '/concepts/tags' },
-          { text: 'Tree Processors', link: '/concepts/prejoins' },
+          { text: 'Trees', link: '/concepts/trees' },
         ],
       },
       {
@@ -90,8 +91,7 @@ export default defineConfig({
     ],
 
     editLink: {
-      pattern:
-        'https://github.com/monorist/monorise/edit/main/www/docs/:path',
+      pattern: 'https://github.com/monorist/monorise/edit/main/www/docs/:path',
       text: 'Edit this page on GitHub',
     },
 

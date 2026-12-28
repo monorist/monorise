@@ -9,13 +9,13 @@ Never point the React SDK directly at the monorise API Gateway. Always proxy thr
 ## Setup
 
 ```ts
-import type { Entity, MonoriseEntityConfig } from 'monorise/base';
+import type { AnyEntity, Entity } from 'monorise/base';
 import Monorise from 'monorise/react';
 import { EntityConfig } from '#/monorise';
 
 Monorise.config({
   modals: {},
-  entityConfig: EntityConfig as Record<Entity, MonoriseEntityConfig>,
+  entityConfig: EntityConfig as Record<Entity, AnyEntity>,
 });
 ```
 
@@ -113,12 +113,12 @@ Configure Monorise at the top of a client file, not in an effect, as `Monorise.c
 // lib/monorise-client.tsx
 'use client'; // for Next.js; other frameworks ignore it
 
-import type { Entity, MonoriseEntityConfig } from 'monorise/base';
+import type { AnyEntity, Entity } from 'monorise/base';
 import Monorise, { ServerDataProvider } from 'monorise/react';
 import { EntityConfig } from '#/monorise';
 
 Monorise.config({
-  entityConfig: EntityConfig as Record<Entity, MonoriseEntityConfig>,
+  entityConfig: EntityConfig as Record<Entity, AnyEntity>,
 });
 
 export { ServerDataProvider };
@@ -642,9 +642,8 @@ If you need to increment or decrement a numeric field (e.g., a counter or runnin
 
 ```ts
 // Entity config
-const config = createEntityConfig({
-  name: 'post',
-  baseSchema,
+export default defineEntity('post', {
+  fields: { status: z.enum(['draft', 'published', 'archived']) },
   updateConditions: {
     publish: { status: { $eq: 'draft' } },
     archive: (data) => ({ status: { $ne: 'archived' } }),
@@ -668,10 +667,6 @@ await editEntity(Entity.EVENT, eventId, {
   $condition: { name: 'withinCapacity', args: { max: 20 } },
 });
 ```
-
-::: warning
-`editEntity` also supports a legacy `$where` key that takes raw condition operators directly (e.g. `{ $where: { status: { $eq: 'draft' } } }`). It's deprecated and **disabled by default** — raw operators let a client probe field existence or values via the response status, which `$condition` is designed to prevent. Only enable it per-entity via `allowLegacyWhere: true` in that entity's config if you trust the caller.
-:::
 
 ### `adjustEntity`
 
@@ -700,7 +695,7 @@ await adjustEntity(Entity.MONTHLY_SUMMARY, summaryId, {
 
 **Type safety**: Only accepts numeric fields from the entity schema. Passing a string field results in a TypeScript error.
 
-**Schema**: Core checks an adjustment against the entity's schema. A field the schema doesn't declare, one that isn't a number, or a fraction of a `.int()` field is refused with `400 INVALID_ADJUSTMENT`. An adjustment that would take a field past its `.min()` or `.max()` (or `.positive()`, `.nonnegative()` and so on) is refused with `409`, checked in the same atomic write. Only the limit an adjustment moves towards counts, so a value already outside its limits can be brought back. For a union, the result must be within one of its number types, wherever the value was before. `.int()` is checked on the adjustment, not on the value already stored. Other rules, such as `.multipleOf()`, `.refine()` and `finalSchema`, aren't checked.
+**Schema**: Core checks an adjustment against the entity's schema. A field the schema doesn't declare, one that isn't a number, or a fraction of a `.int()` field is refused with `400 INVALID_ADJUSTMENT`. An adjustment that would take a field past its `.min()` or `.max()` (or `.positive()`, `.nonnegative()` and so on) is refused with `409`, checked in the same atomic write. Only the limit an adjustment moves towards counts, so a value already outside its limits can be brought back. For a union, the result must be within one of its number types, wherever the value was before. `.int()` is checked on the adjustment, not on the value already stored. Other validators, such as `.multipleOf()` and `.refine()`, aren't checked. The entity's [`rules`](/concepts/entities#rules) are. A field that isn't stored yet starts from its `.default()`, or 0.
 
 **No optimistic update**: Unlike `editEntity`, the local cache is only updated after the server confirms success. This is because adjustments may fail (condition violations) or produce different results than expected (concurrent adjustments). When the server refuses an adjustment with a `409`, `adjustEntity` reads the entity again with `latest: true`, so the cache holds the value that made it fail, not a copy from before the write that changed it.
 
@@ -709,12 +704,11 @@ await adjustEntity(Entity.MONTHLY_SUMMARY, summaryId, {
 Each condition is either a static check or a function that receives the entity's current data and the adjustment deltas:
 
 ```ts
-const config = createEntityConfig({
-  name: 'wallet',
-  baseSchema: z.object({
-    balance: z.number(),
-    minBalance: z.number(),
-  }).partial(),
+export default defineEntity('wallet', {
+  fields: {
+    balance: z.number().default(0),
+    minBalance: z.number().default(0),
+  },
   adjustmentConditions: {
     // Dynamic: uses entity data + adjustment deltas
     withdraw: (data, adjustments) => ({
@@ -794,7 +788,7 @@ await coreService.transaction([
 | `updateEntity` | Partial update (no unique field changes allowed in transactions) |
 | `adjustEntity` | Atomic numeric increment/decrement (with condition support) |
 | `deleteEntity` | Delete an entity |
-| `createMutual` | Link two entities, with mutual data validated against the pair's `mutualDataSchema` |
+| `createMutual` | Link two entities, with mutual data validated against the link's `data` |
 | `updateMutual` | Patch a link's mutual data, validated the same way as the standalone `editMutual` |
 | `deleteMutual` | Unlink two entities |
 
@@ -855,7 +849,7 @@ For reactive transaction state, use [`useExecuteTransaction`](#mutation-hooks). 
 
 When you call `createEntity`, `editEntity`, or `deleteEntity`, the store automatically propagates changes to related stores:
 
-- **Create**: New entity is added to matching tag stores and mutual stores (based on `mutualFields` in the entity config)
+- **Create**: New entity is added to matching tag stores and mutual stores (based on `relations` in the entity config)
 - **Edit**: Updated data propagates to mutual stores (both sides) and tag stores
 - **Delete**: Entity is removed from all mutual and tag stores
 

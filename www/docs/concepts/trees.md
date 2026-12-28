@@ -1,10 +1,6 @@
-# Tree Processors
+# Trees
 
 A **tree processor** computes a relationship by traversing a chain of mutuals, avoiding expensive multi-hop queries at read time. Instead of querying A → B → C at runtime, Monorise computes the A → C relationship and stores it as a mutual.
-
-::: info Configuration name
-Tree processors were previously described as prejoins. The public configuration key remains `mutual.prejoins` for backward compatibility.
-:::
 
 ::: warning Write-heavy
 Tree processors are **write-heavy** — when a subscribed relationship changes, the tree processor recomputes the derived relationship. In most cases, you do **not** need a tree processor. Only use one when you have a proven need to eliminate multi-hop reads.
@@ -21,9 +17,9 @@ Do **not** use tree processors when:
 - You can tolerate two sequential API calls
 - The intermediate relationships change frequently (high write amplification)
 - The relationship is already direct (a single `useMutuals` call is sufficient)
-- You can add a **direct mutual field** instead (see below)
+- You can add a **direct relation** instead (see below)
 
-## Alternative: direct mutual fields
+## Alternative: direct relations
 
 Before reaching for a tree processor, consider whether you can simply add a direct mutual relationship. This is often the simpler and more efficient solution.
 
@@ -35,24 +31,14 @@ Before reaching for a tree processor, consider whether you can simply add a dire
 
 **With a tree processor**, Monorise would compute `Tenant → Member` automatically — but this adds write overhead every time a subscribed relationship changes.
 
-**Better approach:** Add `tenantIds` as a mutual field directly on `Member`:
+**Better approach:** Add `tenantIds` as a relation directly on `Member`:
 
 ```ts
-const config = createEntityConfig({
-  name: 'member',
-  displayName: 'Member',
-  baseSchema,
-  mutual: {
-    mutualSchema: z
-      .object({
-        organisationIds: z.string().array(),
-        tenantIds: z.string().array(), // direct link to tenant
-      })
-      .partial(),
-    mutualFields: {
-      organisationIds: { entityType: Entity.ORGANISATION },
-      tenantIds: { entityType: Entity.TENANT },
-    },
+export default defineEntity('member', {
+  fields: { name: z.string() },
+  relations: {
+    organisationIds: relation('organisation'),
+    tenantIds: relation('tenant'), // direct link to tenant
   },
 });
 ```
@@ -75,7 +61,7 @@ const { mutuals: members } = useMutuals(Entity.TENANT, Entity.MEMBER, tenantId);
 ```
 
 ::: tip
-If you know the relationship at creation time, a direct mutual field is always cheaper and simpler than a tree processor. Reserve tree processors for relationships that are truly derived and cannot be known upfront.
+If you know the relationship at creation time, a direct relation is always cheaper and simpler than a tree processor. Reserve tree processors for relationships that are truly derived and cannot be known upfront.
 :::
 
 ## When tree processors are necessary
@@ -96,37 +82,31 @@ To show all students for a teacher, you'd normally need two queries:
 With a tree processor, Monorise computes the `Teacher → Student` relationship:
 
 ```ts
-const config = createEntityConfig({
-  name: 'teacher',
-  displayName: 'Teacher',
-  baseSchema,
-  mutual: {
-    // Trigger this tree when the Teacher → Class relationship changes.
-    subscribes: [{ entityType: Entity.CLASS }],
-    mutualSchema: z.object({
-      classIds: z.string().array(),
-    }).partial(),
-    mutualFields: {
-      classIds: {
-        entityType: Entity.CLASS,
-      },
-    },
-    // `prejoins` remains the public configuration key.
-    prejoins: [
-      {
-        mutualField: 'classIds',
-        targetEntityType: Entity.STUDENT,
-        entityPaths: [
-          // Start with the source entity, then describe each traversal step.
-          { entityType: Entity.TEACHER },
-          { entityType: Entity.CLASS },
-          { entityType: Entity.STUDENT },
-        ],
-      },
-    ],
+export default defineEntity('teacher', {
+  fields: { name: z.string() },
+  relations: {
+    classIds: relation('class'),
+    // Filled by the tree below.
+    studentIds: relation('student'),
   },
+  // Run the trees again when a Teacher → Class relationship changes.
+  subscribes: ['class'],
+  trees: [
+    {
+      relation: 'studentIds',
+      targetEntityType: 'student',
+      // Start with the entity itself, then each step.
+      entityPaths: [
+        { entityType: 'teacher' },
+        { entityType: 'class' },
+        { entityType: 'student' },
+      ],
+    },
+  ],
 });
 ```
+
+`relation` names the relation the tree fills. It must link to `targetEntityType`, or the build fails.
 
 ### How it works
 
@@ -142,27 +122,27 @@ Now you can query `useMutuals(Entity.TEACHER, Entity.STUDENT, teacherId)` in a s
 Each entity path in a tree processor can have a custom `processor` function:
 
 ```ts
-prejoins: [
+trees: [
   {
-    mutualField: 'classIds',
-    targetEntityType: Entity.STUDENT,
+    relation: 'studentIds',
+    targetEntityType: 'student',
     entityPaths: [
-      { entityType: Entity.TEACHER },
-      { entityType: Entity.CLASS },
+      { entityType: 'teacher' },
+      { entityType: 'class' },
       {
-        entityType: Entity.STUDENT,
-        processor: (items, context) => {
+        entityType: 'student',
+        processor: (items, context) => ({
           // Filter or transform the joined items
-          return {
-            items: items.filter(item => item.mutualData.isActive),
-            context,
-          };
-        },
+          items: items.filter((item) => item.mutualData.isActive),
+          context,
+        }),
       },
     ],
   },
 ],
 ```
+
+What a processor returns as `context` reaches the relation's [`data` function](/concepts/mutuals#computing-link-data) as `context`.
 
 By default, a tree processor reuses an entity type already traversed during the same invocation. Set `skipCache: true` on a path only when that type must be traversed again. It does not make asynchronous processing real-time.
 

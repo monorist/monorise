@@ -16,6 +16,7 @@ npm install monorise@dev
 |---|---|---|
 | **Index writes when an entity with 10 relationships changes**¹ | 23 | 0 |
 | **API key access** | Every key can do everything | [Policies](/api-keys) per entity type, field, relationship and custom route |
+| **An entity's config** | Two schemas to keep in step | [One list of fields](/concepts/entities#defining-an-entity), with rules that hold for every write |
 | **Per-user checks** | Written by hand in your proxy | [Rules](/proxy#rules), refused unless allowed |
 | **Proxy route** | Two files that forward everything | One file, [`createProxyHandler`](/proxy) |
 | **WebSocket connections** | The client names itself | A [ticket](/websocket#connecting) from your server says what it may see |
@@ -49,6 +50,18 @@ These compare v2 builds before and after each change, on a real AWS stage runnin
 The first two rows cover only the move to keys-only indexes. That change has a price: read units rose 7%, and the slowest 1% of replication runs went from 370 to 522 ms. Your own numbers depend on how many copies your entities have.
 
 For the time each kind of read and write takes, see [How long requests take](/architecture#how-long-requests-take).
+
+## One config, checked on every write
+
+`defineEntity` replaces `createEntityConfig`. You list each field once, and Monorise derives the rest: what a create needs, what an update takes, the types and the forms' validators.
+
+- **[Rules](/concepts/entities#rules) across fields.** "The end date is after the start date" now holds for updates too, even when the request sends only one of the dates, or two requests arrive at once.
+- **[`serverOnly` and `immutable`](/concepts/entities#who-can-write-a-field) fields.** Say in the config which fields clients can't set or change.
+- **Misspelt fields are refused** instead of dropped without a word.
+- **[Links](/concepts/mutuals#links-with-data) defined once.** Send a link's data with its ID: `{ id: 'u1', data: { role: 'editor' } }`.
+- **Older records get defaults on read**, so adding a field needs no backfill.
+
+See [Upgrading entity configs](/upgrade-entity-configs), which a command does most of.
 
 ## More secure
 
@@ -88,6 +101,7 @@ Try the upgrade on a separate stage first, then deploy to production **while the
 
 - Update SST to 4.17.1 or later, and `hono` to 4.13.26 or later if your app pins it.
 - Update every Monorise package together. The combined `monorise` package does this for you.
+- Move to Zod 4, and convert your entity configs: [Upgrading entity configs](/upgrade-entity-configs).
 - Run `npx monorise build`. Move anything in `configDir` that isn't an entity config, such as shared schemas in a subdirectory. The build now fails on it.
 
 ### 2. Update your code

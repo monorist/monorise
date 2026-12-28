@@ -116,8 +116,8 @@ monorise/configs/
 
 ## Prefer direct mutuals over tree processors
 
-If you know the relationship at creation time, add a direct mutual field instead of using a tree processor. Direct mutuals are cheaper (no write amplification) and simpler to reason about. See [Tree Processors](/concepts/prejoins) for details.
+If you know the relationship at creation time, add a direct relation instead of using a tree processor. Direct mutuals are cheaper (no write amplification) and simpler to reason about. See [Trees](/concepts/trees) for details.
 
 ## Use tags for access patterns, not data storage
 
-Tags are for **querying** — filter by group, sort by value. Don't store business data in tag processors. The entity's `baseSchema` is the source of truth; tags are derived indexes.
+Tags are for **querying** — filter by group, sort by value. Don't store business data in tags. The entity's `fields` are the source of truth; tags are derived indexes.

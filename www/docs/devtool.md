@@ -116,14 +116,14 @@ Command-line options override environment variables and project defaults.
 Select an entity type from the left sidebar. The main table lists its records
 and supports cursor pagination.
 
-When an entity declares `search` or `searchableFields`, the search box queries
+When an entity declares `search`, the search box queries
 those configured fields. The schema reference in the create and edit dialog
 shows:
 
 - field type
 - required or optional status
 - relationship fields
-- fields declared in `uniqueFields`
+- fields declared in `unique`
 
 The create dialog starts with a JSON template generated from the required
 schema fields. Updates start with the selected entity's current data. Select a
@@ -188,13 +188,14 @@ Use the related-entity picker to:
 - delete a mutual
 
 The mutual editor builds its JSON template and schema reference from the
-relationship's `mutualDataSchema`. Its field names and **ISO now** actions work
+link's `data`. Its field names and **ISO now** actions work
 the same way as the entity editor. For example:
 
 ```ts
-const membership = createMutualConfig({
-  entities: [Entity.USER, Entity.TEAM],
-  mutualDataSchema: z.object({
+const membership = defineLink({
+  name: 'membership',
+  between: ['user', 'team'],
+  data: z.object({
     role: z.enum(['member', 'admin']),
   }),
 });
