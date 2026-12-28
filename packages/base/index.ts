@@ -144,3 +144,5 @@ export type {
   ApiKeySystemField,
   CompiledApiKeyPolicy,
 };
+
+export * from './entity';
