@@ -166,18 +166,15 @@ export const createRouteGuards = (entityConfig: EntityConfigs) => {
 
   /**
    * Checks one direction, byEntityType→entityType, as the URL orders it.
-   * `asEntity` is the type a create also creates, when the request or a
-   * relationship field says so; `null` for none. Left out, it's the config's.
+   * `asEntity` is the type a create also creates, when the request names it.
+   * Left out, it's the config's, from whichever side declares the link.
    */
   const checkDirection = (
     key: ApiKeyPrincipal,
     byEntityType: string,
     entityType: string,
     action: RelationshipAction,
-    asEntity: string | null | undefined = asEntityType(
-      byEntityType,
-      entityType,
-    ),
+    asEntity: string | undefined = asEntityType(byEntityType, entityType),
   ): Denial | null => {
     const access = key.access.mutual(byEntityType, entityType);
     if (
@@ -282,15 +279,9 @@ export const createRouteGuards = (entityConfig: EntityConfigs) => {
       write === 'create' ? ['create'] : ['create', 'delete'];
     for (const [field, value] of Object.entries(payload)) {
       if (!Object.prototype.hasOwnProperty.call(relations, field)) continue;
-      const { target, link } = relations[field];
+      const { target } = relations[field];
       for (const action of actions) {
-        const denial = checkDirection(
-          key,
-          entityType,
-          target,
-          action,
-          link?.asEntity ?? null,
-        );
+        const denial = checkDirection(key, entityType, target, action);
         if (denial) return denial;
       }
 

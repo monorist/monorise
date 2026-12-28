@@ -309,6 +309,14 @@ export class EntityService {
         throw err;
       }
       const created = parseCreate(config, entityPayload, access);
+      // Every link is new, so each needs its whole data.
+      assertSentLinks(
+        this.EntityConfig,
+        entityType,
+        created.relations,
+        'create',
+        access,
+      );
       await this.assertEmailAvailable(entityType, created.data);
       entity = await this.entityRepository.createEntity(
         entityType,

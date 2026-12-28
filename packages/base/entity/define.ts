@@ -255,9 +255,11 @@ export type StoredEntity<F extends Fields> = {
   updatedAt: string;
 };
 
+type TagEntry = { group?: string; sortValue?: string };
+
 export type TagFn<F extends Fields = Fields> = (
   entity: StoredEntity<F>,
-) => { group?: string; sortValue?: string }[];
+) => TagEntry[] | Promise<TagEntry[]>;
 
 /**
  * A relation filled from entities further away: Core walks `entityPaths` from

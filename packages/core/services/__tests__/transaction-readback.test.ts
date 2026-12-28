@@ -1,8 +1,9 @@
 import { TransactionCanceledException } from '@aws-sdk/client-dynamodb';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { type Entity as EntityType, createEntityConfig } from '../../../base';
+import { type Entity as EntityType, defineEntity } from '../../../base';
 import { StandardError, StandardErrorCode } from '../../errors/standard-error';
+import type { EntityConfigs } from '../../helpers/entity-config';
 import { TransactionService } from '../transaction.service';
 
 // TransactWriteItems returns no item values, so update, adjust and
@@ -14,22 +15,26 @@ const student = 'student' as unknown as EntityType;
 const course = 'course' as unknown as EntityType;
 
 const EntityConfig = {
-  wallet: createEntityConfig({
-    name: 'wallet',
+  wallet: defineEntity('wallet', {
     displayName: 'Wallet',
-    baseSchema: z.object({ label: z.string(), balance: z.number() }).partial(),
+    fields: {
+      label: z.string().optional(),
+      balance: z.number().optional(),
+    },
   }),
-  student: createEntityConfig({
-    name: 'student',
+  student: defineEntity('student', {
     displayName: 'Student',
-    baseSchema: z.object({ name: z.string() }).partial(),
+    fields: {
+      name: z.string().optional(),
+    },
   }),
-  course: createEntityConfig({
-    name: 'course',
+  course: defineEntity('course', {
     displayName: 'Course',
-    baseSchema: z.object({ title: z.string() }).partial(),
+    fields: {
+      title: z.string().optional(),
+    },
   }),
-} as unknown as Record<EntityType, ReturnType<typeof createEntityConfig>>;
+} as unknown as EntityConfigs;
 
 const buildService = (mutualService?: object) => {
   const entityRepository = {
@@ -53,7 +58,7 @@ const buildService = (mutualService?: object) => {
     { transactWriteItems: vi.fn(async () => ({})) } as never,
     vi.fn(async () => {}) as never,
     {} as never,
-    {} as never,
+    { relationEvents: () => [] } as never,
     mutualService as never,
   );
   return { service, entityRepository };
@@ -240,7 +245,7 @@ describe('TransactionService: commit-ordered updatedAt', () => {
       { transactWriteItems } as never,
       vi.fn(async () => {}) as never,
       {} as never,
-      {} as never,
+      { relationEvents: () => [] } as never,
     );
 
     await service.executeTransaction([
@@ -298,7 +303,7 @@ describe('TransactionService: commit-ordered updatedAt', () => {
       { transactWriteItems } as never,
       vi.fn(async () => {}) as never,
       {} as never,
-      {} as never,
+      { relationEvents: () => [] } as never,
     );
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 

@@ -4,8 +4,9 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import {
   type Entity as EntityType,
-  createEntityConfig,
-  createMutualConfig,
+  defineEntity,
+  defineLink,
+  relation,
 } from '../../../base';
 import { setupCommonRoutes } from '../../controllers/setupRoutes';
 import { DependencyContainer } from '../../services/DependencyContainer';
@@ -20,82 +21,77 @@ import {
 
 const as = (name: string) => name as unknown as EntityType;
 const named = (name: string) =>
-  createEntityConfig({
-    name,
+  defineEntity(name, {
     displayName: name,
-    baseSchema: z.object({ name: z.string() }).partial(),
+    fields: { name: z.string().optional() },
   });
 
 // Creating learner→cohort creates one. Its own relationship fields can be
 // sent in the relationship's mutualData.
-const enrollment = createEntityConfig({
-  name: 'enrollment',
+const enrollment = defineEntity('enrollment', {
   displayName: 'enrollment',
-  baseSchema: z.object({ name: z.string() }).partial(),
-  mutual: {
-    mutualSchema: z.object({ moduleIds: z.string().array() }).partial(),
-    mutualFields: { moduleIds: { entityType: as('module') } },
+  fields: {
+    name: z.string().optional(),
+  },
+  relations: {
+    moduleIds: relation('module'),
   },
 });
 const entityConfig = {
-  learner: createEntityConfig({
-    name: 'learner',
+  learner: defineEntity('learner', {
     displayName: 'Learner',
-    baseSchema: z.object({ name: z.string() }).partial(),
-    mutual: {
-      mutualSchema: z
-        .object({
-          courseIds: z.string().array(),
-          cohortIds: z.string().array(),
-          visitedCohortIds: z.string().array(),
-        })
-        .partial(),
-      mutualFields: {
-        courseIds: { entityType: as('course') },
-        cohortIds: {
-          entityType: as('cohort'),
-          mutual: createMutualConfig({
-            entities: [as('learner'), as('cohort')],
-            asEntity: enrollment,
-          }),
-        },
-        // The same type again, creating no entity.
-        visitedCohortIds: { entityType: as('cohort') },
-      },
+    fields: {
+      name: z.string().optional(),
+    },
+    relations: {
+      courseIds: relation('course'),
+      cohortIds: relation(
+        defineLink({
+          name: 'learner-cohort',
+          between: ['learner', 'cohort'],
+          asEntity: 'enrollment',
+        }),
+      ),
     },
   }),
-  course: createEntityConfig({
-    name: 'course',
+  course: defineEntity('course', {
     displayName: 'Course',
-    baseSchema: z.object({ name: z.string() }).partial(),
-    searchableFields: ['name'],
+    fields: {
+      name: z.string().optional(),
+    },
+    search: ['name'],
   }),
-  order: createEntityConfig({
-    name: 'order',
+  order: defineEntity('order', {
     displayName: 'Order',
-    baseSchema: z
-      .object({
-        total: z.number(),
-        status: z.string(),
-        notes: z.string(),
-        email: z.string(),
-        customerName: z.string(),
-      })
-      .partial(),
-    searchableFields: ['customerName', 'email'],
-    uniqueFields: ['email'],
-    tags: [{ name: 'region', processor: () => [] }],
+    fields: {
+      total: z.number().optional(),
+      status: z.string().optional(),
+      notes: z.string().optional(),
+      email: z.string().optional(),
+      customerName: z.string().optional(),
+    },
+    unique: ['email'],
+    search: ['customerName', 'email'],
+    tags: {
+      region: () => [],
+    },
   }),
   module: named('module'),
-  cohort: named('cohort'),
+  cohort: defineEntity('cohort', {
+    displayName: 'cohort',
+    fields: { name: z.string().optional() },
+    relations: { learnerIds: relation('learner') },
+  }),
   invoice: named('invoice'),
   shipment: named('shipment'),
   enrollment,
-  ticket: createEntityConfig({
-    name: 'ticket',
+  ticket: defineEntity('ticket', {
     displayName: 'Ticket',
-    baseSchema: z.object({ subject: z.string(), body: z.string() }).partial(),
-    search: { fields: [{ field: 'subject' }] },
+    fields: {
+      subject: z.string().optional(),
+      body: z.string().optional(),
+    },
+    search: ['subject'],
   }),
 };
 
@@ -157,7 +153,7 @@ const policies: ApiKeyPolicies = {
   'enroller-without-enrollment': {
     entities: {
       learner: { read: '*', update: '*', mutuals: { cohort: 'write' } },
-      cohort: 'read',
+      cohort: { read: '*', update: '*', mutuals: { learner: 'write' } },
       enrollment: 'read',
     },
   },
@@ -765,20 +761,19 @@ describe('relationship directions', () => {
     expect((await post('full-key', body)).status).toBe(200);
   });
 
-  it("checks a relationship field's own asEntity when two relate to the same type", async () => {
-    const patch = (body: unknown) =>
-      call(
-        'enroller-without-enrollment-key',
-        'PATCH',
-        '/entity/learner/1',
-        body,
-      );
-
-    expect((await patch({ visitedCohortIds: ['2'] })).status).toBe(200);
-    expect((await patch({ cohortIds: ['2'] })).body).toEqual({
+  // Either side can declare what the link is stored as. The cohort's own
+  // relation names its target alone.
+  it('requires create on an asEntity type the other side declares', async () => {
+    const { body } = await call(
+      'enroller-without-enrollment-key',
+      'PATCH',
+      '/entity/cohort/2',
+      { learnerIds: ['1'] },
+    );
+    expect(body).toEqual({
       code: 'FORBIDDEN',
       message:
-        "API key policy 'enroller-without-enrollment' does not allow create on 'enrollment', which learner→cohort creates",
+        "API key policy 'enroller-without-enrollment' does not allow create on 'enrollment', which cohort→learner creates",
     });
   });
 
@@ -1012,29 +1007,13 @@ describe('field-level write', () => {
     ).toEqual(['total']);
   });
 
-  it('requires read on every field a legacy $where names', async () => {
-    expect(
-      (
-        await write('PATCH', '/entity/order/1', {
-          notes: 'x',
-          $where: { status: 'open' },
-        })
-      ).status,
-    ).toBe(200);
-    expect(
-      await write('PATCH', '/entity/order/1', {
-        notes: 'x',
-        $where: { cost: { $gt: 1 } },
-      }),
-    ).toEqual({
-      status: 403,
-      body: {
-        code: 'FORBIDDEN_FIELDS',
-        message:
-          "API key policy 'writer' does not allow $where on these fields of 'order', which it cannot read: 'cost'",
-        fields: ['cost'],
-      },
+  it('checks a raw $where as the field it would be written as', async () => {
+    const { status, body } = await write('PATCH', '/entity/order/1', {
+      notes: 'x',
+      $where: { status: 'open' },
     });
+    expect(status).toBe(403);
+    expect(body.fields).toEqual(['$where']);
   });
 
   it('checks an upsert against both lists, and needs $entityId since the URL chooses the ID', async () => {

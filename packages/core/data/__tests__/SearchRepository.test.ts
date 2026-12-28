@@ -6,7 +6,7 @@ import type {
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import {
-  createEntityConfig,
+  defineEntity,
   resolveSearchConfig,
   searchConfigHash,
 } from '../../../base';
@@ -16,11 +16,13 @@ import { SearchRepository } from '../Search';
 
 const USER = 'user' as unknown as EntityType;
 
-const userConfig = createEntityConfig({
-  name: USER,
+const userConfig = defineEntity('user', {
   displayName: 'User',
-  baseSchema: z.object({ name: z.string(), email: z.string() }).partial(),
-  search: { fields: [{ field: 'name' }, { field: 'email' }] },
+  fields: {
+    name: z.string().optional(),
+    email: z.string().optional(),
+  },
+  search: ['name', 'email'],
 });
 const userHash = searchConfigHash(
   resolveSearchConfig(userConfig.search as never),

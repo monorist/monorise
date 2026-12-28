@@ -3,9 +3,11 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import {
   type Entity as EntityType,
-  createEntityConfig,
-  createMutualConfig,
+  defineEntity,
+  defineLink,
+  relation,
 } from '../../../base';
+import type { EntityConfigs } from '../../helpers/entity-config';
 import {
   createDynamoDbClient,
   createReplicationHandler,
@@ -34,46 +36,44 @@ const runBetween = async () => {
   await run?.();
 };
 
-const schema = z.object({ title: z.string() }).partial();
+// Items that can never be linked.
+const unlinkable = new Set<string>();
 const container = new DependencyContainer({
   EntityConfig: {
-    item: createEntityConfig({
-      name: 'item',
+    item: defineEntity('item', {
       displayName: 'Item',
-      baseSchema: schema,
-      tags: [
-        {
-          name: 'all',
-          processor: async () => {
-            await runBetween();
-            return [{ group: 'everything' }];
-          },
-        },
-      ],
-    }),
-    box: createEntityConfig({
-      name: 'box',
-      displayName: 'Box',
-      baseSchema: schema,
-      mutual: {
-        mutualSchema: z.object({ itemIds: z.string().array() }).partial(),
-        mutualFields: {
-          itemIds: {
-            entityType: ITEM,
-            // An item that can never be linked.
-            mutualDataProcessor: (_ids: string[], link: any) => {
-              if (link.data.title === 'unlinkable') throw new Error('refused');
-              return {};
-            },
-            mutual: createMutualConfig({
-              entities: [BOX, ITEM],
-              mutualDataSchema: z.object({}),
-            }),
-          },
+      fields: {
+        title: z.string().optional(),
+      },
+      tags: {
+        all: async () => {
+          await runBetween();
+          return [{ group: 'everything' }];
         },
       },
     }),
-  } as unknown as Record<EntityType, ReturnType<typeof createEntityConfig>>,
+    box: defineEntity('box', {
+      displayName: 'Box',
+      fields: {
+        title: z.string().optional(),
+      },
+      relations: {
+        itemIds: relation(
+          defineLink({
+            name: 'box-item',
+            between: ['box', 'item'],
+            data: z.object({}),
+          }),
+          {
+            data: ({ id }) => {
+              if (unlinkable.has(id)) throw new Error('refused');
+              return {};
+            },
+          },
+        ),
+      },
+    }),
+  } as unknown as EntityConfigs,
   AllowedEntityTypes: [ITEM, BOX],
   EmailAuthEnabledEntities: [],
   tableName: TABLE_NAME,
@@ -327,13 +327,19 @@ describe('a copy written from a read the entity has since outrun', () => {
       })
     ).Item;
 
+  const createUnlinkable = async () => {
+    const id = await create(ITEM, 'unlinkable');
+    unlinkable.add(id);
+    return id;
+  };
+
   it('a new link gets newer data though another in its event keeps failing', async () => {
     const itemId = await create(ITEM, 'old');
     const boxId = await create(BOX, 'old');
     beforeFirstLink(() => rename(ITEM, itemId, 'new'));
 
     const { batchItemFailures } = await attempt(
-      linkEvent(boxId, [itemId, await create(ITEM, 'unlinkable')]),
+      linkEvent(boxId, [itemId, await createUnlinkable()]),
     );
 
     expect(batchItemFailures).toHaveLength(1);
@@ -351,7 +357,7 @@ describe('a copy written from a read the entity has since outrun', () => {
     };
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
 
-    await attempt(linkEvent(boxId, [itemId, await create(ITEM, 'unlinkable')]));
+    await attempt(linkEvent(boxId, [itemId, await createUnlinkable()]));
     const messages = logged.mock.calls.flat().map(String);
     logged.mockRestore();
     mutualRepository.refreshCopy = refreshCopy;
@@ -362,7 +368,7 @@ describe('a copy written from a read the entity has since outrun', () => {
   it("a retry doesn't rewrite a link that's up to date", async () => {
     const itemId = await create(ITEM, 'old');
     const boxId = await create(BOX, 'old');
-    const event = linkEvent(boxId, [itemId, await create(ITEM, 'unlinkable')]);
+    const event = linkEvent(boxId, [itemId, await createUnlinkable()]);
     const rows = () =>
       Promise.all([
         row(`${BOX}#${boxId}`, `${ITEM}#${itemId}`),

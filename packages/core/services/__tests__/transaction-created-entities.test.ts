@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { type Entity as EntityType, createEntityConfig } from '../../../base';
+import { type Entity as EntityType, defineEntity } from '../../../base';
+import type { EntityConfigs } from '../../helpers/entity-config';
 import { MutualService, entityInTransactionKey } from '../mutual.service';
 import { TransactionService } from '../transaction.service';
 
@@ -11,17 +12,19 @@ const student = 'student' as unknown as EntityType;
 const course = 'course' as unknown as EntityType;
 
 const EntityConfig = {
-  student: createEntityConfig({
-    name: 'student',
+  student: defineEntity('student', {
     displayName: 'Student',
-    baseSchema: z.object({ name: z.string() }).partial(),
+    fields: {
+      name: z.string().optional(),
+    },
   }),
-  course: createEntityConfig({
-    name: 'course',
+  course: defineEntity('course', {
     displayName: 'Course',
-    baseSchema: z.object({ title: z.string() }).partial(),
+    fields: {
+      title: z.string().optional(),
+    },
   }),
-} as unknown as Record<EntityType, ReturnType<typeof createEntityConfig>>;
+} as unknown as EntityConfigs;
 
 describe('createMutual with an entity created in the same transaction', () => {
   it('takes that entity from the transaction instead of reading it', async () => {
@@ -98,7 +101,7 @@ describe('createMutual with an entity created in the same transaction', () => {
       { transactWriteItems: vi.fn(async () => ({})) } as never,
       vi.fn(async () => {}) as never,
       { afterCreateEntityHook: vi.fn() } as never,
-      {} as never,
+      { relationEvents: () => [] } as never,
       {
         prepareCreateMutual,
         refreshNewLinks: vi.fn(async () => undefined),

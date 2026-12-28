@@ -1,10 +1,11 @@
 import { TransactionCanceledException } from '@aws-sdk/client-dynamodb';
 import { Hono } from 'hono';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { Entity as EntityType, createEntityConfig } from '../../../base';
+import type { Entity as EntityType } from '../../../base';
 import { ENTITY_REPLICATION_INDEX } from '../../configs/service.config';
 import { setupCommonRoutes } from '../../controllers/setupRoutes';
 import { StandardErrorCode } from '../../errors/standard-error';
+import type { EntityConfigs } from '../../helpers/entity-config';
 import {
   MockEntityType,
   createDynamoDbClient,
@@ -25,10 +26,7 @@ const TABLE_NAME = getTableName();
 const dynamodbClient = createDynamoDbClient();
 const containerWith = (EmailAuthEnabledEntities: EntityType[]) => {
   const container = new DependencyContainer({
-    EntityConfig: createMockEntityConfig() as unknown as Record<
-      EntityType,
-      ReturnType<typeof createEntityConfig>
-    >,
+    EntityConfig: createMockEntityConfig() as unknown as EntityConfigs,
     AllowedEntityTypes: Object.values(
       MockEntityType,
     ) as unknown as EntityType[],
@@ -185,9 +183,9 @@ describe('deleting an entity frees its unique values', () => {
     const transact = vi.spyOn(dynamodbClient, 'transactWriteItems');
 
     // No unique fields to read first, so the delete itself returns the data.
-    expect(await repo.deleteEntity(PRODUCT, product.entityId as string)).toEqual(
-      product.data,
-    );
+    expect(
+      await repo.deleteEntity(PRODUCT, product.entityId as string),
+    ).toEqual(product.data);
 
     expect(transact).not.toHaveBeenCalled();
     transact.mockRestore();

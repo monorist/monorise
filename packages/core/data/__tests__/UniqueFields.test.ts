@@ -6,7 +6,7 @@ import { ulid } from 'ulid';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import type { Entity as EntityType } from '../../../base';
-import { createEntityConfig } from '../../../base';
+import { defineEntity } from '../../../base';
 import {
   createDynamoDbClient,
   createTestTable,
@@ -27,10 +27,13 @@ const baseSchema = z
 // made unique.
 const beforeUnique = new EntityRepository(
   {
-    member: createEntityConfig({
-      name: 'member',
+    member: defineEntity('member', {
       displayName: 'Member',
-      baseSchema,
+      fields: {
+        name: z.string().optional(),
+        handle: z.string().optional(),
+        code: z.string().optional(),
+      },
     }),
   } as never,
   TABLE_NAME,
@@ -39,11 +42,14 @@ const beforeUnique = new EntityRepository(
 );
 const repo = new EntityRepository(
   {
-    member: createEntityConfig({
-      name: 'member',
+    member: defineEntity('member', {
       displayName: 'Member',
-      baseSchema,
-      uniqueFields: ['handle', 'code'],
+      fields: {
+        name: z.string().optional(),
+        handle: z.string().optional(),
+        code: z.string().optional(),
+      },
+      unique: ['handle', 'code'],
     }),
   } as never,
   TABLE_NAME,
@@ -374,11 +380,14 @@ describe('unique fields', () => {
 // stubbed client to check what updateEntity asks DynamoDB for.
 describe('unique fields: requests sent to DynamoDB', () => {
   const uniqueConfig = {
-    member: createEntityConfig({
-      name: 'member',
+    member: defineEntity('member', {
       displayName: 'Member',
-      baseSchema,
-      uniqueFields: ['handle', 'code'],
+      fields: {
+        name: z.string().optional(),
+        handle: z.string().optional(),
+        code: z.string().optional(),
+      },
+      unique: ['handle', 'code'],
     }),
   } as never;
 

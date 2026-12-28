@@ -9,9 +9,14 @@ import {
   vi,
 } from 'vitest';
 import { z } from 'zod';
-import { type Entity as EntityType, createEntityConfig } from '../../../base';
+import {
+  type Entity as EntityType,
+  defineEntity,
+  relation,
+} from '../../../base';
 import { setupCommonRoutes } from '../../controllers/setupRoutes';
 import { StandardError, StandardErrorCode } from '../../errors/standard-error';
+import type { EntityConfigs } from '../../helpers/entity-config';
 import {
   createDynamoDbClient,
   createTestTable,
@@ -35,27 +40,26 @@ const LEARNER = 'learner' as unknown as EntityType;
 const COURSE = 'course' as unknown as EntityType;
 
 const EntityConfig = {
-  [LEARNER]: createEntityConfig({
-    name: LEARNER,
+  [LEARNER]: defineEntity('learner', {
     displayName: 'Learner',
-    baseSchema: z.object({ name: z.string(), points: z.number() }).partial(),
-    mutual: {
-      mutualSchema: z.object({ courseIds: z.string().array() }).partial(),
-      mutualFields: { courseIds: { entityType: COURSE } },
+    fields: {
+      name: z.string().optional(),
+      points: z.number().optional(),
+    },
+    relations: {
+      courseIds: relation('course'),
     },
   }),
-  [COURSE]: createEntityConfig({
-    name: COURSE,
+  [COURSE]: defineEntity('course', {
     displayName: 'Course',
-    baseSchema: z.object({ title: z.string() }).partial(),
+    fields: {
+      title: z.string().optional(),
+    },
   }),
 };
 
 const container = new DependencyContainer({
-  EntityConfig: EntityConfig as unknown as Record<
-    EntityType,
-    ReturnType<typeof createEntityConfig>
-  >,
+  EntityConfig: EntityConfig as unknown as EntityConfigs,
   AllowedEntityTypes: [LEARNER, COURSE],
   EmailAuthEnabledEntities: [],
   tableName: TABLE_NAME,

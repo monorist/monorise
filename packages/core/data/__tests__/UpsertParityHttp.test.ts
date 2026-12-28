@@ -10,9 +10,10 @@ import {
   vi,
 } from 'vitest';
 import { z } from 'zod';
-import { createEntityConfig } from '../../../base';
+import { defineEntity, relation } from '../../../base';
 import type { Entity as EntityType } from '../../../base';
 import { setupCommonRoutes } from '../../controllers/setupRoutes';
+import type { EntityConfigs } from '../../helpers/entity-config';
 import {
   createDynamoDbClient,
   createTestTable,
@@ -33,112 +34,82 @@ const TASK = 'task' as unknown as EntityType;
 const PROJECT = 'project' as unknown as EntityType;
 const TICKET = 'ticket' as unknown as EntityType;
 const FORM = 'form' as unknown as EntityType;
-const JOB = 'job' as unknown as EntityType;
-
-const endsAfterStart = (schema: z.ZodObject<z.ZodRawShape>) =>
-  schema.refine(
-    (data) => !data.startsAt || !data.endsAt || data.endsAt >= data.startsAt,
-    { message: 'endsAt is before startsAt', path: ['endsAt'] },
-  );
 
 const EntityConfig = {
-  // createSchema names fewer fields than baseSchema, and the type has an
-  // effect and a tag.
-  [BOOKING]: createEntityConfig({
-    name: 'booking',
+  // A type with a rule and a tag.
+  [BOOKING]: defineEntity('booking', {
     displayName: 'Booking',
-    baseSchema: z
-      .object({
-        title: z.string(),
-        startsAt: z.string(),
-        endsAt: z.string(),
-        status: z.enum(['open', 'closed']),
-        notes: z.string(),
-      })
-      .partial(),
-    createSchema: z.object({
+    fields: {
       title: z.string(),
       startsAt: z.string(),
       endsAt: z.string(),
-    }),
-    effect: endsAfterStart,
-    tags: [
-      {
-        name: 'status',
-        processor: (entity) =>
-          entity.data.status ? [{ group: entity.data.status as string }] : [],
+      status: z.enum(['open', 'closed']).optional(),
+      notes: z.string().optional(),
+    },
+    rules: {
+      endsAfterStart: {
+        fields: ['startsAt', 'endsAt'],
+        check: ({ startsAt, endsAt }) => endsAt >= startsAt,
+        message: 'endsAt is before startsAt',
+        path: 'endsAt',
       },
-    ],
-  }),
-  [MEMO]: createEntityConfig({
-    name: 'memo',
-    displayName: 'Memo',
-    baseSchema: z.object({ text: z.string() }).partial(),
-  }),
-  // A relationship required only on create, and an effect.
-  [TASK]: createEntityConfig({
-    name: 'task',
-    displayName: 'Task',
-    baseSchema: z.object({ title: z.string(), priority: z.number() }).partial(),
-    createSchema: z.object({ title: z.string() }),
-    effect: (schema) =>
-      schema.refine((data) => !data.priority || data.priority <= 5, {
-        message: 'priority is above 5',
-        path: ['priority'],
-      }),
-    mutual: {
-      mutualSchema: z.object({ projectIds: z.string().array() }).partial(),
-      createMutualSchema: z.object({ projectIds: z.string().array() }),
-      mutualFields: { projectIds: { entityType: PROJECT } },
+    },
+    tags: {
+      status: (entity) =>
+        entity.data.status ? [{ group: entity.data.status as string }] : [],
     },
   }),
-  [PROJECT]: createEntityConfig({
-    name: 'project',
-    displayName: 'Project',
-    baseSchema: z.object({ name: z.string() }).partial(),
+  [MEMO]: defineEntity('memo', {
+    displayName: 'Memo',
+    fields: {
+      text: z.string().optional(),
+    },
   }),
-  // A baseSchema that isn't .partial(), with a default on a field
-  // createSchema leaves out.
-  [TICKET]: createEntityConfig({
-    name: 'ticket',
+  // A relationship required only on create, and a rule.
+  [TASK]: defineEntity('task', {
+    displayName: 'Task',
+    fields: {
+      title: z.string(),
+      priority: z.number().optional(),
+    },
+    relations: {
+      projectIds: relation('project', { required: true }),
+    },
+    rules: {
+      priorityCap: {
+        fields: ['priority'],
+        check: ({ priority }) => !priority || priority <= 5,
+        message: 'priority is above 5',
+        path: 'priority',
+      },
+    },
+  }),
+  [PROJECT]: defineEntity('project', {
+    displayName: 'Project',
+    fields: {
+      name: z.string().optional(),
+    },
+  }),
+  // A field with a default.
+  [TICKET]: defineEntity('ticket', {
     displayName: 'Ticket',
-    baseSchema: z.object({
+    fields: {
       title: z.string(),
       status: z.enum(['open', 'closed']).default('open'),
-    }),
-    createSchema: z.object({ title: z.string() }),
-  }),
-  // A baseSchema that isn't .partial(), requiring a field createSchema
-  // leaves out.
-  [FORM]: createEntityConfig({
-    name: 'form',
-    displayName: 'Form',
-    baseSchema: z.object({ title: z.string(), owner: z.string() }),
-    createSchema: z.object({ title: z.string() }),
-  }),
-  // An effect that reads a relationship only create requires, without
-  // checking it's there.
-  [JOB]: createEntityConfig({
-    name: 'job',
-    displayName: 'Job',
-    baseSchema: z.object({ title: z.string() }).partial(),
-    createSchema: z.object({ title: z.string() }),
-    effect: (schema) =>
-      schema.refine((data) => data.projectIds.length <= 3, {
-        message: 'at most 3 projects',
-        path: ['projectIds'],
-      }),
-    mutual: {
-      mutualSchema: z.object({ projectIds: z.string().array() }).partial(),
-      createMutualSchema: z.object({ projectIds: z.string().array() }),
-      mutualFields: { projectIds: { entityType: PROJECT } },
     },
   }),
-} as unknown as Record<EntityType, ReturnType<typeof createEntityConfig>>;
+  [FORM]: defineEntity('form', {
+    displayName: 'Form',
+    fields: {
+      title: z.string(),
+      owner: z.string(),
+    },
+  }),
+} as unknown as EntityConfigs;
 
 const container = new DependencyContainer({
   EntityConfig,
-  AllowedEntityTypes: [BOOKING, MEMO, TASK, PROJECT, TICKET, FORM, JOB],
+  AllowedEntityTypes: [BOOKING, MEMO, TASK, PROJECT, TICKET, FORM],
   EmailAuthEnabledEntities: [],
   tableName: TABLE_NAME,
 });
@@ -189,7 +160,7 @@ describe('upsert over HTTP, as create and update', () => {
   beforeEach(() => publishEvent.mockClear());
 
   describe("the type's effect", () => {
-    it('refuses an insert the effect refuses, as create does', async () => {
+    it('refuses an insert a rule refuses, as create does', async () => {
       const res = await send('PUT', `/entity/${BOOKING}/b-effect-insert`, {
         ...booking,
         endsAt: '2026-02-01',
@@ -208,7 +179,7 @@ describe('upsert over HTTP, as create and update', () => {
       expect(upsertedEvents()).toHaveLength(0);
     });
 
-    it('refuses an overwrite the effect refuses, and keeps the entity', async () => {
+    it('refuses an overwrite a rule refuses, and keeps the entity', async () => {
       const path = `/entity/${BOOKING}/b-effect-overwrite`;
       expect((await send('PUT', path, booking)).status).toBe(200);
 
@@ -223,7 +194,7 @@ describe('upsert over HTTP, as create and update', () => {
     it('applies it with a relationship required only on create', async () => {
       const path = `/entity/${TASK}/t-effect`;
 
-      // Insert: the relationship is required, and the effect applies.
+      // Insert: the relationship is required, and the rule applies.
       expect((await send('PUT', path, { title: 'Draft' })).status).toBe(400);
       expect(
         (
@@ -244,7 +215,7 @@ describe('upsert over HTTP, as create and update', () => {
         ).status,
       ).toBe(200);
 
-      // Overwrite: the relationship isn't required, and the effect applies.
+      // Overwrite: the relationship isn't required, and the rule applies.
       const renamed = await send('PUT', path, { title: 'Final', priority: 3 });
       expect(renamed.status).toBe(200);
       expect(renamed.body).toMatchObject({
@@ -257,40 +228,9 @@ describe('upsert over HTTP, as create and update', () => {
       });
     });
 
-    it('answers 400, not 500, when the effect throws on an overwrite', async () => {
-      const path = `/entity/${JOB}/j-throws`;
-      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-      expect(
-        (await send('PUT', path, { title: 'First', projectIds: ['p-1'] }))
-          .status,
-      ).toBe(200);
-
-      // The overwrite leaves out projectIds, which the effect reads.
-      const res = await send('PUT', path, { title: 'Second' });
-      expect(res.status).toBe(400);
-      expect(res.body).toMatchObject({
-        code: 'API_VALIDATION_ERROR',
-        details: {
-          formErrors: [expect.stringContaining('effect')],
-        },
-      });
-      const read = await send('GET', `${path}?latest=true`);
-      expect(read.body).toMatchObject({ data: { title: 'First' } });
-
-      // A refusal by the effect itself is answered as before.
-      const refused = await send('PUT', path, {
-        title: 'Second',
-        projectIds: ['p-1', 'p-2', 'p-3', 'p-4'],
-      });
-      expect(refused.status).toBe(400);
-      expect(refused.body).toMatchObject({
-        details: { fieldErrors: { projectIds: ['at most 3 projects'] } },
-      });
-      warn.mockRestore();
-    });
   });
 
-  describe('fields only baseSchema names', () => {
+  describe('the fields of a type', () => {
     it('keeps them on insert and on overwrite', async () => {
       const path = `/entity/${BOOKING}/b-fields`;
 
@@ -320,7 +260,7 @@ describe('upsert over HTTP, as create and update', () => {
       });
     });
 
-    it('validates them against baseSchema', async () => {
+    it('validates them', async () => {
       const res = await send('PUT', `/entity/${BOOKING}/b-bad-status`, {
         ...booking,
         status: 'pending',
@@ -349,7 +289,7 @@ describe('upsert over HTTP, as create and update', () => {
       });
     });
 
-    it("requires the ones a baseSchema that isn't .partial() requires, as create does", async () => {
+    it("requires the ones a create does on insert", async () => {
       const path = `/entity/${FORM}/f-required`;
       const missing = await send('PUT', path, { title: 'Intake' });
       expect(missing.status).toBe(400);
@@ -367,13 +307,12 @@ describe('upsert over HTTP, as create and update', () => {
       });
     });
 
-    it('still drops a field no schema names', async () => {
+    it('refuses a field the entity does not declare', async () => {
       const res = await send('PUT', `/entity/${BOOKING}/b-unknown`, {
         ...booking,
         colour: 'blue',
       });
-      expect(res.status).toBe(200);
-      expect(res.body.data).not.toHaveProperty('colour');
+      expect(res.status).toBe(400);
     });
   });
 

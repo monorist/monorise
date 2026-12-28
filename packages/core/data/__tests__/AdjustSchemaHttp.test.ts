@@ -1,8 +1,9 @@
 import { Hono } from 'hono';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { type Entity as EntityType, createEntityConfig } from '../../../base';
+import { type Entity as EntityType, defineEntity } from '../../../base';
 import { setupCommonRoutes } from '../../controllers/setupRoutes';
+import type { EntityConfigs } from '../../helpers/entity-config';
 import {
   createDynamoDbClient,
   createTestTable,
@@ -18,55 +19,54 @@ const OPEN = 'open' as unknown as EntityType;
 
 const container = new DependencyContainer({
   EntityConfig: {
-    seat: createEntityConfig({
-      name: 'seat',
+    seat: defineEntity('seat', {
       displayName: 'Seat',
-      baseSchema: z
-        .object({
-          name: z.string(),
-          taken: z.number().int().min(0).max(10),
-          rating: z.number().positive().nullable().default(1),
-          price: z.number().min(0.1),
-          either: z.union([z.string(), z.number()]),
-          free: z.number(),
-          limit_data: z.number().min(0),
-          limit_0_0: z.number().min(0),
-          huge: z.number().min(-1e200).max(1e16),
-          endless: z.number().max(Number.MAX_VALUE),
-          fine: z.number().min(0).max(1),
-          orNull: z.number().min(0).or(z.null()),
-          ranges: z.union([
-            z.number().max(10),
-            z.number().int().max(20),
-            z.string(),
-          ]),
-          bands: z.union([
-            z.number().min(0).max(10),
-            z.number().min(100).max(200),
-          ]),
-          steps: z.union([z.literal(0), z.literal(10), z.literal('x')]),
-          // As many as DynamoDB takes in several lists of values.
-          levels: z.union(
+      fields: {
+        name: z.string().optional(),
+        taken: z.number().int().min(0).max(10).optional(),
+        rating: z.number().positive().nullable().default(1),
+        price: z.number().min(0.1).optional(),
+        either: z.union([z.string(), z.number()]).optional(),
+        free: z.number().optional(),
+        limit_data: z.number().min(0).optional(),
+        limit_0_0: z.number().min(0).optional(),
+        huge: z.number().min(-1e200).max(1e16).optional(),
+        endless: z.number().max(Number.MAX_VALUE).optional(),
+        fine: z.number().min(0).max(1).optional(),
+        orNull: z.number().min(0).or(z.null()).optional(),
+        ranges: z
+          .union([z.number().max(10), z.number().int().max(20), z.string()])
+          .optional(),
+        bands: z
+          .union([z.number().min(0).max(10), z.number().min(100).max(200)])
+          .optional(),
+        steps: z
+          .union([z.literal(0), z.literal(10), z.literal('x')])
+          .optional(),
+        // As many as DynamoDB takes in several lists of values.
+        levels: z
+          .union(
             Array.from({ length: 150 }, (_, at) => z.literal(at * 2)) as never,
-          ),
-          tooMany: z.union(
-            Array.from({ length: 900 }, (_, at) => z.literal(at)) as never,
-          ),
-          zero: z.number().min(0),
-          stampType: z.number(),
-          updatedAt: z.number(),
-          word: z.literal('x'),
-          one: z.literal(1),
-        })
-        .partial(),
+          )
+          .optional(),
+        tooMany: z
+          .union(Array.from({ length: 900 }, (_, at) => z.literal(at)) as never)
+          .optional(),
+        zero: z.number().min(0).optional(),
+        stampType: z.number().optional(),
+        limit_updatedAt: z.number().optional(),
+        word: z.literal('x').optional(),
+        one: z.literal(1).optional(),
+      },
       adjustmentConditions: undefined,
     }),
-    open: createEntityConfig({
-      name: 'open',
+    open: defineEntity('open', {
       displayName: 'Open',
-      baseSchema: z.object({ name: z.string() }).partial().passthrough(),
+      fields: {
+        name: z.string().optional(),
+      },
     }),
-  } as unknown as Record<EntityType, ReturnType<typeof createEntityConfig>>,
+  } as unknown as EntityConfigs,
   AllowedEntityTypes: [SEAT, OPEN],
   EmailAuthEnabledEntities: [],
   tableName: TABLE_NAME,
@@ -206,9 +206,9 @@ describe.each(Object.entries(ways))('adjust, %s', (_way, adjust) => {
     ],
     [
       "that shares a name with the update's own values",
-      { zero: 1, stampType: 1, updatedAt: 1 },
-      { zero: 5, stampType: 2, updatedAt: 3 },
-      { zero: 6, stampType: 3, updatedAt: 4 },
+      { zero: 1, stampType: 1, limit_updatedAt: 1 },
+      { zero: 5, stampType: 2, limit_updatedAt: 3 },
+      { zero: 6, stampType: 3, limit_updatedAt: 4 },
     ],
     ['of a union, when missing', {}, { ranges: 5 }, { ranges: 5 }],
     ['by a tiny step', { fine: 0 }, { fine: 1e-30 }, { fine: 1e-30 }],
@@ -233,11 +233,11 @@ describe.each(Object.entries(ways))('adjust, %s', (_way, adjust) => {
     expect(await read(SEAT, id)).toEqual(after);
   });
 
-  it('takes an undeclared field when the schema passes them through', async () => {
-    const id = await create(OPEN, { visits: 1 });
+  it('refuses a field the entity does not declare', async () => {
+    const id = await create(OPEN, { name: 'a' });
 
-    expect((await adjust(OPEN, id, { visits: 1 })).status).toBe(200);
-    expect(await read(OPEN, id)).toEqual({ visits: 2 });
+    expect((await adjust(OPEN, id, { visits: 1 })).status).toBe(400);
+    expect(await read(OPEN, id)).toEqual({ name: 'a' });
   });
 
   it('does not create an entity that does not exist', async () => {

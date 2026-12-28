@@ -1,13 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import {
-  createEntityConfig,
-  createMutualConfig,
-} from '../../../base';
+import { type Link, defineEntity, defineLink, relation } from '../../../base';
 import type { Entity as EntityType } from '../../../base';
 import { StandardError, StandardErrorCode } from '../../errors/standard-error';
 import { EVENT } from '../../types/event';
-import { MutualService, resolveAsEntity } from '../mutual.service';
+import { MutualService } from '../mutual.service';
 
 enum TestEntity {
   STUDENT = 'student',
@@ -16,156 +13,72 @@ enum TestEntity {
   BADGE = 'badge',
 }
 
-// The `asEntity` target(s): real createEntityConfig(...) results, since MutualConfig.asEntity
-// takes the config object directly (not a bare Entity value).
-const enrollmentEntityConfig = createEntityConfig({
-  name: TestEntity.ENROLLMENT,
+// The entities a link can also be stored as.
+const enrollmentEntityConfig = defineEntity('enrollment', {
   displayName: 'Enrollment',
-  baseSchema: z.object({ role: z.string(), enrolledAt: z.string() }).partial(),
-  createSchema: z.object({ role: z.string(), enrolledAt: z.string() }),
-});
-
-const badgeEntityConfig = createEntityConfig({
-  name: TestEntity.BADGE,
-  displayName: 'Badge',
-  baseSchema: z.object({ role: z.string(), enrolledAt: z.string() }).partial(),
-  createSchema: z.object({ role: z.string(), enrolledAt: z.string() }),
-});
-
-// An `asEntity` target that declares its OWN further mutualFields, with the mutual field made
-// REQUIRED at create time via `createMutualSchema` — the strictest case for the storage
-// narrowing: `badgeIds` is required by the target entity's own create-path validation, yet must
-// never be persisted as this mutual's `mutualData` or the synthetic entity's `data`.
-const enrollmentWithRequiredBadgesConfig = createEntityConfig({
-  name: TestEntity.ENROLLMENT,
-  displayName: 'Enrollment',
-  baseSchema: z.object({ role: z.string(), enrolledAt: z.string() }).partial(),
-  createSchema: z.object({ role: z.string(), enrolledAt: z.string() }),
-  mutual: {
-    mutualSchema: z.object({ badgeIds: z.string().array() }).partial(),
-    createMutualSchema: z.object({ badgeIds: z.string().array() }),
-    mutualFields: {
-      badgeIds: {
-        entityType: TestEntity.BADGE as unknown as EntityType,
-        mutual: createMutualConfig({
-          entities: [
-            TestEntity.ENROLLMENT as unknown as EntityType,
-            TestEntity.BADGE as unknown as EntityType,
-          ],
-          mutualDataSchema: z.object({}),
-        }),
-      },
-    },
+  fields: {
+    role: z.string(),
+    enrolledAt: z.string(),
   },
 });
 
-describe('createMutualConfig — asEntity', () => {
-  it('throws synchronously when both asEntity and mutualDataSchema are provided', () => {
-    expect(() =>
-      createMutualConfig({
-        entities: [
-          TestEntity.STUDENT as unknown as EntityType,
-          TestEntity.COURSE as unknown as EntityType,
-        ],
-        asEntity: enrollmentEntityConfig,
-        mutualDataSchema: z.object({ role: z.string() }),
-      }),
-    ).toThrow(/mutually exclusive/);
-  });
-
-  it('derives mutualDataSchema from asEntity.finalSchema when asEntity is set', () => {
-    const mutual = createMutualConfig({
-      entities: [
-        TestEntity.STUDENT as unknown as EntityType,
-        TestEntity.COURSE as unknown as EntityType,
-      ],
-      asEntity: enrollmentEntityConfig,
-    });
-
-    expect(mutual.mutualDataSchema).toBe(enrollmentEntityConfig.finalSchema);
-  });
-
-  it('leaves mutualDataSchema untouched (identity behavior) when asEntity is not set', () => {
-    const schema = z.object({ role: z.string() });
-    const mutual = createMutualConfig({
-      entities: [
-        TestEntity.STUDENT as unknown as EntityType,
-        TestEntity.COURSE as unknown as EntityType,
-      ],
-      mutualDataSchema: schema,
-    });
-
-    expect(mutual.mutualDataSchema).toBe(schema);
-    expect(mutual.asEntity).toBeUndefined();
-  });
+const badgeEntityConfig = defineEntity('badge', {
+  displayName: 'Badge',
+  fields: {
+    role: z.string(),
+    enrolledAt: z.string(),
+  },
 });
 
-describe('resolveAsEntity', () => {
-  it('resolves asEntity from config when no call-site options are given', () => {
-    expect(resolveAsEntity({ asEntity: enrollmentEntityConfig })).toBe(
-      TestEntity.ENROLLMENT,
-    );
-  });
-
-  it('call-site asEntity overrides config-level asEntity', () => {
-    const result = resolveAsEntity(
-      { asEntity: enrollmentEntityConfig },
-      { asEntity: TestEntity.BADGE as unknown as EntityType },
-    );
-
-    expect(result).toBe(TestEntity.BADGE);
-  });
-
-  it('works from call-site asEntity alone (no config)', () => {
-    const result = resolveAsEntity(undefined, {
-      asEntity: TestEntity.BADGE as unknown as EntityType,
-    });
-
-    expect(result).toBe(TestEntity.BADGE);
-  });
-
-  it('returns undefined when neither config nor call-site set it', () => {
-    expect(resolveAsEntity(undefined, {})).toBeUndefined();
-  });
+// An entity with a relation of its own, required on create: never stored as
+// the link's or the entity's data.
+const enrollmentWithRequiredBadgesConfig = defineEntity('enrollment', {
+  displayName: 'Enrollment',
+  fields: {
+    role: z.string(),
+    enrolledAt: z.string(),
+  },
+  relations: {
+    badgeIds: relation(
+      defineLink({
+        name: 'enrollment-badge',
+        between: ['enrollment', 'badge'],
+        data: z.object({}),
+      }),
+      { required: true },
+    ),
+  },
 });
 
 describe('MutualService.createMutual — asEntity integration', () => {
-  const mutualWithoutAsEntity = createMutualConfig({
-    entities: [
-      TestEntity.STUDENT as unknown as EntityType,
-      TestEntity.COURSE as unknown as EntityType,
-    ],
-    mutualDataSchema: z.object({ role: z.string(), enrolledAt: z.string() }),
+  const mutualWithoutAsEntity = defineLink({
+    name: 'student-course',
+    between: ['student', 'course'],
+    data: z.object({ role: z.string(), enrolledAt: z.string() }),
   });
 
-  const mutualWithAsEntity = createMutualConfig({
-    entities: [
-      TestEntity.STUDENT as unknown as EntityType,
-      TestEntity.COURSE as unknown as EntityType,
-    ],
-    asEntity: enrollmentEntityConfig,
+  const mutualWithAsEntity = defineLink({
+    name: 'student-course',
+    between: ['student', 'course'],
+    asEntity: 'enrollment',
   });
 
-  const buildEntityConfig = (mutual: ReturnType<typeof createMutualConfig>) =>
+  const buildEntityConfig = (mutual: Link) =>
     ({
-      [TestEntity.STUDENT]: createEntityConfig({
-        name: TestEntity.STUDENT,
+      [TestEntity.STUDENT]: defineEntity('student', {
         displayName: 'Student',
-        baseSchema: z.object({ name: z.string() }).partial(),
-        mutual: {
-          mutualSchema: z.object({ courseIds: z.string().array() }).partial(),
-          mutualFields: {
-            courseIds: {
-              entityType: TestEntity.COURSE as unknown as EntityType,
-              mutual,
-            },
-          },
+        fields: {
+          name: z.string().optional(),
+        },
+        relations: {
+          courseIds: relation(mutual),
         },
       }),
-      [TestEntity.COURSE]: createEntityConfig({
-        name: TestEntity.COURSE,
+      [TestEntity.COURSE]: defineEntity('course', {
         displayName: 'Course',
-        baseSchema: z.object({ title: z.string() }).partial(),
+        fields: {
+          title: z.string().optional(),
+        },
       }),
       [TestEntity.ENROLLMENT]: enrollmentEntityConfig,
       [TestEntity.BADGE]: badgeEntityConfig,
@@ -182,7 +95,9 @@ describe('MutualService.createMutual — asEntity integration', () => {
       checkMutualExist: vi.fn().mockResolvedValue(undefined),
       createMutualTransactItems: vi.fn().mockReturnValue([]),
     };
-    const ddbUtils = { executeTransactWrite: vi.fn().mockResolvedValue(undefined) };
+    const ddbUtils = {
+      executeTransactWrite: vi.fn().mockResolvedValue(undefined),
+    };
     const publishEvent = vi.fn().mockResolvedValue(undefined);
     const entityServiceLifeCycle = {
       afterCreateEntityHook: vi.fn().mockResolvedValue(undefined),
@@ -221,8 +136,12 @@ describe('MutualService.createMutual — asEntity integration', () => {
       mutualPayload: { role: 'student', enrolledAt: '2026-01-01' },
     });
 
-    expect(deps.entityRepository.createEntityTransactItems).not.toHaveBeenCalled();
-    expect(deps.entityServiceLifeCycle.afterCreateEntityHook).not.toHaveBeenCalled();
+    expect(
+      deps.entityRepository.createEntityTransactItems,
+    ).not.toHaveBeenCalled();
+    expect(
+      deps.entityServiceLifeCycle.afterCreateEntityHook,
+    ).not.toHaveBeenCalled();
     expect(createEntityEventCalls(deps.publishEvent)).toHaveLength(0);
   });
 
@@ -249,11 +168,16 @@ describe('MutualService.createMutual — asEntity integration', () => {
       },
     });
 
-    expect(deps.entityRepository.createEntityTransactItems).toHaveBeenCalledTimes(1);
-    expect(deps.ddbUtils.executeTransactWrite).toHaveBeenCalledTimes(1);
-    expect(deps.entityServiceLifeCycle.afterCreateEntityHook).toHaveBeenCalledTimes(1);
     expect(
-      deps.entityServiceLifeCycle.afterCreateEntityHook.mock.calls[0][0].entityType,
+      deps.entityRepository.createEntityTransactItems,
+    ).toHaveBeenCalledTimes(1);
+    expect(deps.ddbUtils.executeTransactWrite).toHaveBeenCalledTimes(1);
+    expect(
+      deps.entityServiceLifeCycle.afterCreateEntityHook,
+    ).toHaveBeenCalledTimes(1);
+    expect(
+      deps.entityServiceLifeCycle.afterCreateEntityHook.mock.calls[0][0]
+        .entityType,
     ).toBe(TestEntity.ENROLLMENT);
     expect(createEntityEventCalls(deps.publishEvent)).toHaveLength(0);
   });
@@ -278,10 +202,15 @@ describe('MutualService.createMutual — asEntity integration', () => {
       mutualPayload: { role: 'student', enrolledAt: '2026-01-01' },
     });
 
-    expect(deps.entityRepository.createEntityTransactItems).toHaveBeenCalledTimes(1);
-    expect(deps.entityServiceLifeCycle.afterCreateEntityHook).toHaveBeenCalledTimes(1);
     expect(
-      deps.entityServiceLifeCycle.afterCreateEntityHook.mock.calls[0][0].entityType,
+      deps.entityRepository.createEntityTransactItems,
+    ).toHaveBeenCalledTimes(1);
+    expect(
+      deps.entityServiceLifeCycle.afterCreateEntityHook,
+    ).toHaveBeenCalledTimes(1);
+    expect(
+      deps.entityServiceLifeCycle.afterCreateEntityHook.mock.calls[0][0]
+        .entityType,
     ).toBe(TestEntity.ENROLLMENT);
     expect(createEntityEventCalls(deps.publishEvent)).toHaveLength(0);
   });
@@ -308,18 +237,17 @@ describe('MutualService.createMutual — asEntity integration', () => {
     });
 
     expect(
-      deps.entityServiceLifeCycle.afterCreateEntityHook.mock.calls[0][0].entityType,
+      deps.entityServiceLifeCycle.afterCreateEntityHook.mock.calls[0][0]
+        .entityType,
     ).toBe(TestEntity.BADGE);
     expect(createEntityEventCalls(deps.publishEvent)).toHaveLength(0);
   });
 
   it("storage stays narrowed while afterCreateEntityHook receives the target entity's own mutual-field keys", async () => {
-    const mutualWithRequiredFurtherField = createMutualConfig({
-      entities: [
-        TestEntity.STUDENT as unknown as EntityType,
-        TestEntity.COURSE as unknown as EntityType,
-      ],
-      asEntity: enrollmentWithRequiredBadgesConfig,
+    const mutualWithRequiredFurtherField = defineLink({
+      name: 'student-course',
+      between: ['student', 'course'],
+      asEntity: 'enrollment',
     });
 
     const EntityConfig = buildEntityConfig(mutualWithRequiredFurtherField);
@@ -361,15 +289,10 @@ describe('MutualService.createMutual — asEntity integration', () => {
       enrolledAt: '2026-01-01',
     });
 
-    // ...but the hook does not get narrowed: it parses what it's given with
-    // `effectiveMutualSchema` to wire ENROLLMENT's own mutuals, so it needs `badgeIds`.
+    // ...but the hook gets them, to link them.
     const [, hookPayload] =
       deps.entityServiceLifeCycle.afterCreateEntityHook.mock.calls[0];
-    expect(hookPayload).toMatchObject({
-      role: 'student',
-      enrolledAt: '2026-01-01',
-      badgeIds: ['badge-1'],
-    });
+    expect(hookPayload).toEqual({ badgeIds: ['badge-1'] });
   });
 
   // The mutual is saved before the hook runs, so a relationship event of the

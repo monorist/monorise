@@ -1,10 +1,11 @@
 import { Hono } from 'hono';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { createEntityConfig } from '../../../base';
+import { defineEntity } from '../../../base';
 import type { Entity as EntityType } from '../../../base';
 import { setupCommonRoutes } from '../../controllers/setupRoutes';
 import { StandardError, StandardErrorCode } from '../../errors/standard-error';
+import type { EntityConfigs } from '../../helpers/entity-config';
 import {
   MockEntityType,
   createDynamoDbClient,
@@ -22,10 +23,7 @@ const dynamodbClient = createDynamoDbClient();
 const publishEvent = vi.fn().mockResolvedValue(undefined);
 
 const container = new DependencyContainer({
-  EntityConfig: createMockEntityConfig() as unknown as Record<
-    EntityType,
-    ReturnType<typeof createEntityConfig>
-  >,
+  EntityConfig: createMockEntityConfig() as unknown as EntityConfigs,
   AllowedEntityTypes: Object.values(MockEntityType) as unknown as EntityType[],
   EmailAuthEnabledEntities: [],
   tableName: TABLE_NAME,
@@ -45,13 +43,14 @@ const PRODUCT = MockEntityType.PRODUCT as unknown as EntityType;
 const ACCOUNT = 'account' as unknown as EntityType;
 const emailContainer = new DependencyContainer({
   EntityConfig: {
-    [ACCOUNT]: createEntityConfig({
-      name: 'account',
+    [ACCOUNT]: defineEntity('account', {
       displayName: 'Account',
-      baseSchema: z.object({ email: z.string().email(), name: z.string() }),
-      authMethod: { email: { tokenExpiresIn: 3600000 } },
+      fields: {
+        email: z.string().email(),
+        name: z.string(),
+      },
     }),
-  } as unknown as Record<EntityType, ReturnType<typeof createEntityConfig>>,
+  } as unknown as EntityConfigs,
   AllowedEntityTypes: [ACCOUNT],
   EmailAuthEnabledEntities: [ACCOUNT],
   tableName: TABLE_NAME,

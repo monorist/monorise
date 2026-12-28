@@ -1,16 +1,18 @@
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { type Entity as EntityType, createEntityConfig } from '../../../base';
+import { type Entity as EntityType, defineEntity } from '../../../base';
+import type { EntityConfigs } from '../../helpers/entity-config';
 import type { TransactionOperation } from '../../types/transaction';
 import { TransactionService } from '../transaction.service';
 
 const EntityConfig = {
-  order: createEntityConfig({
-    name: 'order',
+  order: defineEntity('order', {
     displayName: 'Order',
-    baseSchema: z.object({ status: z.string() }).partial(),
+    fields: {
+      status: z.string().optional(),
+    },
   }),
-} as unknown as Record<EntityType, ReturnType<typeof createEntityConfig>>;
+} as unknown as EntityConfigs;
 
 const run = async (operation: Record<string, unknown>) => {
   const transactWriteItems = vi.fn(async () => ({}));

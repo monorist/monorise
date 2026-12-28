@@ -28,6 +28,7 @@ class _RenamedZodError extends ZodError {}
 function fakeContext(body: object) {
   let statusCode = 200;
   return {
+    get: () => undefined,
     req: {
       header: () => undefined,
       param: () => ({ entityType: 'project', entityId: 'project-1' }),

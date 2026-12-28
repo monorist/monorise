@@ -4,7 +4,7 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import { z } from 'zod';
 import {
   type Entity as EntityType,
-  createEntityConfig,
+  defineEntity,
   searchConfigHash,
 } from '../../../base';
 import { setupCommonRoutes } from '../../controllers/setupRoutes';
@@ -24,19 +24,21 @@ import { DependencyContainer } from '../../services/DependencyContainer';
 const MEMBER = 'member' as unknown as EntityType;
 const TEAM = 'team' as unknown as EntityType;
 const EntityConfig = {
-  member: createEntityConfig({
-    name: 'member',
+  member: defineEntity('member', {
     displayName: 'Member',
-    baseSchema: z
-      .object({ name: z.string(), handle: z.string(), bio: z.string() })
-      .partial(),
-    uniqueFields: ['handle'],
-    search: { fields: [{ field: 'name' }] },
+    fields: {
+      name: z.string().optional(),
+      handle: z.string().optional(),
+      bio: z.string().optional(),
+    },
+    unique: ['handle'],
+    search: ['name'],
   }),
-  team: createEntityConfig({
-    name: 'team',
+  team: defineEntity('team', {
     displayName: 'Team',
-    baseSchema: z.object({ title: z.string() }).partial(),
+    fields: {
+      title: z.string().optional(),
+    },
   }),
 };
 

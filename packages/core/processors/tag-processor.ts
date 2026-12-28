@@ -249,7 +249,9 @@ export const handler =
             });
             errorContext.existingTags = existingTags;
 
-            const newTags = tagsOf(entity.toJSON() as StoredEntity<Fields>);
+            const newTags = await tagsOf(
+              entity.toJSON() as StoredEntity<Fields>,
+            );
             errorContext.newTags = newTags;
 
             const diff = compareTags(existingTags, newTags, entity.createdAt);

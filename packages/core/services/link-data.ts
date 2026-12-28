@@ -126,7 +126,7 @@ export const assertSentLinks = (
   for (const [field, relation] of Object.entries(
     relationsOf(entityConfigOf(configs, entityType)),
   )) {
-    if (!relation.link || relations[field] === undefined) continue;
+    if (relations[field] === undefined) continue;
     const rules = linkRules(configs, entityType, relation.target);
     const { ids, sent } = linksIn(relations[field]);
     for (const id of ids) {

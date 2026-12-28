@@ -386,7 +386,7 @@ describe('forLog', () => {
       .safeParse({ role: 'secret' });
     const logged = forLog(error) as { message: string };
 
-    expect(logged.message).toBe('role: invalid_enum_value');
+    expect(logged.message).toBe('role: invalid_value');
     expect(JSON.stringify(logged)).not.toContain('secret');
   });
 

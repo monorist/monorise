@@ -9,9 +9,10 @@ const setup = () => {
   const empty = { items: [], totalCount: 0 };
   const entityRepository = {
     listEntities: vi.fn().mockResolvedValue(empty),
-    queryEntities: vi.fn().mockResolvedValue(empty),
   };
-  const searchRepository = { searchConfig: vi.fn().mockReturnValue(undefined) };
+  const searchRepository = {
+    searchEntities: vi.fn().mockResolvedValue(empty),
+  };
   type Repositories = ConstructorParameters<typeof ListEntitiesController>;
   const controller = new ListEntitiesController(
     entityRepository as unknown as Repositories[0],
@@ -19,27 +20,30 @@ const setup = () => {
   );
   const app = new Hono();
   app.get('/entity/:entityType', controller.controller);
-  return { app, entityRepository };
+  return { app, entityRepository, searchRepository };
 };
 
 describe('ListEntitiesController: the query string it reads', () => {
   it('searches on the trimmed query, without a page', async () => {
-    const { app, entityRepository } = setup();
+    const { app, entityRepository, searchRepository } = setup();
     const response = await app.request(
       '/entity/order?query=%20ann+&limit=5&lastKey=k1',
     );
     expect(response.status).toBe(200);
-    expect(entityRepository.queryEntities).toHaveBeenCalledWith('order', 'ann');
+    expect(searchRepository.searchEntities).toHaveBeenCalledWith(
+      'order',
+      'ann',
+    );
     expect(entityRepository.listEntities).not.toHaveBeenCalled();
   });
 
   it('lists, with its page, when the query is blank', async () => {
-    const { app, entityRepository } = setup();
+    const { app, entityRepository, searchRepository } = setup();
     const response = await app.request(
       '/entity/order?query=%20+&limit=5&lastKey=k1',
     );
     expect(response.status).toBe(200);
-    expect(entityRepository.queryEntities).not.toHaveBeenCalled();
+    expect(searchRepository.searchEntities).not.toHaveBeenCalled();
     expect(entityRepository.listEntities).toHaveBeenCalledWith({
       entityType: 'order',
       limit: 5,

@@ -1,7 +1,8 @@
 import { Hono } from 'hono';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { Entity as EntityType, createEntityConfig } from '../../../base';
+import type { Entity as EntityType } from '../../../base';
 import { setupCommonRoutes } from '../../controllers/setupRoutes';
+import type { EntityConfigs } from '../../helpers/entity-config';
 import {
   MockEntityType,
   createDynamoDbClient,
@@ -17,10 +18,7 @@ const dynamodbClient = createDynamoDbClient();
 const mockEntityConfig = createMockEntityConfig();
 
 const container = new DependencyContainer({
-  EntityConfig: mockEntityConfig as unknown as Record<
-    EntityType,
-    ReturnType<typeof createEntityConfig>
-  >,
+  EntityConfig: mockEntityConfig as unknown as EntityConfigs,
   AllowedEntityTypes: Object.values(MockEntityType) as unknown as EntityType[],
   EmailAuthEnabledEntities: [],
   tableName: TABLE_NAME,

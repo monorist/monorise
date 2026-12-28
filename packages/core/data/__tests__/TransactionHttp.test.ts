@@ -1,7 +1,8 @@
 import { Hono } from 'hono';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { Entity as EntityType, createEntityConfig } from '../../../base';
+import type { Entity as EntityType } from '../../../base';
 import { setupCommonRoutes } from '../../controllers/setupRoutes';
+import type { EntityConfigs } from '../../helpers/entity-config';
 import {
   MockEntityType,
   createDynamoDbClient,
@@ -17,10 +18,7 @@ const dynamodbClient = createDynamoDbClient();
 const mockEntityConfig = createMockEntityConfig();
 
 const container = new DependencyContainer({
-  EntityConfig: mockEntityConfig as unknown as Record<
-    EntityType,
-    ReturnType<typeof createEntityConfig>
-  >,
+  EntityConfig: mockEntityConfig as unknown as EntityConfigs,
   AllowedEntityTypes: Object.values(MockEntityType) as unknown as EntityType[],
   EmailAuthEnabledEntities: [],
   tableName: TABLE_NAME,
@@ -97,7 +95,9 @@ describe('POST /transaction', () => {
   });
 
   it('should return 400 for a non-numeric adjustment value', async () => {
-    const wallet = await entityRepository.createEntity(WALLET, { balance: 100 });
+    const wallet = await entityRepository.createEntity(WALLET, {
+      balance: 100,
+    });
     const { status, data } = await post({
       operations: [
         {
@@ -114,7 +114,9 @@ describe('POST /transaction', () => {
 
   it('should return 400 for an unknown operation type', async () => {
     const { status, data } = await post({
-      operations: [{ operation: 'renameEntity', entityType: 'wallet', entityId: 'x' }],
+      operations: [
+        { operation: 'renameEntity', entityType: 'wallet', entityId: 'x' },
+      ],
     });
     expect(status).toBe(400);
     expect(data.code).toBe('TRANSACTION_INVALID_OPERATION');
@@ -143,9 +145,14 @@ describe('POST /transaction', () => {
     const spy = vi
       .spyOn(dynamodbClient, 'transactWriteItems')
       .mockRejectedValueOnce(
-        Object.assign(new Error('Transaction request cannot include multiple operations on one item'), {
-          name: 'ValidationException',
-        }),
+        Object.assign(
+          new Error(
+            'Transaction request cannot include multiple operations on one item',
+          ),
+          {
+            name: 'ValidationException',
+          },
+        ),
       );
 
     const { status, data } = await post({
@@ -153,7 +160,11 @@ describe('POST /transaction', () => {
         {
           operation: 'createEntity',
           entityType: MockEntityType.PRODUCT,
-          payload: { name: 'validation-exception-test', description: 'test', price: 1 },
+          payload: {
+            name: 'validation-exception-test',
+            description: 'test',
+            price: 1,
+          },
         },
       ],
     });

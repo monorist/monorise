@@ -10,10 +10,12 @@ import {
 import { z } from 'zod';
 import {
   type Entity as EntityType,
-  createEntityConfig,
-  createMutualConfig,
+  defineEntity,
+  defineLink,
+  relation,
 } from '../../../base';
 import { StandardError, StandardErrorCode } from '../../errors/standard-error';
+import type { EntityConfigs } from '../../helpers/entity-config';
 import {
   createDynamoDbClient,
   createTestTable,
@@ -33,47 +35,54 @@ const BOX = type('box');
 const SHELF = type('shelf');
 const SLOT = type('slot');
 
-const schema = z.object({ title: z.string() }).partial();
-const field = (from: EntityType, asEntity?: object) => ({
-  mutualSchema: z.object({ itemIds: z.string().array() }).partial(),
-  mutualFields: {
-    itemIds: {
-      entityType: ITEM,
-      mutual: createMutualConfig({
-        entities: [from, ITEM],
-        ...(asEntity ? { asEntity } : { mutualDataSchema: z.object({}) }),
-      } as never),
-    },
-  },
-});
-const slot = createEntityConfig({
-  name: 'slot',
+const slot = defineEntity('slot', {
   displayName: 'Slot',
-  baseSchema: schema,
+  fields: {
+    title: z.string().optional(),
+  },
 });
 const container = new DependencyContainer({
   EntityConfig: {
-    item: createEntityConfig({
-      name: 'item',
+    item: defineEntity('item', {
       displayName: 'Item',
-      baseSchema: schema,
+      fields: {
+        title: z.string().optional(),
+      },
     }),
     // Links to items plainly.
-    box: createEntityConfig({
-      name: 'box',
+    box: defineEntity('box', {
       displayName: 'Box',
-      baseSchema: schema,
-      mutual: field(BOX),
-    } as never),
+      fields: {
+        title: z.string().optional(),
+      },
+      relations: {
+        itemIds: relation(
+          defineLink({
+            name: 'box-item',
+            between: ['box', 'item'],
+            data: z.object({}),
+          }),
+        ),
+      },
+    }),
     // Each of its links to an item is a slot entity too.
-    shelf: createEntityConfig({
-      name: 'shelf',
+    shelf: defineEntity('shelf', {
       displayName: 'Shelf',
-      baseSchema: schema,
-      mutual: field(SHELF, slot),
-    } as never),
+      fields: {
+        title: z.string().optional(),
+      },
+      relations: {
+        itemIds: relation(
+          defineLink({
+            name: 'shelf-item',
+            between: ['shelf', 'item'],
+            asEntity: 'slot',
+          }),
+        ),
+      },
+    }),
     slot,
-  } as unknown as Record<EntityType, ReturnType<typeof createEntityConfig>>,
+  } as unknown as EntityConfigs,
   AllowedEntityTypes: [ITEM, BOX, SHELF, SLOT],
   EmailAuthEnabledEntities: [],
   tableName: TABLE_NAME,
