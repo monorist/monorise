@@ -1,4 +1,9 @@
-import type { CreatedEntity, Entity as EntityType } from '@monorise/base';
+import type {
+  Entity as EntityType,
+  Fields,
+  StoredEntity,
+  TagFn,
+} from '@monorise/base';
 import type { Context, SQSBatchItemFailure } from 'aws-lambda';
 import type { Entity } from '../data/Entity';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
@@ -167,9 +172,11 @@ export const handler =
       errorContext.body = body;
 
       try {
-        const tagConfigs = container.config.EntityConfig[entityType]?.tags;
+        const tags = Object.entries(
+          container.config.EntityConfig[entityType]?.tags ?? {},
+        ) as [string, TagFn][];
 
-        if (!tagConfigs || !tagConfigs.length) {
+        if (!tags.length) {
           // skip if entity has no tag configs
           continue;
         }
@@ -233,7 +240,7 @@ export const handler =
           errorContext.entity = entity;
 
           const added: (Tag & { tagName: string })[] = [];
-          for (const { name, processor } of tagConfigs) {
+          for (const [name, tagsOf] of tags) {
             errorContext.tagName = name;
             const existingTags = await tagRepository.getExistingTags({
               entityType,
@@ -242,9 +249,7 @@ export const handler =
             });
             errorContext.existingTags = existingTags;
 
-            const newTags = await processor(
-              entity as unknown as CreatedEntity<EntityType>,
-            );
+            const newTags = tagsOf(entity.toJSON() as StoredEntity<Fields>);
             errorContext.newTags = newTags;
 
             const diff = compareTags(existingTags, newTags, entity.createdAt);

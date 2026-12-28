@@ -248,6 +248,29 @@ export function fillDefaults<T extends Record<string, unknown>>(
 }
 
 /**
+ * @description The schemas of the data a link carries of its own: `create`
+ * fills defaults in, and `update` takes any of its keys and fills in none.
+ * Both refuse unknown keys. A link with `asEntity` takes that entity's instead.
+ */
+export function linkSchemas(link: Link): {
+  create: z.ZodObject;
+  update: z.ZodObject;
+} {
+  const data = link.data ?? z.object({});
+  return {
+    create: data.strict(),
+    update: z.strictObject(
+      Object.fromEntries(
+        Object.entries(data.shape).map(([key, field]) => [
+          key,
+          withoutDefaults(field as z.ZodType).optional(),
+        ]),
+      ),
+    ),
+  };
+}
+
+/**
  * @description The schema of a link's own data, given every entity by name:
  * with `asEntity`, that entity's fields.
  */

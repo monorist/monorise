@@ -1,4 +1,5 @@
-import type * as z from 'zod';
+import type { AnyEntity, Fields, Link, Relation, Rule } from '../entity/define';
+import { linkDataSchema } from '../entity/schemas';
 import type {
   ApiKeyAccessLevel,
   ApiKeyEntityGrant,
@@ -7,7 +8,6 @@ import type {
   ApiKeyPolicies,
   ApiKeyPolicy,
 } from '../types/api-key-policy.type';
-import type { Entity } from '../types/monorise.type';
 
 /**
  * @description Built-in policy: read, write and delete on every entity and
@@ -252,31 +252,6 @@ export const compileApiKeyPolicy = (
   };
 };
 
-/**
- * @description The parts of an entity config that policy validation reads.
- * Any config built by `createEntityConfig` satisfies it. Configs are keyed by
- * entity type.
- */
-export type ApiKeyPolicyEntityConfig = {
-  baseSchema: z.ZodObject;
-  createSchema?: z.ZodObject;
-  tags?: { name: string }[];
-  mutual?: {
-    mutualSchema?: z.ZodObject;
-    createMutualSchema?: z.ZodObject;
-    mutualFields?: Record<
-      string,
-      {
-        entityType: string | Entity;
-        mutual?: {
-          mutualDataSchema?: z.ZodObject;
-          asEntity?: { name: string | Entity };
-        };
-      }
-    >;
-  };
-};
-
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
@@ -290,7 +265,7 @@ const quoteList = (items: Iterable<string>) =>
  */
 export const validateApiKeyPolicies = (
   policies: unknown,
-  entityConfigs: Record<string, ApiKeyPolicyEntityConfig>,
+  entityConfigs: Record<string, AnyEntity>,
 ): string[] => {
   const errors: string[] = [];
   if (!isPlainObject(policies)) {
@@ -300,28 +275,15 @@ export const validateApiKeyPolicies = (
   const entityNames = Object.keys(entityConfigs);
   const isEntityType = (name: string) => hasOwn(entityConfigs, name);
 
-  const mutualFieldNames = (config: ApiKeyPolicyEntityConfig) =>
-    new Set([
-      ...Object.keys(config.mutual?.mutualFields ?? {}),
-      ...Object.keys(config.mutual?.mutualSchema?.shape ?? {}),
-      ...Object.keys(config.mutual?.createMutualSchema?.shape ?? {}),
-    ]);
+  const relationsOf = (entityType: string) =>
+    (entityConfigs[entityType]?.relations ?? {}) as Record<string, Relation>;
 
-  const ownFields = (config: ApiKeyPolicyEntityConfig) =>
-    new Set([
-      ...Object.keys(config.baseSchema?.shape ?? {}),
-      ...Object.keys(config.createSchema?.shape ?? {}),
-    ]);
-
-  // The mutual config for a pair can be declared on either side.
-  const mutualConfig = (byEntityType: string, entityType: string) => {
-    const declared = (from: string, to: string) =>
-      Object.values(entityConfigs[from]?.mutual?.mutualFields ?? {}).find(
-        (field) => field.entityType === to && field.mutual,
-      )?.mutual;
-    return (
-      declared(byEntityType, entityType) ?? declared(entityType, byEntityType)
-    );
+  // The link of a pair can be named by either side's relation.
+  const linkOf = (a: string, b: string): Link | undefined => {
+    const named = (from: string, to: string) =>
+      Object.values(relationsOf(from)).find(({ target }) => target === to)
+        ?.link;
+    return named(a, b) ?? named(b, a);
   };
 
   const checkFieldList = (
@@ -379,9 +341,11 @@ export const validateApiKeyPolicies = (
       return;
     }
     checkUnknownKeys(where, grant, MUTUAL_GRANT_KEYS);
-    const dataFields = mutualConfig(byEntityType, entityType)?.mutualDataSchema
-      ?.shape;
-    const allowed = dataFields ? new Set(Object.keys(dataFields)) : undefined;
+    const link = linkOf(byEntityType, entityType);
+    const allowed =
+      link && (!link.asEntity || isEntityType(link.asEntity))
+        ? new Set(Object.keys(linkDataSchema(link, entityConfigs).shape))
+        : undefined;
     for (const key of ['read', 'create', 'update', 'write']) {
       if (grant[key] === undefined) continue;
       checkFieldList(`${where}.${key}`, grant[key], allowed, () => undefined);
@@ -404,8 +368,7 @@ export const validateApiKeyPolicies = (
     }
     checkUnknownKeys(where, grant, ENTITY_GRANT_KEYS);
 
-    const fields = ownFields(config);
-    const mutualFields = mutualFieldNames(config);
+    const fields = new Set(Object.keys(config.fields));
     const fieldListErrors = errors.length;
     for (const key of ['read', 'create', 'update', 'write']) {
       if (grant[key] === undefined) continue;
@@ -419,8 +382,14 @@ export const validateApiKeyPolicies = (
             ? undefined
             : `'${field}' can only be granted in 'create' or 'write'`;
         }
-        if (mutualFields.has(field) && !fields.has(field)) {
-          return `'${field}' is a relationship field; grant it under 'mutuals' instead`;
+        if (hasOwn(config.relations, field)) {
+          return `'${field}' is a relation; grant it under 'mutuals' instead`;
+        }
+        if (key !== 'read' && config.serverOnly.includes(field)) {
+          return `'${field}' is serverOnly, so no policy can grant writing it`;
+        }
+        if (key === 'update' && config.immutable.includes(field)) {
+          return `'${field}' is immutable, so no policy can grant updating it`;
         }
         return undefined;
       });
@@ -443,7 +412,7 @@ export const validateApiKeyPolicies = (
       checkFieldList(
         `${where}.tags`,
         grant.tags,
-        new Set((config.tags ?? []).map((tag) => tag.name)),
+        new Set(Object.keys(config.tags)),
         () => undefined,
       );
     }
@@ -475,32 +444,57 @@ export const validateApiKeyPolicies = (
     const { create } = policy.entity(entityType);
     if (create === null) return;
 
-    if (create !== '*') {
-      const shape: Record<string, z.ZodTypeAny> = {
-        ...config.baseSchema?.shape,
-        ...config.createSchema?.shape,
-      };
-      const missing = Object.entries(shape)
-        .filter(([field, schema]) => !schema.isOptional() && !create.has(field))
-        .map(([field]) => field);
-      if (missing.length) {
+    const missing = Object.entries(config.fields as Fields)
+      .filter(
+        ([field, schema]) =>
+          !schema.safeParse(undefined).success &&
+          (config.serverOnly.includes(field) ||
+            (create !== '*' && !create.has(field))),
+      )
+      .map(([field]) => field);
+    if (missing.length) {
+      errors.push(
+        `${where}: create omits required field(s) ${quoteList(missing)}, so a key with this policy could never create one`,
+      );
+    }
+
+    for (const [field, { required, target }] of Object.entries(
+      relationsOf(entityType),
+    )) {
+      if (required && !policy.mutual(entityType, target)?.create) {
         errors.push(
-          `${where}: create omits required field(s) ${quoteList(missing)}, so a key with this policy could never create one`,
+          `${where}: create needs create on ${entityType}→${target}, because relation '${field}' is required`,
         );
       }
     }
+  };
 
-    const requiredMutuals = config.mutual?.createMutualSchema?.shape ?? {};
-    for (const [field, schema] of Object.entries(
-      requiredMutuals as Record<string, z.ZodTypeAny>,
+  // An update answers whether a rule holds, so writing one of the rule's
+  // fields tells a key about the others, which it may not be able to read.
+  const checkRulesAreReadable = (
+    where: string,
+    policy: CompiledApiKeyPolicy,
+    entityType: string,
+  ) => {
+    const config = entityConfigs[entityType];
+    const { read, update } = policy.entity(entityType);
+    if (update === null || read === '*') return;
+
+    for (const [name, rule] of Object.entries(
+      config.rules as Record<string, Rule>,
     )) {
-      const target = config.mutual?.mutualFields?.[field]?.entityType as
-        | string
-        | undefined;
-      if (schema.isOptional() || !target) continue;
-      if (!policy.mutual(entityType, target)?.create) {
+      if (rule.on && !rule.on.some((write) => write !== 'create')) continue;
+      const fields = rule.fields.map(String);
+      const writes = fields.some(
+        (field) =>
+          !config.serverOnly.includes(field) &&
+          !config.immutable.includes(field) &&
+          (update === '*' || update.has(field)),
+      );
+      const hidden = fields.filter((field) => !read?.has(field));
+      if (writes && hidden.length) {
         errors.push(
-          `${where}: create needs create on ${entityType}→${target}, because createMutualSchema requires '${field}'`,
+          `${where}: update can reveal ${quoteList(hidden)}, which the key can't read, through rule '${name}'. Grant read on it, or don't grant update on the rule's fields.`,
         );
       }
     }
@@ -553,11 +547,10 @@ export const validateApiKeyPolicies = (
     for (const entityType of entityNames) {
       const entityWhere = `${where}.entities.${entityType}`;
       checkCreateIsSatisfiable(entityWhere, compiled, entityType);
+      checkRulesAreReadable(entityWhere, compiled, entityType);
 
       for (const target of entityNames) {
-        const asEntity = mutualConfig(entityType, target)?.asEntity?.name as
-          | string
-          | undefined;
+        const asEntity = linkOf(entityType, target)?.asEntity;
         if (
           asEntity &&
           compiled.mutual(entityType, target)?.create &&
@@ -600,7 +593,7 @@ export const defineApiKeyPolicies = (
   // Lets the CLI validate the policies with this same version of the
   // validator, without resolving @monorise/base from the project itself.
   Object.defineProperty(policies, VALIDATE_API_KEY_POLICIES, {
-    value: (entityConfigs: Record<string, ApiKeyPolicyEntityConfig>) =>
+    value: (entityConfigs: Record<string, AnyEntity>) =>
       validateApiKeyPolicies(policies, entityConfigs),
     enumerable: false,
   });

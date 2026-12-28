@@ -5,6 +5,7 @@ import { StandardError, StandardErrorCode } from '../../errors/standard-error';
 import { flattenZodError, isZodError } from '../../errors/zod-error';
 import { queryParam } from '../../helpers/query-param';
 import type { MutualService } from '../../services/mutual.service';
+import { writeAccessOf } from '../../helpers/write-access';
 import { jsonBody } from '../json-body';
 
 export class CreateMutualController {
@@ -29,6 +30,7 @@ export class CreateMutualController {
         entityType,
         entityId,
         mutualPayload: body,
+        access: writeAccessOf(c),
         options: {
           asEntity: asEntity as unknown as EntityType,
         },

@@ -1,4 +1,5 @@
 import type { Entity } from '@monorise/base';
+import { type EntityConfigs, entityConfigOf } from './entity-config';
 
 /**
  * Whether the entity type defines tags. Sent as `hasTags` on every
@@ -8,6 +9,7 @@ import type { Entity } from '@monorise/base';
  * those.
  */
 export const hasTags = (
-  EntityConfig: Record<Entity, { tags?: readonly unknown[] } | undefined>,
+  EntityConfig: EntityConfigs,
   entityType: Entity,
-): boolean => Boolean(EntityConfig[entityType]?.tags?.length);
+): boolean =>
+  Object.keys(entityConfigOf(EntityConfig, entityType)?.tags ?? {}).length > 0;

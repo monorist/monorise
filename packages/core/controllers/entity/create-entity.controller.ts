@@ -5,6 +5,7 @@ import { StandardError, StandardErrorCode } from '../../errors/standard-error';
 import { flattenZodError, isZodError } from '../../errors/zod-error';
 import type { EntityService } from '../../services/entity.service';
 import { forLog } from '../../helpers/debug';
+import { writeAccessOf } from '../../helpers/write-access';
 import { jsonBody } from '../json-body';
 
 export class CreateEntityController {
@@ -26,10 +27,13 @@ export class CreateEntityController {
       });
     }
 
+    const { entityId: _id, createdAt: _createdAt, ...entityPayload } = body;
+
     try {
       const entity = await this.entityService.createEntity({
         entityType,
-        entityPayload: body,
+        entityPayload,
+        access: writeAccessOf(c),
         entityId: body.entityId,
         options: {
           createAndUpdateDatetime: body.createdAt,

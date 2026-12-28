@@ -74,7 +74,6 @@ import type {
   ApiKeyEntityAccess,
   ApiKeyFieldAccess,
   ApiKeyMutualAccess,
-  ApiKeyPolicyEntityConfig,
   CompiledApiKeyPolicy,
 } from './utils/api-key-policy';
 
@@ -138,7 +137,6 @@ export type {
   ApiKeyMutualGrant,
   ApiKeyPolicies,
   ApiKeyPolicy,
-  ApiKeyPolicyEntityConfig,
   ApiKeyRoutePermission,
   ApiKeyRoutePermissions,
   ApiKeySystemField,

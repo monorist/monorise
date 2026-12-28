@@ -9,13 +9,13 @@ import {
   type Entity as EntityType,
   type ResolvedSearchConfig,
   type SearchSettings,
-  type createEntityConfig,
   indexedWords,
   matchesSearch,
   planSearch,
   resolveSearchConfig,
   searchConfigHash,
 } from '@monorise/base';
+import type { EntityConfigs } from '../helpers/entity-config';
 import { Entity, type EntityRepository } from './Entity';
 
 // One marker row per entity type records which config its index was built
@@ -61,10 +61,7 @@ export class SearchRepository {
   private readyTypes = new Set<string>();
 
   constructor(
-    private readonly EntityConfig: Record<
-      EntityType,
-      ReturnType<typeof createEntityConfig>
-    >,
+    private readonly EntityConfig: EntityConfigs,
     private readonly TABLE_NAME: string,
     private readonly dynamodbClient: DynamoDB,
     private readonly entityRepository: EntityRepository,

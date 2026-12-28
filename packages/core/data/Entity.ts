@@ -10,13 +10,10 @@ import {
   type UpdateItemCommandInput,
 } from '@aws-sdk/client-dynamodb';
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
-import type {
-  EntitySchemaMap,
-  Entity as EntityType,
-  createEntityConfig,
-} from '@monorise/base';
+import type { EntitySchemaMap, Entity as EntityType } from '@monorise/base';
 import { ulid } from 'ulid';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
+import type { EntityConfigs } from '../helpers/entity-config';
 import { fromLastKeyQuery } from '../helpers/fromLastKeyQuery';
 import { retryOnConflict } from '../helpers/retry-on-conflict';
 import { toLastKeyResponse } from '../helpers/toLastKeyResponse';
@@ -151,10 +148,7 @@ export class Entity<T extends EntityType> extends Item {
 
 export class EntityRepository extends Repository {
   constructor(
-    private EntityConfig: Record<
-      EntityType,
-      ReturnType<typeof createEntityConfig>
-    >,
+    private EntityConfig: EntityConfigs,
     public readonly TABLE_NAME: string,
     private readonly dynamodbClient: DynamoDB,
     private readonly EmailAuthEnabledEntities: EntityType[],
@@ -175,7 +169,7 @@ export class EntityRepository extends Repository {
     updatedAt: string,
     opts: { mergeWithExisting: boolean; previousEntity?: Entity<T> },
   ): Promise<Date | undefined> {
-    const processor = this.EntityConfig[entityType]?.ttl?.processor;
+    const processor = this.EntityConfig[entityType]?.ttl;
     if (!processor) return undefined;
 
     let data: Record<string, any> = incomingData as Record<string, any>;
@@ -585,7 +579,7 @@ export class EntityRepository extends Repository {
       expiresAt,
     );
 
-    const uniqueFields = (this.EntityConfig[entityType].uniqueFields ||
+    const uniqueFields = (this.EntityConfig[entityType]?.unique ??
       []) as string[];
     const uniqueFieldValues: Record<string, string> = {};
 
@@ -655,7 +649,7 @@ export class EntityRepository extends Repository {
     payload: Partial<EntitySchemaMap[T]>,
   ): Promise<Entity<T>> {
     const currentDatetime = new Date().toISOString();
-    const uniqueFields = (this.EntityConfig[entityType].uniqueFields ||
+    const uniqueFields = (this.EntityConfig[entityType]?.unique ??
       []) as string[];
 
     if (Object.keys(payload).some((field) => uniqueFields.includes(field))) {
@@ -706,7 +700,10 @@ export class EntityRepository extends Repository {
         const params: UpdateItemCommandInput = {
           TableName: this.TABLE_NAME,
           ReturnValues: 'ALL_NEW',
-          ConditionExpression: stampedCondition('attribute_exists(PK)', ordered),
+          ConditionExpression: stampedCondition(
+            'attribute_exists(PK)',
+            ordered,
+          ),
           ReturnValuesOnConditionCheckFailure: 'ALL_OLD',
           Key: key,
           UpdateExpression: toUpdateExpressions.UpdateExpression,
@@ -929,13 +926,13 @@ export class EntityRepository extends Repository {
     try {
       const currentDatetime = stamp;
 
-      const uniqueFields = (this.EntityConfig[entityType].uniqueFields ||
+      const uniqueFields = (this.EntityConfig[entityType]?.unique ??
         []) as string[];
 
       const hasUniqueFields = Object.keys(toUpdate.data).some((field) =>
         uniqueFields.includes(field),
       );
-      const hasTtlProcessor = !!this.EntityConfig[entityType]?.ttl?.processor;
+      const hasTtlProcessor = !!this.EntityConfig[entityType]?.ttl;
 
       // Fetched once and shared between TTL merging and uniqueFields
       // diffing below, instead of each doing its own independent read.
@@ -1096,8 +1093,7 @@ export class EntityRepository extends Repository {
                   currentDatetime,
                   ordered,
                   err,
-                  (updateErr as { Item?: Record<string, AttributeValue> })
-                    .Item,
+                  (updateErr as { Item?: Record<string, AttributeValue> }).Item,
                 );
                 if (opts?.ConditionExpression) {
                   throw new StandardError(
@@ -1255,8 +1251,11 @@ export class EntityRepository extends Repository {
     ordered: boolean,
   ): Promise<Entity<T>> {
     const entity = new Entity(entityType, entityId);
-    const { UpdateExpression, ExpressionAttributeNames, ExpressionAttributeValues } =
-      this.toAdjustUpdate(adjustments);
+    const {
+      UpdateExpression,
+      ExpressionAttributeNames,
+      ExpressionAttributeValues,
+    } = this.toAdjustUpdate(adjustments);
 
     const updatedAtExpression = ', #updatedAt = :updatedAt';
     ExpressionAttributeNames['#updatedAt'] = 'updatedAt';
@@ -1324,7 +1323,7 @@ export class EntityRepository extends Repository {
     entityType: T,
     data: Record<string, unknown> = {},
   ): Record<string, string> {
-    const uniqueFields = (this.EntityConfig[entityType]?.uniqueFields ||
+    const uniqueFields = (this.EntityConfig[entityType]?.unique ??
       []) as string[];
     return Object.fromEntries(
       uniqueFields.flatMap((field) =>
@@ -1343,7 +1342,7 @@ export class EntityRepository extends Repository {
     data: Record<string, unknown> = {},
   ): Record<string, AttributeValue>[] {
     const entity = new Entity(entityType, entityId);
-    const uniqueFields = (this.EntityConfig[entityType]?.uniqueFields ||
+    const uniqueFields = (this.EntityConfig[entityType]?.unique ??
       []) as string[];
     return [
       { PK: { S: entity.listActionKey }, SK: entity.keys().PK },
@@ -1447,7 +1446,7 @@ export class EntityRepository extends Repository {
     entityType: T,
     entityId: string,
   ): Promise<Record<string, unknown> | undefined> {
-    const data = this.EntityConfig[entityType]?.uniqueFields?.length
+    const data = this.EntityConfig[entityType]?.unique.length
       ? await this.latestData(entityType, entityId)
       : undefined;
     let uniqueValues = this.uniqueValuesOf(entityType, data);
@@ -1520,59 +1519,5 @@ export class EntityRepository extends Repository {
 
       throw err;
     }
-  }
-
-  async queryEntities<T extends EntityType>(
-    entityType: T,
-    query: string,
-  ): Promise<{
-    items: Entity<T>[];
-    totalCount?: number;
-    filteredCount?: number;
-  }> {
-    const results: { items: Entity<T>[]; totalCount: number } = {
-      items: [],
-      totalCount: 0,
-    };
-    // let regex be empty if its invalid (eg. +)
-    let queryRegex = /(?:)/;
-    try {
-      queryRegex = new RegExp(query.toLowerCase());
-    } catch (err) {
-      return results;
-    }
-
-    const listResults = await this.listEntities<T>({
-      entityType,
-    });
-    results.items.push(...listResults.items);
-    results.totalCount += listResults.totalCount || 0;
-
-    const filteredItems: Entity<T>[] = [];
-
-    const { searchableFields } = this.EntityConfig[entityType];
-
-    for (const item of results.items) {
-      const searchTerm = (searchableFields ?? [])
-        .map((field) => {
-          // Arrays are matched by their elements; numbers as text.
-          const value = (item.data as Record<string, unknown>)[field as string];
-          return (Array.isArray(value) ? value : [value])
-            .filter((v) => typeof v === 'string' || typeof v === 'number')
-            .map((v) => String(v).toLowerCase())
-            .join(' ');
-        })
-        .join(' ');
-      const isMatched = queryRegex.test(searchTerm);
-      if (isMatched) {
-        filteredItems.push(item);
-      }
-    }
-
-    return {
-      items: filteredItems,
-      totalCount: results.totalCount,
-      filteredCount: filteredItems.length,
-    };
   }
 }

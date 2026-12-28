@@ -2,8 +2,8 @@ import type {
   ApiKeyPolicies,
   Entity as EntityType,
   SearchSettings,
-  createEntityConfig,
 } from '@monorise/base';
+import type { EntityConfigs } from './helpers/entity-config';
 import { setupCommonRoutes } from './controllers/setupRoutes';
 import { Entity, EntityRepository } from './data/Entity';
 import { Mutual, MutualRepository } from './data/Mutual';
@@ -46,7 +46,6 @@ import {
 import { transactional } from './helpers/transactional';
 import { TransactionService } from './services/transaction.service';
 
-
 class CoreFactory {
   public setupCommonRoutes: ReturnType<typeof setupCommonRoutes>;
   public mutualProcessor: ReturnType<typeof mutualProcessor>;
@@ -54,7 +53,9 @@ class CoreFactory {
   public searchReindexProcessor: ReturnType<typeof searchReindexProcessor>;
   public createEntityProcessor: ReturnType<typeof createEntityProcessor>;
   public analyticsProcessor: ReturnType<typeof analyticsProcessor>;
-  public analyticsBackfillProcessor: ReturnType<typeof analyticsBackfillProcessor>;
+  public analyticsBackfillProcessor: ReturnType<
+    typeof analyticsBackfillProcessor
+  >;
   public treeProcessor: ReturnType<typeof treeProcessor>;
   public tagProcessor: ReturnType<typeof tagProcessor>;
   public appHandler: ReturnType<typeof appHandler>;
@@ -66,7 +67,7 @@ class CoreFactory {
 
   constructor(
     private config: {
-      EntityConfig: Record<EntityType, ReturnType<typeof createEntityConfig>>;
+      EntityConfig: EntityConfigs;
       AllowedEntityTypes: EntityType[];
       EmailAuthEnabledEntities: EntityType[];
       ApiKeyPolicies?: ApiKeyPolicies;
@@ -82,7 +83,9 @@ class CoreFactory {
     this.searchReindexProcessor = searchReindexProcessor(dependencyContainer);
     this.createEntityProcessor = createEntityProcessor(dependencyContainer);
     this.analyticsProcessor = analyticsProcessor(this.config.EntityConfig);
-    this.analyticsBackfillProcessor = analyticsBackfillProcessor(this.config.EntityConfig);
+    this.analyticsBackfillProcessor = analyticsBackfillProcessor(
+      this.config.EntityConfig,
+    );
     this.treeProcessor = treeProcessor(dependencyContainer);
     this.tagProcessor = tagProcessor(dependencyContainer);
     this.appHandler = appHandler(dependencyContainer);

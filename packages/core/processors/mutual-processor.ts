@@ -13,7 +13,12 @@ import {
   parseSQSBusEvent,
   reportFailures,
 } from '../helpers/event';
-import { resolveAsEntity } from '../services/mutual.service';
+import {
+  entityConfigOf,
+  relationTo,
+  relationsOf,
+} from '../helpers/entity-config';
+import { linkRules, relationLinkData } from '../services/link-data';
 import { refreshNewLinks } from '../services/refresh-new-links';
 import type { DependencyContainer } from '../services/DependencyContainer';
 import { EVENT } from '../types/event';
@@ -26,7 +31,10 @@ export type EventDetailBody = {
   entityType: Entity;
   field: string;
   publishedAt: string;
-  customContext?: Record<string, unknown>;
+  /** The link data the body sent, by the linked entity's ID. */
+  sent?: Record<string, Record<string, unknown>>;
+  /** What a tree's processors passed on. */
+  treeContext?: Record<string, unknown>;
 };
 
 const processEntities = async (
@@ -107,7 +115,8 @@ export const handler =
           entityType,
           field,
           publishedAt,
-          customContext,
+          sent,
+          treeContext,
         } = detail;
         errorContext.body = body;
         // Not an error, but the only trace of a link that was asked for.
@@ -123,10 +132,9 @@ export const handler =
 
         try {
           // Validate if mutual configuration exists
-          const config =
-            container.config.EntityConfig[byEntityType]?.mutual?.mutualFields?.[
-              field
-            ];
+          const config = relationsOf(
+            entityConfigOf(container.config.EntityConfig, byEntityType),
+          )[field];
 
           if (!config) {
             throw new StandardError(
@@ -135,34 +143,33 @@ export const handler =
             );
           }
 
-          const mutualDataProcessor =
-            config.mutualDataProcessor ?? (() => ({}));
-          const mutualDataSchema = config.mutual?.mutualDataSchema;
-
-          // Resolved once per record — no call-site options exist in this automatic/declarative
-          // path, so this always resolves to whatever `createMutualConfig({ asEntity })`
-          // declared (or undefined, unchanged from today).
-          const asEntity = resolveAsEntity(config.mutual, {});
-
-          // `mutualDataSchema` (finalSchema-derived when `asEntity` is set — see
-          // `createMutualConfig`) is kept as-is for `afterCreateEntityHook`'s benefit below (it
-          // needs the fuller shape to wire the target entity's own further `mutualFields`).
-          // `asEntityStorageSchema`, when present, is what actually gets PARSED AND STORED as
-          // this mutual's `mutualData` / the synthetic entity's `data` — narrower on purpose, so
-          // the target entity's own further-`mutualFields` keys never get baked into storage. See
-          // `MutualService.createMutual`'s matching comment for the full rationale.
-          const asEntityStorageSchema = asEntity
-            ? (config.mutual?.asEntity?.createSchema ??
-              config.mutual?.asEntity?.baseSchema)
-            : undefined;
+          const rules = linkRules(
+            container.config.EntityConfig,
+            byEntityType,
+            entityType,
+          );
+          const asEntity = rules.asEntity?.name as unknown as
+            | Entity
+            | undefined;
+          const linkData = (id: string, current?: Record<string, unknown>) =>
+            relationLinkData(config, {
+              id,
+              ids: mutualIds ?? [],
+              // A copy, so a function that edits it in place doesn't make it
+              // look unchanged.
+              ...(current && { current: structuredClone(current) }),
+              sent: sent?.[id],
+              context: treeContext,
+            });
 
           // Whether the other entity type has a field for this relationship
           // too. The lock turns away this side's older events, but the other
           // side's run under a lock of their own.
-          const otherSideEdits = Object.values(
-            container.config.EntityConfig[entityType]?.mutual?.mutualFields ??
-              {},
-          ).some((otherField) => otherField.entityType === byEntityType);
+          const otherSideEdits = !!relationTo(
+            container.config.EntityConfig,
+            entityType,
+            byEntityType,
+          );
 
           // A link is stamped with its event's time when it's made.
           const madeByThisEvent = (link: { createdAt?: string }) =>
@@ -187,7 +194,7 @@ export const handler =
           };
           // Fetch related entities in parallel. The links are read strongly
           // consistently: a kept link is written back with what the
-          // mutualDataProcessor makes of its stored copy, and a lagging copy
+          // relation's `data` makes of its stored copy, and a lagging copy
           // would undo a direct update made to it just before.
           const [firstRead, mutuals] = await Promise.all([
             readEntity(byEntityType, byEntityId).catch(goneAsValue),
@@ -253,8 +260,8 @@ export const handler =
           const toUpdateEntityIds = [...existingEntityIds].filter((id) =>
             newMutualIds.has(id),
           );
-          // A link the field keeps is given to the mutualDataProcessor as
-          // stored, so the processor can keep what the link carries.
+          // A link the field keeps is given to the relation's `data` as stored,
+          // so it can keep what the link carries.
           const storedMutuals = new Map(
             links.map((mutual) => [mutual.entityId, mutual]),
           );
@@ -264,28 +271,11 @@ export const handler =
           errorContext.deletedEntityIds = deletedEntityIds;
           errorContext.toUpdateEntityIds = toUpdateEntityIds;
 
-          // What the mutualDataProcessor makes of a new link to `id`, parsed
-          // with the full schema: the value the create hook wires an
-          // `asEntity` projection's own relationships from.
+          // A new link's data, with the relations of the entity it's also
+          // stored as.
           const newLinkData = async (id: string) => {
             const entity = await readEntity(entityType, id).catch(warnIfGone);
-            const processedMutualData = mutualDataProcessor(
-              mutualIds,
-              new Mutual(
-                byEntityType,
-                byEntityId,
-                byEntity.data,
-                entityType,
-                id,
-                entity.data,
-                {},
-              ),
-              customContext,
-            );
-            const parsedMutualData = mutualDataSchema
-              ? mutualDataSchema.parse(processedMutualData)
-              : processedMutualData;
-            return { entity, processedMutualData, parsedMutualData };
+            return { entity, ...rules.parseNew(linkData(id), 'server') };
           };
 
           // The links this event made, to check once they're all written.
@@ -295,17 +285,13 @@ export const handler =
           const addEntities = await processEntities(
             addedEntityIds,
             async (id) => {
-              const { entity, processedMutualData, parsedMutualData } =
-                await newLinkData(id);
-              // Narrower value for anything actually PERSISTED (mutual.mutualData, the synthetic
-              // entity's data) — `parsedMutualData` stays the fuller finalSchema-shaped value for
-              // the hook call below. See `asEntityStorageSchema`'s own comment above.
-              const storedMutualData = asEntityStorageSchema
-                ? asEntityStorageSchema.parse(processedMutualData)
-                : parsedMutualData;
+              const {
+                entity,
+                data: storedMutualData,
+                relations,
+              } = await newLinkData(id);
 
               if (!asEntity) {
-                // Unchanged path — existing configs (no `asEntity`) are completely unaffected.
                 const link = await mutualRepository.createMutual(
                   byEntityType,
                   byEntityId,
@@ -313,7 +299,7 @@ export const handler =
                   entityType,
                   id,
                   entity.data,
-                  parsedMutualData,
+                  storedMutualData,
                   {
                     ConditionExpression:
                       'attribute_not_exists(#mutualUpdatedAt) OR #mutualUpdatedAt < :publishedAt',
@@ -336,7 +322,7 @@ export const handler =
               }
 
               // `asEntity` materializes this mutual as a real Entity too — see
-              // `MutualConfig.asEntity` (packages/base). Built manually here (rather than
+              // `defineLink`'s `asEntity` (packages/base). Built manually here (rather than
               // delegating to `MutualService.createMutual`) so the mutual Put's idempotency
               // `ConditionExpression` — required because this processor may reprocess/retry
               // events out of order — is preserved unchanged; `MutualService.createMutual` runs
@@ -412,15 +398,9 @@ export const handler =
               });
               newLinks.push(mutual);
 
-              // `parsedMutualData` (the fuller, mutualDataSchema/finalSchema-shaped value), NOT
-              // the narrowed `storedMutualData`: the hook parses what it's given with
-              // `effectiveMutualSchema` to wire the synthetic entity's OWN further
-              // `mutualFields`, so the narrowed value would silently drop that wiring. Keep
-              // `storedMutualData` for what is actually written to storage (`new Mutual(...)` /
-              // `new EntityRecord(...)` above).
               await entityServiceLifeCycle.afterCreateEntityHook(
                 entityRecord,
-                parsedMutualData,
+                relations,
               );
             },
           );
@@ -465,7 +445,7 @@ export const handler =
               // The earlier attempt may have failed before checking it.
               if (isRetried) newLinks.push(kept);
               if (asEntity && kept?.mutualId && isRetried) {
-                const [projection, { parsedMutualData }] = await Promise.all([
+                const [projection, { relations }] = await Promise.all([
                   readEntity(asEntity, kept.mutualId, [
                     { consistentRead: true },
                   ]),
@@ -473,46 +453,17 @@ export const handler =
                 ]);
                 await entityServiceLifeCycle.afterCreateEntityHook(
                   projection,
-                  parsedMutualData,
+                  relations,
                 );
                 return;
               }
 
-              // Without a mutualDataProcessor there is nothing to recompute:
-              // `{}` changes no mutualData keys.
-              let storedMutualData: Record<string, unknown> = {};
-              if (config.mutualDataProcessor) {
-                const stored = kept;
-                const toDate = (iso?: string) =>
-                  iso ? new Date(iso) : undefined;
-                const processedMutualData = mutualDataProcessor(
-                  mutualIds,
-                  new Mutual(
-                    byEntityType,
-                    byEntityId,
-                    byEntity.data,
-                    entityType,
-                    id,
-                    stored?.data ?? {},
-                    // A copy, so a processor that edits it in place doesn't
-                    // make it look unchanged below.
-                    structuredClone(stored?.mutualData ?? {}),
-                    stored?.mutualId,
-                    toDate(stored?.createdAt),
-                    toDate(stored?.updatedAt),
-                    toDate(stored?.mutualUpdatedAt),
-                  ),
-                  customContext,
-                );
-                const parsedMutualData = mutualDataSchema
-                  ? mutualDataSchema.parse(processedMutualData)
-                  : processedMutualData;
-                // Same narrowing as the addEntities branch — an update to an `asEntity` mutual
-                // must not persist the target entity's own further-`mutualFields` keys either.
-                storedMutualData = asEntityStorageSchema
-                  ? asEntityStorageSchema.parse(processedMutualData)
-                  : parsedMutualData;
-              }
+              // `{}` changes nothing: a relation with no data of its own, for a
+              // link the body sent none for.
+              const storedMutualData = rules.parsePatch(
+                linkData(id, kept?.mutualData as Record<string, unknown>),
+                'server',
+              );
 
               // A link that keeps its data isn't written, unless the other
               // side edits it too: then it gets this event's mutualUpdatedAt,

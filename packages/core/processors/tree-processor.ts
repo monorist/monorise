@@ -1,4 +1,4 @@
-import type { Entity } from '@monorise/base';
+import type { Entity, Tree } from '@monorise/base';
 import type { SQSBatchItemFailure } from 'aws-lambda';
 import type { MutualRepository } from '../data/Mutual';
 import { PROJECTION_EXPRESSION } from '../data/ProjectionExpression';
@@ -11,7 +11,6 @@ import {
 import type { publishEvent as publishEventType } from '../helpers/event';
 import type { EventDetailBody as MutualProcessorEventDetailBody } from '../processors/mutual-processor';
 import type { DependencyContainer } from '../services/DependencyContainer';
-import type { Trees } from '../types/entity.type';
 import { EVENT } from '../types/event';
 import { forLog, jsonForLog } from '../helpers/debug';
 
@@ -34,7 +33,7 @@ async function processTrees({
   publishEvent: typeof publishEventType;
   byEntityType: Entity;
   byEntityId: string;
-  trees: Trees;
+  trees: readonly Tree[];
   publishedAt: string;
 }) {
   const mutualCache: Partial<
@@ -69,11 +68,11 @@ async function processTrees({
     },
   ];
 
-  for (const { mutualField, targetEntityType, entityPaths } of trees) {
+  for (const { relation, targetEntityType, entityPaths } of trees) {
     let toBePublishedContext: Record<string, any> = {};
 
     for (const [index, entityPath] of entityPaths.entries()) {
-      const entityType = entityPath.entityType as keyof typeof mutualCache;
+      const entityType = entityPath.entityType as unknown as Entity;
 
       // skip cached
       if (!entityPath.skipCache && mutualCache[entityType]) {
@@ -84,7 +83,7 @@ async function processTrees({
       mutualCache[entityType] = [];
 
       const parentEntityType = entityPaths[index - 1]
-        .entityType as keyof typeof mutualCache;
+        .entityType as unknown as Entity;
       const parentEntities = mutualCache[parentEntityType] ?? [];
 
       // find all nested entities
@@ -96,7 +95,7 @@ async function processTrees({
           await mutualRepository.listEntitiesByEntity(
             parentEntityType,
             parentEntityId,
-            entityPath.entityType,
+            entityPath.entityType as unknown as Entity,
             {
               ProjectionExpression: PROJECTION_EXPRESSION.MUTUAL_DATA_ONLY,
             },
@@ -122,7 +121,7 @@ async function processTrees({
     }
 
     const mutualIds = (
-      mutualCache[targetEntityType as keyof typeof mutualCache] ?? []
+      mutualCache[targetEntityType as unknown as Entity] ?? []
     ).map((item) => item.entityId);
 
     await publishEvent<MutualProcessorEventDetailBody>({
@@ -130,10 +129,10 @@ async function processTrees({
       payload: {
         byEntityType,
         byEntityId,
-        entityType: targetEntityType,
-        field: mutualField,
+        entityType: targetEntityType as unknown as Entity,
+        field: relation,
         mutualIds,
-        customContext: toBePublishedContext,
+        treeContext: toBePublishedContext,
         publishedAt,
       },
     });
@@ -155,12 +154,9 @@ async function publishToSubscribers({
 }) {
   const listeners = container.config.AllowedEntityTypes.reduce(
     (acc, configKey: Entity) => {
-      const { subscribes } =
-        container.config.EntityConfig[configKey].mutual ?? {};
-
-      const hasSubscription = (subscribes ?? []).some(
-        ({ entityType }) => entityType === byEntityType,
-      );
+      const hasSubscription = container.config.EntityConfig[
+        configKey
+      ].subscribes.includes(byEntityType as unknown as string);
 
       return [
         ...acc,
@@ -222,14 +218,11 @@ export const handler =
       };
 
       try {
-        const isEntityTypeSubscribed = (
-          container.config.EntityConfig[byEntityType]?.mutual?.subscribes ?? []
-        ).some(
-          ({ entityType: subscribedEntityType }) =>
-            subscribedEntityType === entityType,
+        const config = container.config.EntityConfig[byEntityType];
+        const isEntityTypeSubscribed = !!config?.subscribes.includes(
+          entityType as unknown as string,
         );
-        const hasTrees =
-          container.config.EntityConfig[byEntityType]?.mutual?.prejoins;
+        const hasTrees = !!config?.trees.length;
         const shouldProcessTrees = isEntityTypeSubscribed && hasTrees;
         errorContext = {
           ...errorContext,
@@ -244,9 +237,7 @@ export const handler =
             publishEvent,
             byEntityType,
             byEntityId,
-            trees:
-              container.config.EntityConfig[byEntityType]?.mutual?.prejoins ??
-              [],
+            trees: config.trees,
             publishedAt,
           });
         }
