@@ -26,6 +26,7 @@ import {
   broadcast,
   broadcastToFeedSubscribers,
   connect,
+  disconnect,
 } from '../../processors/websocket-processor';
 import { handler as replicationHandler } from '../../processors/replication-processor';
 import { DependencyContainer } from '../../services/DependencyContainer';
@@ -596,6 +597,400 @@ describe('WebSocket tickets, connections and feeds', () => {
       );
       expect(readRelationships).not.toHaveBeenCalled();
       readRelationships.mockRestore();
+    });
+  });
+
+  // A feed note says a feed entity type may follow a type, and lasts 2 hours
+  // past the last connect that wrote it. A follower row says a live
+  // connection's feed does, and goes with the connection, so a type no
+  // connection follows any more stops costing a fan-out once its last
+  // follower closes.
+  describe('feed followers', () => {
+    const message = { type: 'entity.updated', id: 'x', payload: {} } as never;
+    const nowSeconds = () => Math.floor(Date.now() / 1000);
+
+    const followers = async (changedType: string) =>
+      (
+        await wsRepo.querySubscriptionsByKey(
+          `SUB#FEEDTYPE#${changedType}#workspace`,
+        )
+      ).map((row) => row.connectionId);
+
+    // A note this version has renewed for longer than a connection lives, so
+    // every live feed that follows the type has a follower row.
+    const noteWithFollowers = (changedType: string) =>
+      put({
+        PK: `SUB#FEEDTYPE#${changedType}`,
+        SK: 'workspace',
+        expiresAt: nowSeconds() + 3600,
+        followersCompleteFrom: nowSeconds() - 60,
+      });
+
+    const connectFeed = async (
+      workspaceId: string,
+      feedTypes: string[],
+      subscriberId = `staff-${workspaceId}`,
+    ) => {
+      const { data } = await issueTicket('workspace', workspaceId, {
+        subscriberId,
+        feedTypes,
+      });
+      const connected = await connectWith({ ticket: data.ticket });
+      expect(connected.statusCode).toBe(200);
+      return connected.connectionId;
+    };
+
+    const disconnectFrom = (connectionId: string) =>
+      disconnect(container)({ requestContext: { connectionId } } as never);
+
+    // A change to an entity of `changedType` in channel `channelId`, which is
+    // linked to workspace `workspaceId`. Returns who got it, and whether the
+    // fan-out read the channel's relationships.
+    const fanOut = async (channelId: string, changedType: string) => {
+      calls.length = 0;
+      const readRelationships = vi.spyOn(
+        wsRepo,
+        'queryMutualConnectionsOfType',
+      );
+      const { ApiGatewayManagementApiClient } = await import(
+        '@aws-sdk/client-apigatewaymanagementapi'
+      );
+      await broadcastToFeedSubscribers(
+        new ApiGatewayManagementApiClient({}),
+        wsRepo,
+        'channel',
+        channelId,
+        changedType,
+        message,
+      );
+      const readLinks = readRelationships.mock.calls.length > 0;
+      readRelationships.mockRestore();
+      return {
+        sentTo: calls.map((c) => c.input.ConnectionId as string).sort(),
+        readLinks,
+      };
+    };
+
+    it('writes a follower row per feed type after the feed row, outliving the connection', async () => {
+      const addFeedFollowers = wsRepo.addFeedFollowers.bind(wsRepo);
+      const feedRowsSeen: string[][] = [];
+      const spy = vi
+        .spyOn(wsRepo, 'addFeedFollowers')
+        .mockImplementation(async (...args) => {
+          feedRowsSeen.push(
+            (
+              await wsRepo.queryFeedSubscriptions('workspace', 'w-fol-order')
+            ).map((row) => row.connectionId),
+          );
+          return addFeedFollowers(...args);
+        });
+      const connectionId = await connectFeed('w-fol-order', [
+        'fol-order',
+        'fol-order-2',
+      ]);
+      spy.mockRestore();
+
+      expect(feedRowsSeen).toEqual([[connectionId]]);
+      expect(await followers('fol-order')).toEqual([connectionId]);
+      expect(await followers('fol-order-2')).toEqual([connectionId]);
+      const [row] = await wsRepo.querySubscriptionsByKey(
+        'SUB#FEEDTYPE#fol-order#workspace',
+      );
+      // Past API Gateway's 2 hours, as the note is.
+      expect(row.expiresAt).toBeGreaterThan(nowSeconds() + 2 * 60 * 60);
+      // Not in the R1 index: removed by key, from the connection record.
+      expect(row.R1PK).toBeUndefined();
+      expect(await wsRepo.getConnection(connectionId)).toMatchObject({
+        feedTypes: ['fol-order', 'fol-order-2'],
+      });
+    });
+
+    // A close can remove a connection's rows while its connect is still
+    // writing them, and not refuse the connect: its ticket was issued just
+    // after the close noted its time. A feed row left without its follower
+    // rows would have broadcasts skip that feed's types, so the connect
+    // writes the feed row first, and removal deletes the follower rows
+    // first. Then a race can leave a follower row without a feed row, which
+    // costs a fan-out until it expires, but never the reverse.
+    it('never leaves a feed row without its follower rows when a close races a connect', async () => {
+      // The close's removal lands just before one of the connect's writes.
+      const removeBefore = async (
+        method: 'createSubscription' | 'addFeedFollowers',
+        workspaceId: string,
+      ) => {
+        const original = (
+          wsRepo[method] as (...args: unknown[]) => Promise<void>
+        ).bind(wsRepo);
+        const spy = vi
+          .spyOn(wsRepo, method)
+          .mockImplementation(async (...args: unknown[]) => {
+            // addFeedFollowers(connectionId, ...), createSubscription(key, connectionId, ...)
+            const [first, second] = args as string[];
+            if (method === 'addFeedFollowers') {
+              await wsRepo.removeConnection(first);
+            } else if (first.startsWith('SUB#FEED#')) {
+              await wsRepo.removeConnection(second);
+            }
+            return original(...args);
+          });
+        await connectFeed(workspaceId, [`race-${workspaceId}`]);
+        spy.mockRestore();
+        return {
+          feedRow:
+            (await wsRepo.queryFeedSubscriptions('workspace', workspaceId))
+              .length > 0,
+          followerRow: (await followers(`race-${workspaceId}`)).length > 0,
+        };
+      };
+
+      expect(await removeBefore('createSubscription', 'w-race-1')).toEqual({
+        feedRow: true,
+        followerRow: true,
+      });
+      // Between the two writes: a follower row with no feed row, the
+      // harmless way round.
+      expect(await removeBefore('addFeedFollowers', 'w-race-2')).toEqual({
+        feedRow: false,
+        followerRow: true,
+      });
+    });
+
+    it('removes follower rows before the feed row', async () => {
+      const connectionId = await connectFeed('w-fol-del', ['fol-del']);
+      const events: string[] = [];
+      const deleteSubscription = wsRepo.deleteSubscription.bind(wsRepo);
+      const spy = vi
+        .spyOn(wsRepo, 'deleteSubscription')
+        .mockImplementation(async (subKey, id) => {
+          events.push(`start ${subKey}`);
+          await deleteSubscription(subKey, id);
+          events.push(`done ${subKey}`);
+        });
+      await wsRepo.removeConnection(connectionId);
+      spy.mockRestore();
+
+      expect(
+        events.indexOf('done SUB#FEEDTYPE#fol-del#workspace'),
+      ).toBeLessThan(events.indexOf('start SUB#FEED#workspace#w-fol-del'));
+      expect(await followers('fol-del')).toEqual([]);
+    });
+
+    it('stops the fan-out of a type once its last follower disconnects, though its note lasts', async () => {
+      await put({ PK: 'channel#c-drop', SK: 'workspace#w-drop' });
+      await noteWithFollowers('dropped');
+      const a = await connectFeed('w-drop', ['dropped', 'kept']);
+      const b = await connectFeed('w-drop', ['dropped', 'kept']);
+
+      expect(await fanOut('c-drop', 'dropped')).toEqual({
+        sentTo: [a, b].sort(),
+        readLinks: true,
+      });
+
+      await disconnectFrom(a);
+      expect(await fanOut('c-drop', 'dropped')).toEqual({
+        sentTo: [b],
+        readLinks: true,
+      });
+
+      await disconnectFrom(b);
+      expect(await fanOut('c-drop', 'dropped')).toEqual({
+        sentTo: [],
+        readLinks: false,
+      });
+      expect(await wsRepo.queryFeedEntityTypes('dropped')).toEqual([]);
+      // The note is still there, unexpired.
+      const [note] = await wsRepo.querySubscriptionsByKey(
+        'SUB#FEEDTYPE#dropped',
+      );
+      expect(note.expiresAt).toBeGreaterThan(nowSeconds());
+    });
+
+    it('finds a live follower behind rows a failed $disconnect left to expire', async () => {
+      await put({ PK: 'channel#c-stale', SK: 'workspace#w-stale' });
+      await noteWithFollowers('stale');
+      // More than one page of them, sorting ahead of any live connection.
+      await Promise.all(
+        Array.from({ length: 25 }, (_, i) =>
+          put({
+            PK: 'SUB#FEEDTYPE#stale#workspace',
+            SK: `CONN#0-expired-${i}`,
+            connectionId: `0-expired-${i}`,
+            expiresAt: nowSeconds() - 60,
+          }),
+        ),
+      );
+      // A first page small enough to cost one read unit, then the rest of
+      // the partition at once: only expired rows can be behind that page.
+      const docClient = (
+        wsRepo as unknown as {
+          docClient: { send: (command: unknown) => Promise<unknown> };
+        }
+      ).docClient;
+      const sent = vi.spyOn(docClient, 'send');
+      expect(await fanOut('c-stale', 'stale')).toEqual({
+        sentTo: [],
+        readLinks: false,
+      });
+      const pages = sent.mock.calls
+        .map(([command]) => (command as { input: Record<string, never> }).input)
+        .filter(
+          (input) =>
+            input.ExpressionAttributeValues?.[':pk'] ===
+            'SUB#FEEDTYPE#stale#workspace',
+        )
+        .map((input) => input.Limit);
+      sent.mockRestore();
+      expect(pages).toEqual([10, undefined]);
+
+      const live = await connectFeed('w-stale', ['stale']);
+      expect(await fanOut('c-stale', 'stale')).toEqual({
+        sentTo: [live],
+        readLinks: true,
+      });
+    });
+
+    it('counts a type as followed when the check for a follower fails', async () => {
+      await put({ PK: 'channel#c-fail', SK: 'workspace#w-fail' });
+      await noteWithFollowers('fail-open');
+      const live = await connectFeed('w-fail', ['fail-open']);
+      const check = vi
+        .spyOn(
+          wsRepo as unknown as { hasFeedFollower: () => Promise<boolean> },
+          'hasFeedFollower',
+        )
+        .mockRejectedValueOnce(new Error('throttled'));
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        expect(await fanOut('c-fail', 'fail-open')).toEqual({
+          sentTo: [live],
+          readLinks: true,
+        });
+        expect(warn).toHaveBeenCalled();
+      } finally {
+        check.mockRestore();
+        warn.mockRestore();
+      }
+    });
+
+    it('checks for a follower once per changed type for a batch', async () => {
+      await noteWithFollowers('batched');
+      await connectFeed('w-batched', ['batched']);
+      const check = vi.spyOn(
+        wsRepo as unknown as { hasFeedFollower: () => Promise<boolean> },
+        'hasFeedFollower',
+      );
+      const batch = new Map<string, Promise<string[]>>();
+      for (const channelId of ['c-b1', 'c-b2']) {
+        await broadcastToFeedSubscribers(
+          {} as never,
+          wsRepo,
+          'channel',
+          channelId,
+          'batched',
+          message,
+          batch,
+        );
+      }
+      expect(check).toHaveBeenCalledTimes(1);
+      check.mockRestore();
+    });
+
+    it('removes follower rows when a subscriber is closed, or the R1 index fails', async () => {
+      const closed = await connectFeed('w-fol-close', ['fol-close'], 'staff-x');
+      const unindexed = await connectFeed('w-fol-close', ['fol-close']);
+      expect((await followers('fol-close')).sort()).toEqual(
+        [closed, unindexed].sort(),
+      );
+
+      await container.websocketService.closeSubscriberConnections('staff-x');
+      expect(await followers('fol-close')).toEqual([unindexed]);
+
+      const lookUp = vi
+        .spyOn(wsRepo, 'querySubscriptionsByConnectionId')
+        .mockRejectedValue(new Error('no such index'));
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      await disconnectFrom(unindexed);
+      lookUp.mockRestore();
+      warn.mockRestore();
+      expect(await followers('fol-close')).toEqual([]);
+    });
+
+    it('removes follower rows when a connect loses a race with a close', async () => {
+      const { data } = await issueTicket('workspace', 'w-fol-race', {
+        subscriberId: 'staff-fol-race',
+        feedTypes: ['fol-race'],
+      });
+      // The close runs after the connection record, before the follower rows.
+      const addFeedFollowers = wsRepo.addFeedFollowers.bind(wsRepo);
+      const midway = vi
+        .spyOn(wsRepo, 'addFeedFollowers')
+        .mockImplementation(async (...args) => {
+          await container.websocketService.closeSubscriberConnections(
+            'staff-fol-race',
+          );
+          return addFeedFollowers(...args);
+        });
+
+      const { statusCode } = await connectWith({ ticket: data.ticket });
+      midway.mockRestore();
+
+      expect(statusCode).toBe(401);
+      expect(await followers('fol-race')).toEqual([]);
+    });
+
+    // A connection opened by a version that wrote no follower rows has a
+    // note but no row, and lives up to 2 hours. A broadcast mustn't skip it.
+    it('keeps the fan-out of a note an older version wrote until its connections can have closed', async () => {
+      await put({ PK: 'channel#c-legacy', SK: 'workspace#w-legacy' });
+      const start = Date.now();
+      // An older version's connect: a note with no more than an expiry, and
+      // a feed row, but no follower row.
+      const olderConnect = () =>
+        Promise.all([
+          put({
+            PK: 'SUB#FEEDTYPE#legacy',
+            SK: 'workspace',
+            expiresAt: Math.floor(Date.now() / 1000) + 2 * 60 * 60 + 5 * 60,
+          }),
+          put({
+            PK: 'SUB#FEED#workspace#w-legacy',
+            SK: 'CONN#older',
+            connectionId: 'older',
+            subscriptionType: 'feed',
+            feedTypes: ['legacy'],
+            expiresAt: Math.floor(Date.now() / 1000) + 2 * 60 * 60,
+          }),
+        ]);
+      await olderConnect();
+
+      // This version connects, and leaves.
+      await disconnectFrom(await connectFeed('w-legacy', ['legacy']));
+      expect(await followers('legacy')).toEqual([]);
+      expect((await fanOut('c-legacy', 'legacy')).sentTo).toEqual(['older']);
+
+      // 2 hours and 6 minutes on, API Gateway has closed the older
+      // connection, and its $disconnect removed its feed row.
+      vi.useFakeTimers({ toFake: ['Date'], now: start + 126 * 60 * 1000 });
+      try {
+        await wsRepo.deleteSubscription('SUB#FEED#workspace#w-legacy', 'older');
+        const renewed = await connectFeed('w-legacy', ['legacy']);
+        expect((await fanOut('c-legacy', 'legacy')).sentTo).toEqual([renewed]);
+        await disconnectFrom(renewed);
+        expect(await fanOut('c-legacy', 'legacy')).toEqual({
+          sentTo: [],
+          readLinks: false,
+        });
+
+        // An older version connecting again (mid-deploy, or after a
+        // rollback) clears the note's mark, so its connection is found.
+        await olderConnect();
+        expect(await fanOut('c-legacy', 'legacy')).toEqual({
+          sentTo: ['older'],
+          readLinks: true,
+        });
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 
