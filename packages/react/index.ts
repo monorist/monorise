@@ -293,5 +293,8 @@ export type {
   TransactionResult,
   TransactionResultEntry,
 } from './helpers/transactional';
-export type { RequestError } from './types/api.type';
+export type {
+  RequestError,
+  RequestErrorDetails,
+} from './types/api.type';
 export type { ServerData } from './types/server-data.type';

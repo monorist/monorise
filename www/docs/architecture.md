@@ -83,6 +83,7 @@ Every error answers JSON with a `code`, so a client can branch on it:
 
 - `400 API_VALIDATION_ERROR`: the body isn't a JSON object, or it or a query parameter fails validation
 - An error about one operation of a transaction also has its `operationIndex`, counted from 0. If several are refused, it names one of them
+- `409 UNIQUE_VALUE_EXISTS` also has `details`, with the `field` whose value is taken, and in a transaction the `operationIndex`. It names the field, never the value: `{ "code": "UNIQUE_VALUE_EXISTS", "message": "email 'ann@example.com' already exists", "details": { "field": "email" } }`. An `API_VALIDATION_ERROR`'s `details` has zod's `formErrors` and `fieldErrors`
 - `400 INVALID_ENTITY_ID`: a create, upsert or transaction chose an `entityId` that no route could read: one that contains `/`, `\`, `?`, `#`, `%` or a control character, ends in a space, or is `.` or `..`
 - `401 UNAUTHORIZED`: the `x-api-key` header is missing or the key is unknown
 - `403 FORBIDDEN`: the key's policy doesn't grant the request (see [API keys](/api-keys))
@@ -160,7 +161,7 @@ Response behavior for `PATCH`:
 
 - `200 OK`: update applied
 - `409 CONFLICT`: condition failed (`CONDITIONAL_CHECK_FAILED`); a static condition on a missing entity also lands here
-- `409 CONFLICT`: a unique field's value is taken (`UNIQUE_VALUE_EXISTS`), as on create and in transactions
+- `409 CONFLICT`: a unique field's value is taken (`UNIQUE_VALUE_EXISTS`), as on create and in transactions. `details.field` names the field
 - `409 CONFLICT`: another request wrote the same data at the same time (`TRANSACTION_CONFLICT`). Core has already run the write again twice, with a short backoff, so this is rare; retrying is safe
 - `404 NOT_FOUND`: entity missing without a condition or while resolving a function condition
 - `400 BAD_REQUEST`: validation errors, or an unknown/undefined condition name

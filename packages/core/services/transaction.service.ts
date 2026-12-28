@@ -281,12 +281,14 @@ export class TransactionService {
             allTransactItems[clash].Put?.Item?.PK?.S as string
           ).split('#');
           const operationIndex = itemOperations[clash];
+          const details = { field, operationIndex };
           throw Object.assign(
             new StandardError(
               StandardErrorCode.UNIQUE_VALUE_EXISTS,
               `${field} '${value.join('#')}' already exists`,
               err,
-              { field, operationIndex },
+              details,
+              details,
             ),
             { operationIndex },
           );

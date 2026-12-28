@@ -21,6 +21,7 @@ import {
   flipMutual,
   isNewerEntity,
 } from '../lib/entity';
+import { detailsOf } from '../lib/error-details';
 import {
   applySearchResults,
   canSearch,
@@ -128,8 +129,8 @@ const matchesTagQuery = (
   return (!start || key >= `${start}#`) && (!end || key <= `${end}#`);
 };
 
-// The original error, with the server's status, error code and body copied
-// onto it when the server answered.
+// The original error, with the server's status, error code, details and body
+// copied onto it when the server answered.
 const toRequestError = (err: unknown): RequestError => {
   const error: RequestError =
     err instanceof Error ? err : new Error('Unknown error occurred');
@@ -142,6 +143,8 @@ const toRequestError = (err: unknown): RequestError => {
     const code = (response.data as { code?: unknown } | null | undefined)
       ?.code;
     if (typeof code === 'string') error.code = code;
+    const details = detailsOf(response.data);
+    if (details) error.details = details;
   }
   return error;
 };

@@ -114,6 +114,7 @@ describe('a unique value taken inside a transaction', () => {
       code: 'UNIQUE_VALUE_EXISTS',
       message: "username 'taken-1' already exists",
       operationIndex: 1,
+      details: { field: 'username', operationIndex: 1 },
     });
     expect(publishEvent).not.toHaveBeenCalled();
   });
@@ -139,6 +140,10 @@ describe('a unique value taken inside a transaction', () => {
       code: StandardErrorCode.UNIQUE_VALUE_EXISTS,
     });
     expect(JSON.parse((error as { context: string }).context)).toEqual({
+      field: 'username',
+      operationIndex: 1,
+    });
+    expect((error as { details: unknown }).details).toEqual({
       field: 'username',
       operationIndex: 1,
     });

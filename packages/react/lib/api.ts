@@ -6,6 +6,7 @@ import request, {
 import type { AppActions } from '../actions/app.action';
 import type { MonoriseStore } from '../store/monorise.store';
 import type { ApplicationRequestError } from '../types/api.type';
+import { detailsOf } from './error-details';
 
 type IntercepterAxiosRequestConfig<D> = AxiosRequestConfig<D> & {
   requestKey: string;
@@ -178,14 +179,15 @@ const injectAxiosInterceptor = (
       const config = error.config as AxiosRequestConfig;
       settleLoading(config);
 
-      // The server's own code and message, as the RequestError a mutation's
-      // `mutate()` resolves with carries; the status text when the body has
-      // none. The whole body is kept as `data`.
+      // The server's own code, message and details, as the RequestError a
+      // mutation's `mutate()` resolves with carries; the status text when the
+      // body has no code or message. The whole body is kept as `data`.
       const { response } = error;
       const body = response?.data as
         | { code?: unknown; message?: unknown }
         | string
         | undefined;
+      const details = detailsOf(body);
       const appError: ApplicationRequestError = response?.data
         ? {
             status: response.status,
@@ -199,6 +201,7 @@ const injectAxiosInterceptor = (
                 : typeof body?.message === 'string'
                   ? body.message
                   : response.statusText,
+            ...(details && { details }),
             data: response.data,
           }
         : unknownError;

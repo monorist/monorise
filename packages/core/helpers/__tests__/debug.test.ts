@@ -114,6 +114,35 @@ describe('forLog', () => {
     expect(message("sec'ret\n'secret")).toBe("email '[string]' already exists");
   });
 
+  it("keeps a unique clash's details, which name the field only", () => {
+    const clash = new StandardError(
+      'UNIQUE_VALUE_EXISTS',
+      "email 'secret' already exists",
+      undefined,
+      undefined,
+      { field: 'email', operationIndex: 1 },
+    );
+    const stored = new StandardError('TRANSACTION_FAILED', 'failed', null, {
+      reason: clash,
+    });
+
+    expect(forLog(clash)).toMatchObject({
+      message: "email '[string]' already exists",
+      details: { field: 'email', operationIndex: 1 },
+    });
+    expect(jsonForLog({ err: clash })).not.toContain('secret');
+    expect(jsonForLog({ err: clash })).toContain('"field": "email"');
+    expect(JSON.parse((forLog(stored) as { context: string }).context)).toEqual(
+      {
+        reason: {
+          code: 'UNIQUE_VALUE_EXISTS',
+          message: "email '[string]' already exists",
+          details: { field: 'email', operationIndex: 1 },
+        },
+      },
+    );
+  });
+
   it('keeps the code and message of an error stored as JSON', () => {
     const rejected = (error: Error) => ({ status: 'rejected', reason: error });
     const logged = forLog(
