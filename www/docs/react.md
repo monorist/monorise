@@ -397,6 +397,8 @@ const {
 
 `refetch()` and `forceFetch` read the list again from its first page and replace it, so a relationship removed elsewhere drops out. `listMore()` adds the next page. A refresh shows page one only, so pages loaded with `listMore()` before it are dropped. A refresh made while `listMore()`, or another read of the list such as `useMutualSocket`'s, is loading waits for it, then reads page one.
 
+A relationship read on its own, by `useMutual` or `getMutual`, in the browser or on the [server](#server-rendering), is in the same list. It may be on a later page, so a refresh keeps it even when page one doesn't hold it. It drops out once the server shows it's gone: the refresh read the whole list (it has no `lastKey`) and the relationship isn't in it, a later read of it finds no such link (`404`), or it was deleted, by this client or a live update.
+
 To include writes this client hasn't seen, pass [`latest: true`](#useentity) to `useMutuals`, `useMutual` or `getMutual`. The links are then the latest. The entity data in each is still a copy, which can lag the entity by a moment.
 
 A read straight after a change can lag it. So for 30 seconds, a relationship this client added keeps showing, and one it removed stays out, even when a refetch doesn't reflect the change yet. This covers `createMutual`, `deleteMutual`, a transaction's mutual operations, `createEntity` with a relationship field, `deleteEntity`, and the local mutual actions. Once the server's list shows the change, a later refetch follows the server again.
@@ -438,6 +440,8 @@ const {
   requestKey,
 } = useMutual(Entity.TENANT, Entity.ORGANISATION, tenantId, organisationId, opts?);
 ```
+
+`useMutual` shows the relationship from the list `useMutuals` fills for the same pair. When that list already holds it, `useMutual` shows that copy without a request, unless `forceFetch` or `refetchAfterMs` asks for one. Otherwise it reads the relationship on its own, and a refresh of the list keeps it, as [`useMutuals`](#usemutuals) describes. A relationship shown from the list without a read of its own follows the list: if a refresh no longer holds it, `useMutual` reads it.
 
 ### `useTaggedEntities`
 

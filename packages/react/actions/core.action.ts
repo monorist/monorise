@@ -745,6 +745,21 @@ const initCoreActions = (
     );
   };
 
+  // By mutual list key, the links read on their own: by getMutual, which
+  // useMutual calls, or in a page's server data. They may be on a later page,
+  // so a read of page one keeps them, unless it's the whole list. One the
+  // store no longer holds, as when it was deleted, isn't kept, and one the
+  // server no longer has is forgotten.
+  const linksReadAlone = new Map<string, Set<string>>();
+  const noteLinkReadAlone = (listKey: string, entityId: string) => {
+    const ids = linksReadAlone.get(listKey) ?? new Set<string>();
+    linksReadAlone.set(listKey, ids.add(entityId));
+  };
+  const forgetLinkReadAlone = (listKey: string, entityId: string) => {
+    const ids = linksReadAlone.get(listKey);
+    if (ids?.delete(entityId) && !ids.size) linksReadAlone.delete(listKey);
+  };
+
   const rememberTagCreate = (entityType: Entity, entityId: string) => {
     if (!monoriseStore.getState().config[entityType]?.tags?.length) return;
 
@@ -1355,6 +1370,12 @@ const initCoreActions = (
         known?.createdAt ?? recentChange(entityType, entityId)?.createdAt,
     });
     serverCopies.get(entityType)?.delete(entityId);
+    // A link to it, read on its own, has gone with it.
+    for (const key of linksReadAlone.keys()) {
+      if (parseMutualStateKey(key).entity === entityType) {
+        forgetLinkReadAlone(key, entityId);
+      }
+    }
   };
   const isOlderThanServerCopy = (
     entityType: Entity,
@@ -1892,12 +1913,13 @@ const initCoreActions = (
 
   // The list after a page of it was read. Page one replaces the list; a later
   // page extends it. Links this client changed a moment ago stay as it left
-  // them.
+  // them, and page one keeps the links in `keep` that the list holds.
   const mergeMutualPage = (
     page: Mutual[],
     existing: { dataMap: Map<string, Mutual> } | undefined,
     changes: Map<string, LinkChange> | undefined,
     isLaterPage: boolean,
+    keep: Iterable<string> = [],
   ) => {
     const dataMap = new Map<string, Mutual>(
       isLaterPage && existing ? existing.dataMap : [],
@@ -1912,6 +1934,12 @@ const initCoreActions = (
       for (const [id, change] of changes ?? []) {
         const kept = existing.dataMap.get(id);
         if (change.linked && kept && !dataMap.has(id)) dataMap.set(id, kept);
+      }
+      for (const id of keep) {
+        const kept = existing.dataMap.get(id);
+        if (kept && !dataMap.has(id) && changes?.get(id)?.linked !== false) {
+          dataMap.set(id, kept);
+        }
       }
     }
     return dataMap;
@@ -2001,6 +2029,10 @@ const initCoreActions = (
       const listed = new Set<string>(
         entities.map((entity: { entityId: string }) => entity.entityId),
       );
+      // Links read on their own may be on a later page, so page one keeps
+      // them. The whole list doesn't: one it leaves out has gone.
+      const readAlone = cursor ? undefined : linksReadAlone.get(selfKey);
+      const keep = (lastKey && readAlone) || [];
 
       monoriseStore.setState(
         produce((state) => {
@@ -2013,7 +2045,13 @@ const initCoreActions = (
           const existing = state.mutual[selfKey];
           state.mutual[selfKey] = {
             ...existing,
-            dataMap: mergeMutualPage(entities, existing, changes, !!cursor),
+            dataMap: mergeMutualPage(
+              entities,
+              existing,
+              changes,
+              !!cursor,
+              keep,
+            ),
             isFirstFetched: true,
             lastKey,
           };
@@ -2022,6 +2060,11 @@ const initCoreActions = (
         `mr/mutual/list/${selfKey}`,
       );
       if (!cursor) noteRead(readRef.mutualList(selfKey));
+      // The ones the list no longer holds have gone.
+      const held = monoriseStore.getState().mutual[selfKey]?.dataMap;
+      for (const key of readAlone ?? []) {
+        if (!held?.has(key)) forgetLinkReadAlone(selfKey, key);
+      }
 
       // Once the server's list shows a change, it needn't be kept. A removal
       // shows only in a whole list: page one with no page after it.
@@ -2190,9 +2233,11 @@ const initCoreActions = (
         opts,
       ));
     } catch (err) {
+      const error = toRequestError(err);
+      // The server has no such link: a read of its list needn't keep it.
+      if (error.status === 404) forgetLinkReadAlone(selfKey, entityId);
       // A failed refresh leaves what was read before, not the default.
       if (!opts.defaultMutualData || cached) {
-        const error = toRequestError(err);
         return { error };
       }
 
@@ -2235,6 +2280,7 @@ const initCoreActions = (
           entityId,
         )}`,
       );
+      noteLinkReadAlone(selfKey, mutual.entityId);
     }
     return { data: mutual as Mutual<B, T> };
   };
@@ -3982,6 +4028,7 @@ const initCoreActions = (
       if (!state.mutual[key]?.dataMap.has(mutual.entityId)) {
         noteRead(readRef.mutual(key, mutual.entityId), readAt);
       }
+      noteLinkReadAlone(key, mutual.entityId);
     }
     if (read.type === 'mutuals') {
       const { limit, params, noData } = read.options;
