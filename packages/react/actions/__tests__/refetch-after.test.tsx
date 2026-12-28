@@ -687,9 +687,10 @@ describe('refreshing a relationship', () => {
     await h.actions.deleteMutual(USER, TEAM, 'u1', 't1');
     answer({ data: link('old') });
     await refresh;
-    expect(h.store.getState().mutual['user/u1/team']?.dataMap.has('t1')).toBe(
-      false,
-    );
+    // Neither in its list nor on its own, where a read of it alone goes.
+    const { mutual } = h.store.getState();
+    expect(mutual['user/u1/team']?.dataMap.has('t1') ?? false).toBe(false);
+    expect(mutual['user/u1/team/t1']?.dataMap.has('t1') ?? false).toBe(false);
   });
 
   it("doesn't replace a newer copy of the entity", async () => {
