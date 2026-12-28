@@ -1340,6 +1340,25 @@ export class EntityRepository extends Repository {
   }
 
   /**
+   * For a type with email login, the key of the entity's email row by the
+   * email in `data`. The row keeps its key when the email changes, so the
+   * key may name no row: write it only under a condition that needs one.
+   */
+  emailCopyKey(
+    entityType: EntityType,
+    entityId: string,
+    data: Record<string, unknown> = {},
+  ): Record<string, AttributeValue> | undefined {
+    if (
+      !this.EmailAuthEnabledEntities.includes(entityType) ||
+      typeof data.email !== 'string'
+    ) {
+      return undefined;
+    }
+    return new Entity(entityType, entityId, data).emailKeys;
+  }
+
+  /**
    * Of `uniqueValues`, those whose UNIQUE# row this entity owns, read
    * strongly consistently. An entity can hold a value without owning its
    * row: one it had before the field was made unique, after another entity

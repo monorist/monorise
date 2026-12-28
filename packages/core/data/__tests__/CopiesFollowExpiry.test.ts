@@ -1,5 +1,5 @@
 import type { AttributeValue } from '@aws-sdk/client-dynamodb';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { createEntityConfig } from '../../../base';
 import type { Entity as EntityType } from '../../../base';
@@ -338,5 +338,57 @@ describe("an entity's copies follow its expiry", () => {
     expect(kept?.data?.M?.name).toEqual({ S: 'Ann Lee Moss' });
     expect(kept?.expiresAt).toBeUndefined();
     expect((await rowUnder('gone'))?.expiresAt).toEqual(deletedMark);
+  });
+
+  // The email row is found through the replication index, which can lag
+  // behind its create. A change right after one still has to reach it.
+  describe('before the index lists the email row', () => {
+    const emailRow = (id: string, email: string) =>
+      get({ PK: { S: `EMAIL#${email}` }, SK: { S: pkOf(EXPIRING, id) } });
+    const withoutIndexedEmailRows = async (run: () => Promise<unknown>) => {
+      const query = client.query.bind(client);
+      const spy = vi.spyOn(client, 'query').mockImplementation((async (input: {
+        IndexName?: string;
+      }) => {
+        const output = await query(input as never);
+        return input.IndexName
+          ? {
+              ...output,
+              Items: output.Items?.filter(
+                (item) => !item.PK.S?.startsWith('EMAIL#'),
+              ),
+            }
+          : output;
+      }) as never);
+      try {
+        await run();
+      } finally {
+        spy.mockRestore();
+      }
+    };
+
+    it('moves the expiry on the email row', async () => {
+      const id = await create(EXPIRING, 'jon', { expiresOn: later(DAY) });
+      const expiresOn = later(7 * DAY);
+      await withoutIndexedEmailRows(() => change(EXPIRING, id, { expiresOn }));
+
+      expect((await emailRow(id, 'jon@example.com'))?.expiresAt).toEqual({
+        N: String(expiresOn),
+      });
+    });
+
+    // The row keeps the address it was created with.
+    it('moves it when the change also moved the email, and adds no row', async () => {
+      const id = await create(EXPIRING, 'kim', { expiresOn: later(DAY) });
+      const expiresOn = later(7 * DAY);
+      await withoutIndexedEmailRows(() =>
+        change(EXPIRING, id, { email: 'kim2@example.com', expiresOn }),
+      );
+
+      expect((await emailRow(id, 'kim@example.com'))?.expiresAt).toEqual({
+        N: String(expiresOn),
+      });
+      expect(await emailRow(id, 'kim2@example.com')).toBeUndefined();
+    });
   });
 });

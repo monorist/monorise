@@ -142,6 +142,35 @@ const entityCopyKeys = (
 };
 
 /**
+ * The keys of a changed entity's email row, by the email before and after
+ * the change, for a type with email login. The row is in
+ * ENTITY_REPLICATION_INDEX, which can lag behind its create: a change right
+ * after one finds it by key instead. The row keeps the key it was created
+ * with, so a key can name no row, and the write's condition then fails.
+ */
+const emailCopyKeys = (
+  container: DependencyContainer,
+  record: DynamoDBStreamEvent,
+  pk: string,
+): Record<string, AttributeValue>[] => {
+  if (isWebSocketRecord(pk)) return [];
+  const [entityType, ...entityId] = pk.split('#');
+  const keys = [record.dynamodb?.OldImage, record.dynamodb?.NewImage].flatMap(
+    (image) => {
+      const key =
+        image?.data &&
+        container.entityRepository.emailCopyKey(
+          entityType as unknown as EntityType,
+          entityId.join('#'),
+          unmarshall({ data: image.data }).data,
+        );
+      return key ? [key] : [];
+    },
+  );
+  return [...new Map(keys.map((key) => [copyKey(key), key])).values()];
+};
+
+/**
  * When the removed entity's id holds an entity again, that entity's
  * createdAt. A removal's record can run again after the entity was created
  * anew under the same id: Lambda retries it, or the batch from a record
@@ -300,6 +329,9 @@ export const handler =
           const toBeReplicatedItems = withMissing(listedItems, [
             ...searchRowsToReplicate(container, record),
             ...copies.keys,
+            ...(isEntity
+              ? emailCopyKeys(container, record, modifiedItem.PK.S as string)
+              : []),
           ]);
           errorContext.toBeReplicatedItems = toBeReplicatedItems;
 
