@@ -5,6 +5,7 @@ import {
   GetCommand,
   PutCommand,
   QueryCommand,
+  UpdateCommand,
 } from '@aws-sdk/lib-dynamodb';
 import { Repository } from './abstract/Repository.base';
 import { withReplicationIndex } from './utils/with-replication-index';
@@ -36,6 +37,11 @@ export interface ConnectionRecord {
   /** The feed entity, for a ticket-scoped connection. */
   entityType?: string;
   entityId?: string;
+  /**
+   * The entity types its feed follows, from the ticket. Removing the
+   * connection finds its feed follower rows by these.
+   */
+  feedTypes?: string[];
   grants?: TicketGrants;
   /** The API key policy that says what the connection may see. */
   policy?: string;
@@ -73,6 +79,27 @@ export const SUBSCRIBER_PREFIX = 'SUB#SUBSCRIBER#'; // SUB#SUBSCRIBER#{subscribe
 const FEED_PREFIX = 'SUB#FEED#'; // SUB#FEED#{entityType}#{entityId}
 const FEED_TYPE_PREFIX = 'SUB#FEEDTYPE#'; // SUB#FEEDTYPE#{changedEntityType}
 const CLOSED_SK = '#CLOSED#';
+
+/**
+ * The rows saying which live connections' feeds of `feedEntityType` follow
+ * each of `feedTypes`: `SUB#FEEDTYPE#{changedEntityType}#{feedEntityType}`,
+ * with one row per connection.
+ */
+const feedFollowerKeys = (feedEntityType: string, feedTypes: string[]) => [
+  ...new Set(
+    feedTypes.map(
+      (changedEntityType) =>
+        `${FEED_TYPE_PREFIX}${changedEntityType}#${feedEntityType}`,
+    ),
+  ),
+];
+
+/**
+ * How many follower rows a check reads at a time. They're small, so this
+ * many cost one read unit, as one row does; more than one only helps when
+ * rows a failed `$disconnect` left behind have expired ahead of a live one.
+ */
+const FOLLOWER_PAGE = 10;
 
 // A deleted relationship keeps its row, with an expiresAt, until TTL removes
 // it (up to about 48 hours later). Every relationship read leaves such a row
@@ -160,6 +187,12 @@ export class WebSocketRepository extends Repository {
       subKeys.add(
         `${FEED_PREFIX}${connection.entityType}#${connection.entityId}`,
       );
+      for (const key of feedFollowerKeys(
+        connection.entityType,
+        connection.feedTypes ?? [],
+      )) {
+        subKeys.add(key);
+      }
     }
     await Promise.all([
       ...[...subKeys].map((subKey) =>
@@ -435,6 +468,12 @@ export class WebSocketRepository extends Repository {
    * reach, and skips the feed fan-out when none could. A note is never
    * removed early, so it can only make a broadcast look further than it needs
    * to, never miss a feed. Each connect renews it.
+   *
+   * `followersCompleteFrom` is when every live feed that follows the type has
+   * a follower row (see `addFeedFollowers`). It's set once, to the expiry of
+   * the first renewal that came with follower rows: by then every connection
+   * that noted the type without one has closed. A version that writes no
+   * follower rows replaces the whole note, which clears it.
    */
   async noteFeedTypes(
     feedEntityType: string,
@@ -442,22 +481,108 @@ export class WebSocketRepository extends Repository {
     expiresAt: number,
   ): Promise<void> {
     await Promise.all(
-      feedTypes.map((changedEntityType) =>
+      [...new Set(feedTypes)].map((changedEntityType) =>
         this.docClient.send(
-          new PutCommand({
+          new UpdateCommand({
             TableName: this.tableName,
-            Item: {
+            Key: {
               PK: `${FEED_TYPE_PREFIX}${changedEntityType}`,
               SK: feedEntityType,
-              expiresAt,
             },
+            UpdateExpression:
+              'SET #expiresAt = :expiresAt, #from = if_not_exists(#from, :expiresAt)',
+            ExpressionAttributeNames: {
+              '#expiresAt': 'expiresAt',
+              '#from': 'followersCompleteFrom',
+            },
+            ExpressionAttributeValues: { ':expiresAt': expiresAt },
           }),
         ),
       ),
     );
   }
 
-  /** The feed entity types whose live feeds may follow `changedEntityType`. */
+  /**
+   * Note that `connectionId`'s feed of `feedEntityType` follows each of
+   * `feedTypes`, until `expiresAt`. Written on connect, before the feed
+   * subscription, and removed with the connection, so once the last
+   * connection that follows a type closes, a broadcast of that type skips
+   * the feed fan-out, though its note lasts longer.
+   */
+  async addFeedFollowers(
+    connectionId: string,
+    feedEntityType: string,
+    feedTypes: string[],
+    expiresAt: number,
+  ): Promise<void> {
+    await Promise.all(
+      feedFollowerKeys(feedEntityType, feedTypes).map((PK) =>
+        this.docClient.send(
+          new PutCommand({
+            TableName: this.tableName,
+            Item: { PK, SK: `CONN#${connectionId}`, connectionId, expiresAt },
+          }),
+        ),
+      ),
+    );
+  }
+
+  /** Remove the rows `addFeedFollowers` wrote, by key. */
+  async removeFeedFollowers(
+    connectionId: string,
+    feedEntityType: string,
+    feedTypes: string[],
+  ): Promise<void> {
+    await Promise.all(
+      feedFollowerKeys(feedEntityType, feedTypes).map((subKey) =>
+        this.deleteSubscription(subKey, connectionId),
+      ),
+    );
+  }
+
+  /**
+   * Whether a live connection's feed of `feedEntityType` follows
+   * `changedEntityType`.
+   */
+  private async hasFeedFollower(
+    changedEntityType: string,
+    feedEntityType: string,
+  ): Promise<boolean> {
+    const now = Math.floor(Date.now() / 1000);
+    let lastKey: Record<string, unknown> | undefined;
+    do {
+      const result = await this.docClient.send(
+        new QueryCommand({
+          TableName: this.tableName,
+          KeyConditionExpression: 'PK = :pk',
+          // TTL removes a row late, so one a failed `$disconnect` left
+          // behind is skipped here once its connection can't be open.
+          FilterExpression: '#expiresAt > :now',
+          ExpressionAttributeNames: { '#expiresAt': 'expiresAt' },
+          ExpressionAttributeValues: {
+            ':pk': feedFollowerKeys(feedEntityType, [changedEntityType])[0],
+            ':now': now,
+          },
+          Select: 'COUNT',
+          Limit: FOLLOWER_PAGE,
+          // A connect writes the row before it returns, so a broadcast after
+          // that must see it.
+          ConsistentRead: true,
+          ExclusiveStartKey: lastKey,
+        }),
+      );
+      if (result.Count) return true;
+      lastKey = result.LastEvaluatedKey as Record<string, unknown> | undefined;
+    } while (lastKey);
+    return false;
+  }
+
+  /**
+   * The feed entity types whose live feeds may follow `changedEntityType`:
+   * the noted ones, less those no live connection follows. A note older
+   * than its follower rows (`followersCompleteFrom` unset, or still ahead)
+   * may stand for a connection with none, so it counts without a check.
+   */
   async queryFeedEntityTypes(changedEntityType: string): Promise<string[]> {
     const now = Math.floor(Date.now() / 1000);
     const items = await this.queryAllPages({
@@ -469,9 +594,19 @@ export class WebSocketRepository extends Repository {
       ConsistentRead: true,
     });
     // TTL removes expired notes late, so they're skipped here.
-    return items
-      .filter((item) => (item.expiresAt as number) > now)
-      .map((item) => item.SK as string);
+    const noted = items.filter((item) => (item.expiresAt as number) > now);
+    const followed = await Promise.all(
+      noted.map(async (item) => {
+        const feedEntityType = item.SK as string;
+        const from = item.followersCompleteFrom;
+        const complete = typeof from === 'number' && from <= now;
+        return !complete ||
+          (await this.hasFeedFollower(changedEntityType, feedEntityType))
+          ? feedEntityType
+          : undefined;
+      }),
+    );
+    return followed.filter((type): type is string => !!type);
   }
 
   /** The IDs of the open connections that belong to `subscriberId`. */

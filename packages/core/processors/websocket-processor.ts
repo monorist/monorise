@@ -182,6 +182,8 @@ export const connect =
           subscriberId: ticketData.subscriberId,
           entityType: ticketData.entityType,
           entityId: ticketData.entityId,
+          // Removing the connection finds its feed follower rows by these.
+          feedTypes: ticketData.feedTypes,
           ...(ticketData.grants && { grants: ticketData.grants }),
           ...(ticketData.policy && { policy: ticketData.policy }),
         };
@@ -214,11 +216,21 @@ export const connect =
 
       const { entityType, entityId } = record;
       if (entityType && entityId && feedTypes) {
-        await wsRepo.noteFeedTypes(
-          entityType,
-          feedTypes,
-          Math.floor(Date.now() / 1000) + FEED_NOTE_TTL_SECONDS,
-        );
+        // The note says a feed of this type may follow each type; a follower
+        // row says this connection's does. Both before the feed row, so the
+        // connection opens with all three. The rows outlive the connection,
+        // as the note does, so no clock skew hides a live one.
+        const noteExpiresAt =
+          Math.floor(Date.now() / 1000) + FEED_NOTE_TTL_SECONDS;
+        await Promise.all([
+          wsRepo.noteFeedTypes(entityType, feedTypes, noteExpiresAt),
+          wsRepo.addFeedFollowers(
+            connectionId,
+            entityType,
+            feedTypes,
+            noteExpiresAt,
+          ),
+        ]);
         await wsRepo.createSubscription(
           `${SUB_FEED}${entityType}#${entityId}`,
           connectionId,
@@ -259,6 +271,11 @@ export const connect =
                   wsRepo.deleteSubscription(
                     `${SUB_FEED}${entityType}#${entityId}`,
                     connectionId,
+                  ),
+                  wsRepo.removeFeedFollowers(
+                    connectionId,
+                    entityType,
+                    feedTypes ?? [],
                   ),
                 ]
               : []),
@@ -613,7 +630,8 @@ export const broadcast =
     const managementApi = getManagementApi(wsEndpoint);
     const broadcastTypes = broadcastEntityTypes();
     const policies = policyLookup(container.config);
-    // Feed notes, read once per changed type for the batch.
+    // Feed notes, and the follower rows that confirm them, read once per
+    // changed type for the batch.
     const feedEntityTypes = new Map<string, Promise<string[]>>();
 
     for (const record of event.Records) {
@@ -860,13 +878,14 @@ async function broadcastToSubscribers(
  * the feed entity itself, or to an entity the feed entity has a relationship
  * with, and its type is one the feed follows.
  *
- * Feed notes say which feed entity types have live feeds that follow the
- * changed type. With none, nothing is read. Otherwise only the changed
- * entity's relationships with those types are read, so an entity with
- * thousands of relationships of other types (a channel's messages) costs one
- * small query, not a query per relationship.
+ * Feed notes say which feed entity types may have live feeds that follow
+ * the changed type, and follower rows confirm that a live connection's feed
+ * does (see `queryFeedEntityTypes`). With none, nothing is read. Otherwise
+ * only the changed entity's relationships with those types are read, so an
+ * entity with thousands of relationships of other types (a channel's
+ * messages) costs one small query, not a query per relationship.
  *
- * `feedEntityTypes` caches the notes across a batch.
+ * `feedEntityTypes` caches those types, confirmed, across a batch.
  */
 export async function broadcastToFeedSubscribers(
   managementApi: ApiGatewayManagementApiClient,

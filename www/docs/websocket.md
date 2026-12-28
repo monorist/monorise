@@ -377,10 +377,15 @@ All WebSocket records live in the same single table as entities and mutuals, usi
 | Subscriber's connection | `SUB#SUBSCRIBER#{subscriberId}` | `CONN#{connectionId}` |
 | Subscriber closed | `SUB#SUBSCRIBER#{subscriberId}` | `#CLOSED#` |
 | Feed note | `SUB#FEEDTYPE#{followedEntityType}` | `{feedEntityType}` |
+| Feed follower | `SUB#FEEDTYPE#{followedEntityType}#{feedEntityType}` | `CONN#{connectionId}` |
 
-Entity, mutual and ephemeral subscriptions set `R1PK = CONN#{connectionId}` for reverse lookup on disconnect. The feed and subscriber records are found by key, from the connection record. Tickets use DynamoDB TTL (`expiresAt`) for automatic cleanup.
+Entity, mutual and ephemeral subscriptions set `R1PK = CONN#{connectionId}` for reverse lookup on disconnect. The feed, feed follower and subscriber records are found by key, from the connection record, which keeps the ticket's `feedTypes` for this. Tickets use DynamoDB TTL (`expiresAt`) for automatic cleanup.
 
-A feed note says that a live feed of `{feedEntityType}` follows `{followedEntityType}`. Each connect renews it for 2 hours and 5 minutes, longer than API Gateway keeps a connection open. A change to a type no live feed follows skips the feed fan-out. Otherwise the broadcast reads only the changed entity's relationships with the noted feed entity types, so a channel with thousands of messages costs one small query, not one per message.
+A feed note says that a live feed of `{feedEntityType}` may follow `{followedEntityType}`. Each connect renews it for 2 hours and 5 minutes, longer than API Gateway keeps a connection open, and it's never removed early. A feed follower record says that one live connection's feed does. A connect writes one for each type in its ticket's `feedTypes`, before its feed record, and its disconnect removes them.
+
+A change to a type no note names skips the feed fan-out. For each noted feed entity type, the broadcast reads one follower record, and skips the type if no live connection follows it. So after you drop a type from your tickets' `feedTypes`, its changes stop costing a fan-out once the last connection whose ticket had it closes: within about 30 minutes for clients that renew their ticket, as the React hooks do, and within 2 hours, when API Gateway closes it, for any other. Otherwise the broadcast reads only the changed entity's relationships with the followed feed entity types, so a channel with thousands of messages costs one small query, not one per message.
+
+That's one small write per feed type at connect, and one small read per noted feed entity type for each changed type in a batch. A note that may stand for a connection with no follower record counts as followed, without the read: one last renewed by a version of Monorise that wrote no follower records, or one within 2 hours and 5 minutes of the first renewal that did (its `followersCompleteFrom`). So a connection opened before an upgrade is never skipped.
 
 ## Connection Cleanup
 
@@ -388,7 +393,7 @@ Three-layer strategy:
 
 1. **`$disconnect` handler** — reads the connection record and queries R1 GSI by connectionId, then deletes all subscription records in parallel
 2. **GoneException handling** — when broadcasting to a dead connection, the stale subscription record is deleted, unless it was written in the last 30 seconds: API Gateway opens a connection only after its `$connect` handler returns, and a broadcast in between gets the same 410
-3. **DynamoDB TTL** — connection and ticket records have `expiresAt` as a safety net for orphaned records
+3. **DynamoDB TTL** — connection and ticket records have `expiresAt` as a safety net for orphaned records. A feed follower record counts only until its `expiresAt`, 2 hours and 5 minutes after its connect, since TTL can remove it later than that
 
 ## Architecture
 
@@ -404,7 +409,7 @@ useEntityFeed()
   ├─ wss://wsUrl?ticket=... ──► API GW WebSocket
   │                               │
   │                               ├─ $connect ──► validate ticket
-  │                               │               create CONN# + SUB#FEED#
+  │                               │               create CONN#, feed followers, SUB#FEED#
   │                               │
   │                               ├─ $default ──► route subscribe/ephemeral
   │                               │
@@ -414,7 +419,7 @@ useEntityFeed()
   │                        │
   │                        ├─ entity change? ──► query SUB#ENTITY# subscribers
   │                        ├─ mutual change? ──► query SUB#MUTUAL# subscribers
-  │                        └─ any change? ──► feed notes, then SUB#FEED# of related feed entities
+  │                        └─ any change? ──► feed notes and followers, then SUB#FEED# of related feed entities
   │
   ◄── { type: 'entity.created', payload: ... }
        (auto-updates zustand store)
