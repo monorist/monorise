@@ -10,6 +10,7 @@ import {
 } from 'vitest';
 import { z } from 'zod';
 import { type Entity as EntityType, createEntityConfig } from '../../../base';
+import { StandardError, StandardErrorCode } from '../../errors/standard-error';
 import {
   createDynamoDbClient,
   createTestTable,
@@ -29,6 +30,7 @@ const NOTE = 'note' as unknown as EntityType;
 
 const ENDS_AT = '2031-01-01T00:00:00.000Z';
 const ENDS_AT_SECONDS = Math.floor(Date.parse(ENDS_AT) / 1000);
+const LATER_ENDS_AT = '2032-01-01T00:00:00.000Z';
 
 const EntityConfig = {
   ticket: createEntityConfig({
@@ -66,6 +68,10 @@ const EntityConfig = {
     uniqueFields: ['ref'],
   }),
 } as unknown as Record<EntityType, ReturnType<typeof createEntityConfig>>;
+// The ticket's ttl config, the object the repository reads its processor from.
+const ticketTtl = EntityConfig[TICKET].ttl as NonNullable<
+  ReturnType<typeof createEntityConfig>['ttl']
+>;
 
 const TABLE_NAME = getTableName();
 const dynamodbClient = createDynamoDbClient();
@@ -246,9 +252,18 @@ describe('ttl.processor in a transaction', () => {
       expect(await mainExpiresAt(id)).toBe(ENDS_AT_SECONDS);
     });
 
-    it('reads the entity once for both its condition and its expiry', async () => {
+    it('reads the entity once, strongly consistently, for both its condition and its expiry', async () => {
       const id = await createPlain(ticketPayload({ endsAt: ENDS_AT }));
       const getEntity = vi.spyOn(container.entityRepository, 'getEntity');
+      // The result's read comes after the commit: count those before it.
+      let readsBeforeCommit: unknown[][] = [];
+      const write = dynamodbClient.transactWriteItems.bind(dynamodbClient);
+      vi.spyOn(dynamodbClient, 'transactWriteItems').mockImplementation(((
+        input: Parameters<typeof write>[0],
+      ) => {
+        readsBeforeCommit = [...getEntity.mock.calls];
+        return write(input);
+      }) as never);
 
       await container.transactionService.executeTransaction([
         {
@@ -260,12 +275,57 @@ describe('ttl.processor in a transaction', () => {
         },
       ] as never);
 
-      // The other read is the result's, after the commit.
-      const before = getEntity.mock.calls.filter(
-        ([, , opts]) => !opts?.consistentRead,
-      );
-      expect(before).toHaveLength(1);
+      expect(readsBeforeCommit).toEqual([
+        [TICKET, id, { consistentRead: true }],
+      ]);
       expect(await mainExpiresAt(id)).toBe(ENDS_AT_SECONDS + 120);
+    });
+
+    it('leaves the expiry as it is when its read misses the entity', async () => {
+      const id = await createPlain(
+        ticketPayload({ endsAt: ENDS_AT, graceSeconds: 3600 }),
+      );
+      // As a stale read just after the create would: computed from the
+      // change alone, the expiry would lose graceSeconds.
+      vi.spyOn(container.entityRepository, 'getEntity').mockRejectedValueOnce(
+        new StandardError(
+          StandardErrorCode.ENTITY_IS_UNDEFINED,
+          'Entity item empty',
+        ),
+      );
+
+      await container.transactionService.executeTransaction([
+        {
+          operation: 'updateEntity',
+          entityType: TICKET,
+          entityId: id,
+          payload: { endsAt: LATER_ENDS_AT },
+        },
+      ] as never);
+
+      const stored = await row(`ticket#${id}`, '#METADATA#');
+      expect(stored.data?.M?.endsAt?.S).toBe(LATER_ENDS_AT);
+      expect(await mainExpiresAt(id)).toBe(ENDS_AT_SECONDS + 3600);
+    });
+
+    it('refuses an entity that isn’t there with TRANSACTION_FAILED, without calling the processor', async () => {
+      const processor = vi.spyOn(ticketTtl, 'processor');
+
+      const error = await container.transactionService
+        .executeTransaction([
+          {
+            operation: 'updateEntity',
+            entityType: TICKET,
+            entityId: `missing-${ulid()}`,
+            payload: { graceSeconds: 60 },
+          },
+        ] as never)
+        .catch((err: unknown) => err);
+
+      expect(error).toMatchObject({
+        code: StandardErrorCode.TRANSACTION_FAILED,
+      });
+      expect(processor).not.toHaveBeenCalled();
     });
 
     it('leaves a type without ttl with no expiry', async () => {

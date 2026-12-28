@@ -960,22 +960,24 @@ export class TransactionService {
     );
 
     // The stored entity, read once if the expiry or the condition needs it.
+    // Strongly consistent for a type with ttl, so a read just after the
+    // entity's create finds it: the expiry is computed from the whole entity.
+    const hasTtl = !!config.ttl?.processor;
     let storedEntity: Promise<Entity<EntityType>> | undefined;
     const readStoredEntity = () => {
-      storedEntity ??= this.entityRepository.getEntity(
-        op.entityType,
-        op.entityId,
-      );
+      storedEntity ??= hasTtl
+        ? this.entityRepository.getEntity(op.entityType, op.entityId, {
+            consistentRead: true,
+          })
+        : this.entityRepository.getEntity(op.entityType, op.entityId);
       return storedEntity;
     };
 
     // As a plain update: the processor gets the stored data merged with the
     // change. Undefined leaves the stored expiry as it is.
     let expiresAt: Date | undefined;
-    if (config.ttl?.processor) {
+    if (hasTtl) {
       const previousEntity = await readStoredEntity().catch((err) => {
-        // Not there: the change alone, as computeExpiresAt does then. The
-        // update's condition still decides whether it's written.
         if (
           err instanceof StandardError &&
           err.code === StandardErrorCode.ENTITY_IS_UNDEFINED
@@ -984,15 +986,18 @@ export class TransactionService {
         }
         throw err;
       });
-      expiresAt = await this.entityRepository.computeExpiresAt(
-        op.entityType,
-        op.entityId,
-        parsedPayload,
-        currentDatetime,
-        previousEntity
-          ? { mergeWithExisting: true, previousEntity }
-          : { mergeWithExisting: false },
-      );
+      // Not found: no expiry from the change alone, which could miss fields
+      // the processor reads. The stored expiry stays, and the write's
+      // condition refuses an entity that isn't there.
+      if (previousEntity) {
+        expiresAt = await this.entityRepository.computeExpiresAt(
+          op.entityType,
+          op.entityId,
+          parsedPayload,
+          currentDatetime,
+          { mergeWithExisting: true, previousEntity },
+        );
+      }
     }
 
     const toUpdateExpressions = this.entityRepository.toUpdate({
