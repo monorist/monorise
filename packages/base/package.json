@@ -1,6 +1,6 @@
 {
   "name": "@monorise/base",
-  "version": "4.9.0-dev.5",
+  "version": "5.0.0-dev.6",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/monorist/monorise.git",
@@ -25,7 +25,9 @@
   "peerDependencies": {
     "zod": "^4.6.7"
   },
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "devDependencies": {
     "vitest": "^3.1.1"
   }
