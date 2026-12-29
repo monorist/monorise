@@ -62,7 +62,7 @@ const EntityConfig = {
     serverOnly: ['score'],
     immutable: ['code'],
     mutuals: {
-      hostIds: mutual('host', { required: true }),
+      hostIds: mutual('host', { required: true, min: 1, max: 2 }),
       guestIds: mutual(seat),
     },
     rules: {
@@ -239,6 +239,8 @@ describe.each(Object.entries(creates))('a create by %s', (_way, write) => {
       { ...valid, hostIds: undefined },
       'hostIds',
     ],
+    ['sends more than max', { ...valid, hostIds: ['a', 'b', 'c'] }, 'hostIds'],
+    ['sends fewer than min', { ...valid, hostIds: [] }, 'hostIds'],
     ['has a field that is not declared', { ...valid, colour: 'red' }, null],
     ['breaks a rule', { ...valid, endsAt: '2025-01-01' }, 'endsAt'],
     [
@@ -309,6 +311,12 @@ describe.each(Object.entries(updates))('an update by %s', (_way, write) => {
     expect(relationEvents()).toEqual([]);
   });
 
+  it('takes as many as max', async () => {
+    const id = await create();
+    const { status } = await write('client', id, { hostIds: ['h1', 'h2'] });
+    expect(status).toBe(200);
+  });
+
   it('sends an event for an empty list, which removes the mutuals', async () => {
     const id = await create();
     expect((await write('client', id, { guestIds: [] })).status).toBe(200);
@@ -320,6 +328,8 @@ describe.each(Object.entries(updates))('an update by %s', (_way, write) => {
   it.each([
     ['has a field of the wrong type', { title: 1 }],
     ['has a mutual field of the wrong type', { hostIds: 'h1' }],
+    ['sends more than max', { hostIds: ['a', 'b', 'c'] }],
+    ['sends fewer than min', { hostIds: [] }],
     ['has a nested object that is not whole', { venue: { name: 'Hall' } }],
     ['has a field that is not declared', { colour: 'red' }],
     ['breaks a rule with a stored field', { endsAt: '2025-01-01' }],

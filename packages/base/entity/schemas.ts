@@ -174,8 +174,11 @@ const relationSchema = (
   if (relation.one) {
     schema = relation.required ? item : item.nullable();
   } else {
-    const list = z.array(item);
-    schema = relation.min === undefined ? list : list.min(relation.min);
+    const { min, max } = relation;
+    let list = z.array(item);
+    if (min !== undefined) list = list.min(min);
+    if (max !== undefined) list = list.max(max);
+    schema = list;
   }
   return operation === 'create' && relation.required
     ? schema
