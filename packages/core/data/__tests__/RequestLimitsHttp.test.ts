@@ -1,8 +1,9 @@
 import { Hono } from 'hono';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { type Entity as EntityType, createEntityConfig } from '../../../base';
+import { type Entity as EntityType, defineEntity } from '../../../base';
 import { setupCommonRoutes } from '../../controllers/setupRoutes';
+import type { EntityConfigs } from '../../helpers/entity-config';
 import { DependencyContainer } from '../../services/DependencyContainer';
 
 const TYPES = ['author', 'book'];
@@ -10,14 +11,13 @@ const container = new DependencyContainer({
   EntityConfig: Object.fromEntries(
     TYPES.map((name) => [
       name,
-      createEntityConfig({
-        name,
+      defineEntity(name, {
         displayName: name,
-        baseSchema: z.object({ name: z.string() }).partial(),
+        fields: { name: z.string().optional() },
         updateConditions: { any: () => ({}) },
       }),
     ]),
-  ) as unknown as Record<EntityType, ReturnType<typeof createEntityConfig>>,
+  ) as unknown as EntityConfigs,
   AllowedEntityTypes: TYPES as unknown as EntityType[],
   EmailAuthEnabledEntities: [],
   tableName: 'unused',

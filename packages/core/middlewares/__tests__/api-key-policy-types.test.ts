@@ -6,17 +6,17 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import {
   type Entity as EntityType,
-  createEntityConfig,
-  createMutualConfig,
+  defineEntity,
+  defineMutual,
+  mutual,
 } from '../../../base';
 import { apiKeyTypeDeclarations } from '../../../cli/commands/utils/api-key-types';
 
 const as = (name: string) => name as unknown as EntityType;
 const named = (name: string) =>
-  createEntityConfig({
-    name,
+  defineEntity(name, {
     displayName: name,
-    baseSchema: z.object({ name: z.string() }).partial(),
+    fields: { name: z.string().optional() },
   });
 
 // The declarations the CLI generates, from real configs.
@@ -24,24 +24,22 @@ const declarations = apiKeyTypeDeclarations([
   {
     name: 'learner',
     enumKey: 'LEARNER',
-    config: createEntityConfig({
-      name: 'learner',
+    config: defineEntity('learner', {
       displayName: 'Learner',
-      baseSchema: z.object({ name: z.string() }).partial(),
-      mutual: {
-        mutualSchema: z.object({ courseIds: z.string().array() }).partial(),
-        mutualFields: {
-          courseIds: {
-            entityType: as('course'),
-            mutual: createMutualConfig({
-              entities: [as('learner'), as('course')],
-              mutualDataSchema: z.object({
-                role: z.string(),
-                appliedAt: z.string(),
-              }),
+      fields: {
+        name: z.string().optional(),
+      },
+      mutuals: {
+        courseIds: mutual(
+          defineMutual({
+            name: 'learner-course',
+            between: ['learner', 'course'],
+            data: z.object({
+              role: z.string(),
+              appliedAt: z.string(),
             }),
-          },
-        },
+          }),
+        ),
       },
     }) as never,
   },
@@ -49,11 +47,14 @@ const declarations = apiKeyTypeDeclarations([
   {
     name: 'order',
     enumKey: 'ORDER',
-    config: createEntityConfig({
-      name: 'order',
+    config: defineEntity('order', {
       displayName: 'Order',
-      baseSchema: z.object({ total: z.number() }).partial(),
-      tags: [{ name: 'region', processor: () => [] }],
+      fields: {
+        total: z.number().optional(),
+      },
+      tags: {
+        region: () => [],
+      },
     }) as never,
   },
 ]);

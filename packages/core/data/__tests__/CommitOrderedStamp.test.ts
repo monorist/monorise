@@ -1,7 +1,8 @@
 import type { AttributeValue } from '@aws-sdk/client-dynamodb';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { Entity as EntityType, createEntityConfig } from '../../../base';
+import type { Entity as EntityType } from '../../../base';
 import { StandardErrorCode } from '../../errors/standard-error';
+import type { EntityConfigs } from '../../helpers/entity-config';
 import {
   MockEntityType,
   createDynamoDbClient,
@@ -23,10 +24,7 @@ import { Entity } from '../Entity';
 const TABLE_NAME = getTableName();
 const dynamodbClient = createDynamoDbClient();
 const container = new DependencyContainer({
-  EntityConfig: createMockEntityConfig() as unknown as Record<
-    EntityType,
-    ReturnType<typeof createEntityConfig>
-  >,
+  EntityConfig: createMockEntityConfig() as unknown as EntityConfigs,
   AllowedEntityTypes: Object.values(MockEntityType) as unknown as EntityType[],
   EmailAuthEnabledEntities: [],
   tableName: TABLE_NAME,

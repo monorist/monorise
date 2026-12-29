@@ -101,7 +101,7 @@ When a write is saved but an event that follows it can't be sent, even after Cor
 | `POST` | `/entity/:entityType` | Create entity |
 | `GET` | `/entity/:entityType/unique/:field/:value` | Get entity by unique field. This reads the unique value's copy of the entity, which can lag a write by a moment. `?latest=true` reads the entity that holds the value now, strongly consistently (about four times the read capacity) |
 | `GET` | `/entity/:entityType/:entityId` | Get entity by ID. `?latest=true` reads the latest write (a strongly consistent read, at twice the read capacity) |
-| `PUT` | `/entity/:entityType/:entityId` | Upsert entity: sets the given fields, creating the entity if it doesn't exist. The body is validated as a create's is, `effect` included, and keeps the fields only `baseSchema` names, as an update does. Always unconditional: `$condition` or `$where` answers `400 API_VALIDATION_ERROR` |
+| `PUT` | `/entity/:entityType/:entityId` | Upsert entity: sets the given fields, creating the entity if it doesn't exist. The body is validated as a create's is. Over an existing entity, it needs only what an update does. Always unconditional: `$condition` answers `400 API_VALIDATION_ERROR` |
 | `PATCH` | `/entity/:entityType/:entityId` | Update entity (partial); supports optional named `$condition` |
 | `DELETE` | `/entity/:entityType/:entityId` | Delete entity |
 | `POST` | `/entity/:entityType/:entityId/adjust` | Atomic numeric adjustment (body: `{ field: delta }`) |
@@ -142,7 +142,7 @@ Define named `updateConditions` in the entity config, then send the permitted co
 }
 ```
 
-An adjustment must fit the entity's schema: a field it doesn't declare, a field that isn't a number, or a fraction of an `.int()` field returns `400 INVALID_ADJUSTMENT`, and one that would pass a field's `.min()` or `.max()` returns `409`. For a union, the result must be within one of its number types, wherever the value was before. `.int()` is checked on the adjustment, not on the value already stored. Other rules, such as `.multipleOf()`, `.refine()` and `finalSchema`, aren't checked.
+An adjustment must fit the entity's schema: a field it doesn't declare, a field that isn't a number, or a fraction of an `.int()` field returns `400 INVALID_ADJUSTMENT`, and one that would pass a field's `.min()` or `.max()` returns `409`. For a union, the result must be within one of its number types, wherever the value was before. `.int()` is checked on the adjustment, not on the value already stored. Other validators, such as `.multipleOf()` and `.refine()`, aren't checked. The entity's [`rules`](/concepts/entities#rules) are. A field that isn't stored yet starts from its `.default()`, or 0.
 
 `$condition` is optional for entity updates, but required for adjustments when the entity defines `adjustmentConditions`. A failed condition returns `409 CONFLICT`. See [Entities: Conditional writes](/concepts/entities#conditional-writes) for configuration examples.
 
@@ -164,11 +164,7 @@ Response behavior for `PATCH`:
 - `409 CONFLICT`: a unique field's value is taken (`UNIQUE_VALUE_EXISTS`), as on create and in transactions. `details.field` names the field
 - `409 CONFLICT`: another request wrote the same data at the same time (`TRANSACTION_CONFLICT`). Core has already run the write again twice, with a short backoff, so this is rare; retrying is safe
 - `404 NOT_FOUND`: entity missing without a condition or while resolving a function condition
-- `400 BAD_REQUEST`: validation errors, or an unknown/undefined condition name
-
-::: warning Legacy `$where`
-Raw `$where` conditions are deprecated and disabled by default. Enable `allowLegacyWhere` only for trusted compatibility callers; new clients must use named conditions. A compatibility request places the raw clauses under `$where`, for example `{ "status": "confirmed", "$where": { "status": { "$eq": "pending" } } }`.
-:::
+- `400 BAD_REQUEST`: validation errors, an unknown field, a broken [rule](/concepts/entities#rules), a changed `immutable` field, or an unknown condition name
 
 ## How long requests take
 

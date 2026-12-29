@@ -1,8 +1,9 @@
 import { Hono } from 'hono';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { type Entity as EntityType, createEntityConfig } from '../../../base';
+import { type Entity as EntityType, defineEntity } from '../../../base';
 import { setupCommonRoutes } from '../../controllers/setupRoutes';
+import type { EntityConfigs } from '../../helpers/entity-config';
 import {
   createDynamoDbClient,
   createTestTable,
@@ -19,13 +20,16 @@ const dynamodbClient = createDynamoDbClient();
 
 const container = new DependencyContainer({
   EntityConfig: {
-    item: createEntityConfig({
-      name: 'item',
+    item: defineEntity('item', {
       displayName: 'Item',
-      baseSchema: z.object({ name: z.string() }).partial(),
-      tags: [{ name: 'grouped', processor: () => [{ group: 'g' }] }],
+      fields: {
+        name: z.string().optional(),
+      },
+      tags: {
+        grouped: () => [{ group: 'g' }],
+      },
     }),
-  } as unknown as Record<EntityType, ReturnType<typeof createEntityConfig>>,
+  } as unknown as EntityConfigs,
   AllowedEntityTypes: ['item'] as unknown as EntityType[],
   EmailAuthEnabledEntities: [],
   tableName: TABLE_NAME,

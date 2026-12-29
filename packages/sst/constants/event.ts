@@ -68,9 +68,9 @@ const EVENT = {
       Source: SOURCE.CORE,
       DetailType: `mutual-deleted:${byEntityType}:${entityType}`,
     }),
-    PREJOIN_RELATIONSHIP_SYNC: {
+    TREE_RELATIONSHIP_SYNC: {
       Source: SOURCE.CORE,
-      DetailType: 'prejoin-relationship-sync',
+      DetailType: 'tree-relationship-sync',
     },
   },
 };

@@ -1,6 +1,6 @@
 import {
   type ApiKeyPolicies,
-  type ApiKeyPolicyEntityConfig,
+  type AnyEntity,
   type CompiledApiKeyPolicy,
   compileApiKeyPolicy,
   validateApiKeyPolicies,
@@ -30,7 +30,7 @@ export const policyLookup = ({
   if (!lookup) {
     const valid = !validateApiKeyPolicies(
       policies,
-      EntityConfig as Record<string, ApiKeyPolicyEntityConfig>,
+      EntityConfig as Record<string, AnyEntity>,
     ).length;
     const compiled = new Map<string, CompiledApiKeyPolicy>();
     lookup = (name) => {

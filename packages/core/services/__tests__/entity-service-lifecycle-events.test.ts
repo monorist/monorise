@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { createEntityConfig } from '../../../base';
+import { defineEntity, mutual } from '../../../base';
 import type { Entity as EntityType } from '../../../base';
 import { StandardError, StandardErrorCode } from '../../errors/standard-error';
 import { EntityServiceLifeCycle } from '../entity-service-lifecycle';
@@ -19,13 +19,13 @@ const lost = (detailType: string) =>
   );
 
 const EntityConfig = {
-  [POST]: createEntityConfig({
-    name: POST,
+  [POST]: defineEntity('post', {
     displayName: 'Post',
-    baseSchema: z.object({ title: z.string() }).partial(),
-    mutual: {
-      mutualSchema: z.object({ topicIds: z.string().array() }).partial(),
-      mutualFields: { topicIds: { entityType: TOPIC } },
+    fields: {
+      title: z.string().optional(),
+    },
+    mutuals: {
+      topicIds: mutual('topic'),
     },
   }),
 };
@@ -41,7 +41,7 @@ describe('EntityServiceLifeCycle.afterCreateEntityHook when events fail', () => 
   it('throws a failure that is not a lost event over a lost entity-created', async () => {
     const broken = new TypeError('bad topic ids');
     const eventUtils = {
-      publishCreateMutualsEvent: vi.fn().mockRejectedValue(broken),
+      publishRelationEvents: vi.fn().mockRejectedValue(broken),
     };
     const publishEvent = vi.fn().mockRejectedValue(lost('entity-created'));
     const lifecycle = new EntityServiceLifeCycle(
@@ -59,7 +59,7 @@ describe('EntityServiceLifeCycle.afterCreateEntityHook when events fail', () => 
   it('throws a failed entity-created that is not a lost event over a lost relationship event', async () => {
     const broken = new TypeError('cannot serialize');
     const eventUtils = {
-      publishCreateMutualsEvent: vi
+      publishRelationEvents: vi
         .fn()
         .mockRejectedValue(lost('entity-mutual-to-create')),
     };
@@ -78,7 +78,7 @@ describe('EntityServiceLifeCycle.afterCreateEntityHook when events fail', () => 
   it('throws the lost relationship event once entity-created is sent', async () => {
     const relationshipLost = lost('entity-mutual-to-create');
     const eventUtils = {
-      publishCreateMutualsEvent: vi.fn().mockRejectedValue(relationshipLost),
+      publishRelationEvents: vi.fn().mockRejectedValue(relationshipLost),
     };
     const publishEvent = vi.fn().mockResolvedValue(undefined);
     const lifecycle = new EntityServiceLifeCycle(

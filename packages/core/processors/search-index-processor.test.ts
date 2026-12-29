@@ -7,7 +7,7 @@ import { marshall } from '@aws-sdk/util-dynamodb';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import {
-  createEntityConfig,
+  defineEntity,
   resolveSearchConfig,
   searchConfigHash,
 } from '../../base';
@@ -25,25 +25,27 @@ const USER = 'user' as unknown as EntityType;
 const PRODUCT = 'product' as unknown as EntityType;
 
 const entityConfig = {
-  [USER]: createEntityConfig({
-    name: USER,
+  [USER]: defineEntity('user', {
     displayName: 'User',
-    baseSchema: z
-      .object({ name: z.string(), email: z.string(), age: z.number() })
-      .partial(),
-    search: { fields: [{ field: 'name' }, { field: 'email' }] },
+    fields: {
+      name: z.string().optional(),
+      email: z.string().optional(),
+      age: z.number().optional(),
+    },
+    search: ['name', 'email'],
   }),
-  [PRODUCT]: createEntityConfig({
-    name: PRODUCT,
+  [PRODUCT]: defineEntity('product', {
     displayName: 'Product',
-    baseSchema: z.object({ name: z.string() }).partial(),
-    search: { fields: [{ field: 'name' }] },
+    fields: {
+      name: z.string().optional(),
+    },
+    search: ['name'],
   }),
-  admin: createEntityConfig({
-    name: 'admin' as unknown as EntityType,
+  admin: defineEntity('admin', {
     displayName: 'Admin',
-    baseSchema: z.object({ name: z.string() }).partial(),
-    searchableFields: ['name'],
+    fields: {
+      name: z.string().optional(),
+    },
   }),
 } as unknown as ConstructorParameters<typeof SearchRepository>[0];
 

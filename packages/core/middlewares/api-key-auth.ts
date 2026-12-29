@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
   type ApiKeyPolicies,
-  type ApiKeyPolicyEntityConfig,
+  type AnyEntity,
   type ApiKeyRoutePermission,
   type CompiledApiKeyPolicy,
   DEFAULT_API_KEY_POLICY,
@@ -233,7 +233,7 @@ export const apiKeyAuth = ({
   apiKeys = process.env.API_KEYS,
 }: {
   policies?: ApiKeyPolicies;
-  entityConfig: Record<string, ApiKeyPolicyEntityConfig>;
+  entityConfig: Record<string, AnyEntity>;
   apiKeys?: string;
 }) => {
   const errors = validateApiKeyPolicies(policies, entityConfig);

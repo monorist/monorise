@@ -1,9 +1,15 @@
 import type {
+  AnyEntity,
   CreatedEntity,
   DraftEntity,
+  DraftEntityUpdate,
   Entity,
   EntitySchemaMap,
+  MutualField,
+  MutualItem,
+  TagEntry,
 } from '@monorise/base';
+import { fillDefaults } from '@monorise/base';
 import { produce } from 'immer';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -56,10 +62,7 @@ import type {
 } from '../services/core.service';
 import { latestRequestKey, readsLatest } from '../services/core.service';
 import type { MonoriseStore } from '../store/monorise.store';
-import type {
-  ApplicationRequestError,
-  RequestError,
-} from '../types/api.type';
+import type { ApplicationRequestError, RequestError } from '../types/api.type';
 import type { CommonStore } from '../types/monorise.type';
 import type { Mutual, MutualData } from '../types/mutual.type';
 import type { ServerData, ServerRead } from '../types/server-data.type';
@@ -140,8 +143,7 @@ const toRequestError = (err: unknown): RequestError => {
   if (response) {
     if (typeof response.status === 'number') error.status = response.status;
     error.data = response.data;
-    const code = (response.data as { code?: unknown } | null | undefined)
-      ?.code;
+    const code = (response.data as { code?: unknown } | null | undefined)?.code;
     if (typeof code === 'string') error.code = code;
     const details = detailsOf(response.data);
     if (details) error.details = details;
@@ -233,9 +235,7 @@ const initCoreActions = (
     const change = recentChange(entityType, copy.entityId);
     if (
       !change?.deleted ||
-      monoriseStore
-        .getState()
-        .entity[entityType]?.dataMap?.has(copy.entityId)
+      monoriseStore.getState().entity[entityType]?.dataMap?.has(copy.entityId)
     ) {
       return false;
     }
@@ -559,11 +559,13 @@ const initCoreActions = (
 
     const before = ongoing();
     const read = { drops: !!opts.forceFetch };
-    const promise = readEntityList(entityType, params, opts, read).finally(() => {
-      if (entityListRequests.get(entityType)?.promise === promise) {
-        entityListRequests.delete(entityType);
-      }
-    });
+    const promise = readEntityList(entityType, params, opts, read).finally(
+      () => {
+        if (entityListRequests.get(entityType)?.promise === promise) {
+          entityListRequests.delete(entityType);
+        }
+      },
+    );
     // An unforced read may have had nothing to send.
     if (opts.forceFetch || ongoing() !== before) {
       entityListRequests.set(entityType, { page, read, promise });
@@ -768,7 +770,8 @@ const initCoreActions = (
   };
 
   const rememberTagCreate = (entityType: Entity, entityId: string) => {
-    if (!monoriseStore.getState().config[entityType]?.tags?.length) return;
+    const { tags = {} } = monoriseStore.getState().config[entityType] ?? {};
+    if (!Object.keys(tags).length) return;
 
     const pending =
       getPendingTagCreates(entityType) ?? new Map<string, PendingTagCreate>();
@@ -777,6 +780,22 @@ const initCoreActions = (
       indexedLists: new Set(),
     });
     pendingTagCreates.set(entityType, pending);
+  };
+
+  const asyncTags = new WeakSet<AnyEntity['tags'][string]>();
+  // An entity's entries of one tag, worked out here. None for a tag function
+  // that's async: its lists catch up on their next read. It's called once to
+  // find that out, and not again.
+  const localTags = (
+    tagsOf: AnyEntity['tags'][string],
+    entity: CreatedEntity<Entity>,
+  ): TagEntry[] | undefined => {
+    if (asyncTags.has(tagsOf)) return undefined;
+    const entries = tagsOf(entity);
+    if (Array.isArray(entries)) return entries;
+    asyncTags.add(tagsOf);
+    entries.catch(() => {});
+    return undefined;
   };
 
   // Into page one of a tag list, the entities this client just created that
@@ -789,17 +808,15 @@ const initCoreActions = (
     tagKey: string,
     params?: ListEntitiesByTagParams,
   ) => {
-    const tags = monoriseStore.getState().config[entityType]?.tags;
-    const processor = tags?.find((tag) => tag.name === tagName)?.processor;
-    if (!processor) return;
+    const { tags } = monoriseStore.getState().config[entityType] ?? {};
+    if (!tags || !Object.prototype.hasOwnProperty.call(tags, tagName)) return;
     for (const [id, entry] of getPendingTagCreates(entityType) ?? []) {
       if (entry.indexedLists.has(tagKey) || dataMap.has(id)) continue;
 
       const created = entityMap.get(id);
-      if (
-        created &&
-        processor(created).some((tag) => matchesTagQuery(created, tag, params))
-      ) {
+      if (!created) continue;
+      const entries = localTags(tags[tagName], created);
+      if (entries?.some((tag) => matchesTagQuery(created, tag, params))) {
         dataMap.set(id, created);
       }
     }
@@ -955,7 +972,7 @@ const initCoreActions = (
     const store = monoriseStore.getState();
     const { dataMap = EMPTY_MAP } = store.entity[entityType] ?? {};
     const entityService = makeEntityService(entityType);
-    let entity = dataMap.get(id);
+    const entity = dataMap.get(id);
     const requestKey = getEntityRequestKey('get', entityType, id);
     const isLoading = checkIsLoading(requestKey);
     const error = getError(requestKey);
@@ -1094,7 +1111,8 @@ const initCoreActions = (
       const matchedValue = (entity.data as Record<string, unknown>)[fieldName];
       // A stale unique row may still point to an entity that changed the
       // unique value. That's no match for its old value.
-      const matches = typeof matchedValue !== 'string' || matchedValue === value;
+      const matches =
+        typeof matchedValue !== 'string' || matchedValue === value;
 
       monoriseStore.setState(
         produce((state) => {
@@ -1122,7 +1140,7 @@ const initCoreActions = (
   // immediately appears in an already-fetched
   // `useMutuals(Entity.REFUND, Entity.REFUND_LINE_ITEM, ...)` list, instead of
   // only showing up after that list's next refetch. `payload` is the raw
-  // create payload (mutualFields' ids live there, not necessarily on the
+  // create payload (its mutual fields live there, not necessarily on the
   // server's returned `data.data`).
   const populateMutualsForCreatedEntity = (
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -1131,16 +1149,38 @@ const initCoreActions = (
     data: CreatedEntity<Entity>,
     payload: Record<string, any>,
   ) => {
-    const mutualFields = state.config[entityType]?.mutual?.mutualFields;
-    if (!mutualFields) return;
+    const relations: Record<string, MutualField> =
+      state.config[entityType]?.mutuals ?? {};
 
-    for (const [field, fieldConfig] of Object.entries(mutualFields)) {
-      const byEntityType = (fieldConfig as any).entityType;
-      const ids = payload[field];
-      if (!Array.isArray(ids)) continue;
+    for (const [field, relation] of Object.entries(relations)) {
+      const { target, mutual: link } = relation;
+      const byEntityType = target as unknown as Entity;
+      const sent = payload[field];
+      if (!sent) continue;
 
-      for (const byEntityId of ids) {
-        const mutualKey = getMutualStateKey(byEntityType, byEntityId, entityType);
+      for (const item of (Array.isArray(sent)
+        ? sent
+        : [sent]) as MutualItem[]) {
+        const byEntityId = typeof item === 'string' ? item : item.id;
+        // As Core stores it: the mutual field's own data over what was sent, and
+        // defaults for the rest. What a function computes is only known there.
+        const mutualData = fillDefaults(
+          {
+            fields:
+              (link?.asEntity
+                ? state.config[link.asEntity]?.fields
+                : link?.data?.shape) ?? {},
+          },
+          {
+            ...(typeof item === 'string' ? {} : item.data),
+            ...(typeof relation.data === 'object' && relation.data),
+          },
+        );
+        const mutualKey = getMutualStateKey(
+          byEntityType,
+          byEntityId,
+          entityType,
+        );
         if (state.mutual[mutualKey] && state.mutual[mutualKey].isFirstFetched) {
           // The mutual processor links it a moment after the create.
           rememberListChange(mutualKey, data.entityId, true);
@@ -1151,7 +1191,7 @@ const initCoreActions = (
             byEntityType,
             mutualId: '',
             data: data.data,
-            mutualData: {},
+            mutualData,
             createdAt: data.createdAt,
             updatedAt: data.updatedAt,
             mutualUpdatedAt: data.updatedAt,
@@ -1231,11 +1271,7 @@ const initCoreActions = (
           if (!opts.customUrl) {
             propagateEntityDataToMutuals(state, entityType, id, data.data);
           }
-          updateSearchResult(
-            state,
-            entityType,
-            data as CreatedEntity<Entity>,
-          );
+          updateSearchResult(state, entityType, data as CreatedEntity<Entity>);
         }),
         undefined,
         `mr/entity/upsert/${entityType}/${id}`,
@@ -1257,12 +1293,12 @@ const initCoreActions = (
     id: string,
     data: CreatedEntity<Entity>,
   ) => {
-    const tagConfigs = state.config[entityType]?.tags;
-    if (!tagConfigs) return;
+    const tags = state.config[entityType]?.tags ?? {};
 
-    for (const tagConfig of tagConfigs) {
-      const { name, processor } = tagConfig;
-      const processorResults = processor(data);
+    for (const [name, tagsOf] of Object.entries(tags)) {
+      // None for an async tag: which lists it's in waits for the next read,
+      // but the lists that hold it show its new data.
+      const processorResults = localTags(tagsOf, data);
 
       for (const tagKey of Object.keys(state.tag)) {
         const [tagEntityType, tagName, ...paramParts] = tagKey.split('/');
@@ -1275,6 +1311,11 @@ const initCoreActions = (
 
         const slice = state.tag[tagKey];
         if (!slice?.dataMap) {
+          continue;
+        }
+
+        if (!processorResults) {
+          if (slice.dataMap.has(id)) slice.dataMap.set(id, data);
           continue;
         }
 
@@ -1417,11 +1458,9 @@ const initCoreActions = (
     const known = rememberedCopy(entityType, copy.entityId);
     if (!known || !(versionOf(known) > versionOf(copy))) return copy;
     // A copy from a relationship record has no `createdAt` of the entity's.
-    return (
-      known.createdAt === undefined
-        ? { ...known, createdAt: (copy as { createdAt?: string }).createdAt }
-        : known
-    ) as unknown as C;
+    return (known.createdAt === undefined
+      ? { ...known, createdAt: (copy as { createdAt?: string }).createdAt }
+      : known) as unknown as C;
   };
   // The copy to store for a server copy just read: the newer of it and the
   // newest server copy, unless the cached copy is newer still. A local change
@@ -1511,7 +1550,7 @@ const initCoreActions = (
   // cached one unless that's newer or holds the same data. Returns the
   // record to keep, with a newer copy's data. A record without
   // `dataUpdatedAt` is kept as it came.
-  const receiveLinkedCopy = <M,>(
+  const receiveLinkedCopy = <M>(
     // biome-ignore lint/suspicious/noExplicitAny: an immer draft of the store, as the other store helpers take it
     state: any,
     entityType: Entity,
@@ -1601,7 +1640,7 @@ const initCoreActions = (
   const editEntity = async <T extends Entity>(
     entityType: T,
     id: string,
-    entity: Partial<DraftEntity<T>> & { $condition?: NamedCondition },
+    entity: DraftEntityUpdate<T> & { $condition?: NamedCondition },
     opts: CommonOptions = {},
   ) => {
     const entityService = makeEntityService(entityType);
@@ -1625,11 +1664,7 @@ const initCoreActions = (
             id,
             data as CreatedEntity<Entity>,
           );
-          updateSearchResult(
-            state,
-            entityType,
-            data as CreatedEntity<Entity>,
-          );
+          updateSearchResult(state, entityType, data as CreatedEntity<Entity>);
         }),
         undefined,
         `mr/entity/edit/${entityType}/${id}`,
@@ -1671,11 +1706,7 @@ const initCoreActions = (
             id,
             data as CreatedEntity<Entity>,
           );
-          updateSearchResult(
-            state,
-            entityType,
-            data as CreatedEntity<Entity>,
-          );
+          updateSearchResult(state, entityType, data as CreatedEntity<Entity>);
         }),
         undefined,
         `mr/entity/adjust/${entityType}/${id}`,
@@ -1899,7 +1930,10 @@ const initCoreActions = (
                 updatedAt: entry.updatedAt,
               } as unknown as CreatedEntity<Entity>;
 
-              entitySlice(state, entityType).dataMap.set(entityId, createdEntity);
+              entitySlice(state, entityType).dataMap.set(
+                entityId,
+                createdEntity,
+              );
 
               const op = operations[index] as TransactionCreateEntity;
               populateMutualsForCreatedEntity(
@@ -1952,7 +1986,12 @@ const initCoreActions = (
               createdAt: entry.createdAt,
               updatedAt: entry.updatedAt,
             } as unknown as CreatedEntity<Entity>);
-            propagateEntityDataToMutuals(state, entityType, entityId, updated.data);
+            propagateEntityDataToMutuals(
+              state,
+              entityType,
+              entityId,
+              updated.data,
+            );
             reconcileTaggedEntityStore(state, entityType, entityId, updated);
             updateSearchResult(state, entityType, updated);
           });
@@ -2023,7 +2062,10 @@ const initCoreActions = (
   // when that's later: a server copy newer than that holds newer data, but
   // one older may not, and the record's data is kept. The record's own
   // `updatedAt` doesn't go back.
-  const withNewestData = <M extends Mutual>(entityType: Entity, record: M): M => {
+  const withNewestData = <M extends Mutual>(
+    entityType: Entity,
+    record: M,
+  ): M => {
     const known = record?.entityId
       ? rememberedCopy(entityType, record.entityId)
       : undefined;
@@ -2035,7 +2077,9 @@ const initCoreActions = (
       ...record,
       data: known.data,
       updatedAt:
-        versionOf(record) > versionOf(known) ? record.updatedAt : known.updatedAt,
+        versionOf(record) > versionOf(known)
+          ? record.updatedAt
+          : known.updatedAt,
       ...(record.dataUpdatedAt !== undefined && {
         dataUpdatedAt: known.updatedAt,
       }),
@@ -2591,7 +2635,7 @@ const initCoreActions = (
   const updateLocalEntity = async <T extends Entity>(
     entityType: Entity,
     entityId: string,
-    data: Partial<DraftEntity<T>> = {},
+    data: Partial<CreatedEntity<T>['data']> = {},
   ) => {
     const existing = monoriseStore
       .getState()
@@ -2875,11 +2919,11 @@ const initCoreActions = (
   });
 
   // The store as a data hook reads it, server data from a provider included.
-  const useView = <T,>(
+  const useView = <T>(
     selector: (state: ReturnType<MonoriseStore['getState']>) => T,
   ) => useStoreView(monoriseStore, selector);
 
-  const useLatestRef = <T,>(value: T) => {
+  const useLatestRef = <T>(value: T) => {
     const ref = useRef(value);
     ref.current = value;
     return ref;
@@ -2959,8 +3003,7 @@ const initCoreActions = (
   ) => {
     const optsRef = useLatestRef(opts);
     const mutation = useMutationState(
-      opts.requestKey ??
-      getEntityRequestKey('create', entityType),
+      opts.requestKey ?? getEntityRequestKey('create', entityType),
     );
     const mutate = useCallback(
       (entity: DraftEntity<T>, mutateOpts: CommonOptions = {}) =>
@@ -2982,8 +3025,7 @@ const initCoreActions = (
   ) => {
     const optsRef = useLatestRef(opts);
     const mutation = useMutationState(
-      opts.requestKey ??
-      getEntityRequestKey('upsert', entityType, id),
+      opts.requestKey ?? getEntityRequestKey('upsert', entityType, id),
     );
     const mutate = useCallback(
       (entity: DraftEntity<T>, mutateOpts: CommonOptions = {}) =>
@@ -3006,12 +3048,11 @@ const initCoreActions = (
   ) => {
     const optsRef = useLatestRef(opts);
     const mutation = useMutationState(
-      opts.requestKey ??
-      getEntityRequestKey('edit', entityType, id),
+      opts.requestKey ?? getEntityRequestKey('edit', entityType, id),
     );
     const mutate = useCallback(
       (
-        entity: Partial<DraftEntity<T>> & { $condition?: NamedCondition },
+        entity: DraftEntityUpdate<T> & { $condition?: NamedCondition },
         mutateOpts: CommonOptions = {},
       ) =>
         editEntity(
@@ -3033,8 +3074,7 @@ const initCoreActions = (
   ) => {
     const optsRef = useLatestRef(opts);
     const mutation = useMutationState(
-      opts.requestKey ??
-      getEntityRequestKey('adjust', entityType, id),
+      opts.requestKey ?? getEntityRequestKey('adjust', entityType, id),
     );
     const mutate = useCallback(
       (
@@ -3060,8 +3100,7 @@ const initCoreActions = (
   ) => {
     const optsRef = useLatestRef(opts);
     const mutation = useMutationState(
-      opts.requestKey ??
-      getEntityRequestKey('delete', entityType, id),
+      opts.requestKey ?? getEntityRequestKey('delete', entityType, id),
     );
     const mutate = useCallback(
       (mutateOpts: CommonOptions = {}) =>
@@ -3086,13 +3125,13 @@ const initCoreActions = (
     const optsRef = useLatestRef(opts);
     const mutation = useMutationState(
       opts.requestKey ??
-      getMutualRequestKey(
-        'create',
-        byEntityType,
-        entityType,
-        byEntityId,
-        entityId,
-      ),
+        getMutualRequestKey(
+          'create',
+          byEntityType,
+          entityType,
+          byEntityId,
+          entityId,
+        ),
     );
     const mutate = useCallback(
       (
@@ -3123,13 +3162,13 @@ const initCoreActions = (
     const optsRef = useLatestRef(opts);
     const mutation = useMutationState(
       opts.requestKey ??
-      getMutualRequestKey(
-        'update',
-        byEntityType,
-        entityType,
-        byEntityId,
-        entityId,
-      ),
+        getMutualRequestKey(
+          'update',
+          byEntityType,
+          entityType,
+          byEntityId,
+          entityId,
+        ),
     );
     const mutate = useCallback(
       (
@@ -3160,13 +3199,13 @@ const initCoreActions = (
     const optsRef = useLatestRef(opts);
     const mutation = useMutationState(
       opts.requestKey ??
-      getMutualRequestKey(
-        'delete',
-        byEntityType,
-        entityType,
-        byEntityId,
-        entityId,
-      ),
+        getMutualRequestKey(
+          'delete',
+          byEntityType,
+          entityType,
+          byEntityId,
+          entityId,
+        ),
     );
     const mutate = useCallback(
       (mutateOpts: CommonOptions = {}) =>
@@ -3269,14 +3308,10 @@ const initCoreActions = (
     const requestKey = getEntityRequestKey('get', entityType, id);
     const isLoading = useLoadStore(requestKey);
     const error = useErrorStore(requestKey);
-    const takeForce = useForceOnce(
-      [requestKey, opts?.customUrl],
-      opts,
-      () => {
-        const ref = id && readRef.entity(entityType, id);
-        return !!ref && ref.isHeld(monoriseStore.getState()) && [ref];
-      },
-    );
+    const takeForce = useForceOnce([requestKey, opts?.customUrl], opts, () => {
+      const ref = id && readRef.entity(entityType, id);
+      return !!ref && ref.isHeld(monoriseStore.getState()) && [ref];
+    });
 
     useEffect(() => {
       const force = takeForce();
@@ -3865,27 +3900,28 @@ const initCoreActions = (
     tagName: string,
     group?: string,
   ): CreatedEntity<T>[] => {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const tagConfig = (monoriseStore.getState().config[entityType] as any)
-      ?.tags?.find((t: { name: string }) => t.name === tagName);
-
-    const keyOf = (entity: CreatedEntity<T>): string => {
-      let sortValue: string | undefined;
-      if (tagConfig?.processor) {
-        const results = tagConfig.processor(entity) as {
-          group?: string;
-          sortValue?: string;
-        }[];
-        const match = group
-          ? results.find((r) => r.group === group)
-          : results[0];
-        sortValue = match?.sortValue;
-      }
-      return tagSortKey(entityType, entity.entityId, sortValue);
-    };
+    const { tags } = monoriseStore.getState().config[entityType] ?? {};
+    const tagsOf =
+      tags && Object.prototype.hasOwnProperty.call(tags, tagName)
+        ? tags[tagName]
+        : undefined;
+    const entries = arr.map((entity) =>
+      tagsOf ? localTags(tagsOf, entity) : [],
+    );
+    // Without the sort values, the order the server gave is the best there is.
+    if (entries.includes(undefined)) return arr;
 
     return arr
-      .map((entity) => ({ entity, key: keyOf(entity) }))
+      .map((entity, i) => {
+        const results = entries[i];
+        const match = group
+          ? results?.find((entry) => entry.group === group)
+          : results?.[0];
+        return {
+          entity,
+          key: tagSortKey(entityType, entity.entityId, match?.sortValue),
+        };
+      })
       .sort((a, b) => (a.key === b.key ? 0 : a.key < b.key ? 1 : -1))
       .map((x) => x.entity);
   };
@@ -4017,7 +4053,7 @@ const initCoreActions = (
     entityType: T,
     entityId: string,
     tagName: string,
-    data: Partial<DraftEntity<T>> = {},
+    data: Partial<CreatedEntity<T>['data']> = {},
     params?: ListEntitiesByTagParams,
   ) => {
     monoriseStore.setState(
@@ -4198,7 +4234,10 @@ const initCoreActions = (
         const pending = isLive ? getPendingTagCreates(entityType) : undefined;
         for (const entity of read.entities) {
           // Created here, then deleted: the index still has its row.
-          if (pending?.has(entity.entityId) && !entityMap.has(entity.entityId)) {
+          if (
+            pending?.has(entity.entityId) &&
+            !entityMap.has(entity.entityId)
+          ) {
             continue;
           }
           putEntity(entity);

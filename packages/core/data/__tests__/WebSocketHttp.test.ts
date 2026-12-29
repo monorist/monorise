@@ -13,14 +13,16 @@ import {
   vi,
 } from 'vitest';
 import { z } from 'zod';
-import { type Entity as EntityType, createEntityConfig } from '../../../base';
+import { type Entity as EntityType, defineEntity } from '../../../base';
 import { setupCommonRoutes } from '../../controllers/setupRoutes';
+import type { EntityConfigs } from '../../helpers/entity-config';
 import {
   createDynamoDbClient,
   createTestTable,
   deleteTestTable,
   getTableName,
 } from '../../helpers/test/test-utils';
+import { handler as replicationHandler } from '../../processors/replication-processor';
 import {
   $default,
   broadcast,
@@ -28,7 +30,6 @@ import {
   connect,
   disconnect,
 } from '../../processors/websocket-processor';
-import { handler as replicationHandler } from '../../processors/replication-processor';
 import { DependencyContainer } from '../../services/DependencyContainer';
 
 // API Gateway's management API is the one thing not run for real: each call
@@ -65,10 +66,9 @@ const dynamodbClient = createDynamoDbClient();
 const docClient = DynamoDBDocumentClient.from(dynamodbClient);
 
 const entity = (name: string) =>
-  createEntityConfig({
-    name,
+  defineEntity(name, {
     displayName: name,
-    baseSchema: z.object({ name: z.string() }).partial(),
+    fields: { name: z.string().optional() },
   });
 
 const container = new DependencyContainer({
@@ -76,7 +76,7 @@ const container = new DependencyContainer({
     workspace: entity('workspace'),
     channel: entity('channel'),
     message: entity('message'),
-  } as unknown as Record<EntityType, ReturnType<typeof createEntityConfig>>,
+  } as unknown as EntityConfigs,
   AllowedEntityTypes: [
     'workspace',
     'channel',

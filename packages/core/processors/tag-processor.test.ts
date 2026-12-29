@@ -40,10 +40,7 @@ const makeHarness = () => {
     config: {
       EntityConfig: {
         user: {
-          tags: [
-            { name: 'group', processor },
-            { name: 'date', processor },
-          ],
+          tags: { group: processor, date: processor },
         },
       },
     },

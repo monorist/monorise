@@ -1,7 +1,7 @@
 import type { AttributeValue } from '@aws-sdk/client-dynamodb';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { createEntityConfig } from '../../../base';
+import { defineEntity } from '../../../base';
 import type { Entity as EntityType } from '../../../base';
 import { StandardErrorCode } from '../../errors/standard-error';
 import {
@@ -27,20 +27,24 @@ const TABLE_NAME = getTableName();
 const client = createDynamoDbClient();
 const container = new DependencyContainer({
   EntityConfig: {
-    [MEMBER]: createEntityConfig({
-      name: MEMBER,
+    [MEMBER]: defineEntity('member', {
       displayName: 'Member',
-      baseSchema: z
-        .object({ name: z.string(), username: z.string(), email: z.string() })
-        .partial(),
-      uniqueFields: ['username'],
-      search: { fields: [{ field: 'name' }] },
-      tags: [{ name: 'vip', processor: () => [{}] }],
+      fields: {
+        name: z.string().optional(),
+        username: z.string().optional(),
+        email: z.string().optional(),
+      },
+      unique: ['username'],
+      search: ['name'],
+      tags: {
+        vip: () => [{}],
+      },
     }),
-    [PRODUCT]: createEntityConfig({
-      name: PRODUCT,
+    [PRODUCT]: defineEntity('product', {
       displayName: 'Product',
-      baseSchema: z.object({ name: z.string() }).partial(),
+      fields: {
+        name: z.string().optional(),
+      },
     }),
   } as unknown as ConstructorParameters<
     typeof DependencyContainer

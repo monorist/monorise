@@ -28,7 +28,7 @@ const makeHarness = () => {
     team: {
       name: 'team',
       displayName: 'Team',
-      tags: [{ name: 'open', processor: () => [{ group: 'all' }] }],
+      tags: { open: () => [{ group: 'all' }] },
     },
   } as never);
   const entityService = {

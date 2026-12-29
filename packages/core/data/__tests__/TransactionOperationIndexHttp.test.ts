@@ -9,8 +9,9 @@ import {
   it,
   vi,
 } from 'vitest';
-import type { Entity as EntityType, createEntityConfig } from '../../../base';
+import type { Entity as EntityType } from '../../../base';
 import { setupCommonRoutes } from '../../controllers/setupRoutes';
+import type { EntityConfigs } from '../../helpers/entity-config';
 import {
   MockEntityType,
   createDynamoDbClient,
@@ -27,10 +28,7 @@ import { DependencyContainer } from '../../services/DependencyContainer';
 const TABLE_NAME = getTableName();
 const dynamodbClient = createDynamoDbClient();
 const container = new DependencyContainer({
-  EntityConfig: createMockEntityConfig() as unknown as Record<
-    EntityType,
-    ReturnType<typeof createEntityConfig>
-  >,
+  EntityConfig: createMockEntityConfig() as unknown as EntityConfigs,
   AllowedEntityTypes: Object.values(MockEntityType) as unknown as EntityType[],
   EmailAuthEnabledEntities: [],
   tableName: TABLE_NAME,
@@ -82,7 +80,7 @@ describe('a transaction refused for one of its operations', () => {
         operation: 'updateEntity',
         entityType: MockEntityType.COURSE,
         entityId: 'c1',
-        payload: { title: 't' },
+        payload: {},
         condition: 'nope',
       },
     ],

@@ -3,17 +3,12 @@ import type {
   DynamoDB,
   TransactWriteItem,
 } from '@aws-sdk/client-dynamodb';
+import { adjustStart } from '../helpers/stored-defaults';
 import { TransactionCanceledException } from '@aws-sdk/client-dynamodb';
-import type {
-  AdjustmentCondition,
-  EntitySchemaMap,
-  Entity as EntityType,
-  UpdateCondition,
-  createEntityConfig,
-} from '@monorise/base';
+import type { EntitySchemaMap, Entity as EntityType } from '@monorise/base';
 import { ulid } from 'ulid';
 import { Entity, type EntityRepository } from '../data/Entity';
-import type { EventUtils } from '../data/EventUtils';
+import type { EventUtils, PendingEvent } from '../data/EventUtils';
 import {
   STAMP_CONDITION,
   stampAfter,
@@ -30,8 +25,7 @@ import {
   CONFLICT_ATTEMPTS,
   retryOnConflict,
 } from '../helpers/retry-on-conflict';
-import { toPartialUpdateSchema } from '../helpers/update-schema';
-import type { EventDetail } from '../types/event';
+import type { EntityConfigs } from '../helpers/entity-config';
 import { EVENT } from '../types/event';
 import type {
   TransactionAdjustEntity,
@@ -50,16 +44,31 @@ import type { EntityServiceLifeCycle } from './entity-service-lifecycle';
 import type { Mutual } from '../data/Mutual';
 import {
   type EntityInTransaction,
+  LINK_GUARD,
   type MutualService,
   entityInTransactionKey,
 } from './mutual.service';
 import {
   isNamedCondition,
   resolveAdjustmentCondition,
-  resolveLegacyAdjustmentConstraints,
   resolveUpdateCondition,
 } from './resolve-condition';
 import { forLog } from '../helpers/debug';
+import { assertSentLinks } from './link-data';
+import {
+  type GuardedChange,
+  assertChange,
+  dataOfItem,
+  guardConflict,
+  planGuardedChange,
+} from './rule-guard';
+import {
+  type WriteAccess,
+  assertAdjustable,
+  parseCreate,
+  parseUpdate,
+  requireEntity,
+} from './write-body';
 
 const MAX_TRANSACTION_ITEMS = 100;
 
@@ -75,11 +84,6 @@ const refuseMalformedCondition = (condition: unknown) => {
   }
 };
 
-type PendingEvent = {
-  event: EventDetail;
-  payload: Record<string, unknown>;
-};
-
 type ProcessedOperation = {
   items: TransactWriteItem[];
   events: PendingEvent[];
@@ -92,6 +96,11 @@ type ProcessedOperation = {
   // biome-ignore lint/suspicious/noExplicitAny: a link between any two types
   newLink?: Mutual<any, any, any>;
   resultEntry: TransactionResultEntry;
+  /**
+   * Whether the entity's fields that its rules were checked on still hold what
+   * was read, given the item its first write's failed condition returned.
+   */
+  guardHolds?: (current: Record<string, unknown>) => boolean;
 };
 
 // Names the operation in an error that refuses it, so a client can tell which
@@ -112,10 +121,7 @@ const namingOperation = async <T>(
 
 export class TransactionService {
   constructor(
-    private EntityConfig: Record<
-      EntityType,
-      ReturnType<typeof createEntityConfig>
-    >,
+    private EntityConfig: EntityConfigs,
     private EmailAuthEnabledEntities: EntityType[],
     private entityRepository: EntityRepository,
     private dynamodbClient: DynamoDB,
@@ -137,6 +143,7 @@ export class TransactionService {
    */
   executeTransaction = (
     operations: TransactionOperation[],
+    { access = 'server' }: { access?: WriteAccess } = {},
   ): Promise<TransactionResult> => {
     // Commit-ordered `updatedAt` (see commit-ordered-stamp.ts): the stamp an
     // entity's update or adjust must pass, kept across the runs of one call.
@@ -152,12 +159,18 @@ export class TransactionService {
           'Writing a transaction unordered: lost on updatedAt; another write keeps committing first',
         );
       }
-      return this.executeTransactionOnce(operations, stampFloors, ordered);
+      return this.executeTransactionOnce(
+        operations,
+        access,
+        stampFloors,
+        ordered,
+      );
     });
   };
 
   private executeTransactionOnce = async (
     operations: TransactionOperation[],
+    access: WriteAccess,
     stampFloors: Map<string, string> = new Map(),
     ordered = true,
   ): Promise<TransactionResult> => {
@@ -193,7 +206,7 @@ export class TransactionService {
       operations.map(async (op, index) => {
         if (isCreate(op)) {
           processed[index] = await namingOperation(index, () =>
-            this.processOperation(op),
+            this.processOperation(op, access),
           );
         }
       }),
@@ -217,6 +230,7 @@ export class TransactionService {
           processed[index] = await namingOperation(index, () =>
             this.processOperation(
               op,
+              access,
               entitiesInTransaction,
               stampFloors,
               ordered,
@@ -275,6 +289,11 @@ export class TransactionService {
             'Another request wrote the same data at the same time; retry',
             err,
           );
+        }
+        // A rule was checked on values that have changed since: run again, on
+        // what's stored now.
+        if (this.guardLost(err, allTransactItems, itemOperations, processed)) {
+          throw guardConflict(err);
         }
         // A unique value another entity already holds: its UNIQUE# row's Put
         // failed `attribute_not_exists(PK)`. Answer as a lone create does,
@@ -481,6 +500,23 @@ export class TransactionService {
     return { results: resultEntries };
   };
 
+  private guardLost(
+    err: TransactionCanceledException,
+    items: TransactWriteItem[],
+    itemOperations: number[],
+    processed: ProcessedOperation[],
+  ): boolean {
+    return !!err.CancellationReasons?.some((reason, index) => {
+      const update = items[index]?.Update;
+      if (reason.Code !== 'ConditionalCheckFailed' || !update) return false;
+      if (update.ExpressionAttributeValues?.[LINK_GUARD]) return true;
+      const { guardHolds } = processed[itemOperations[index]];
+      return (
+        !!guardHolds && !!reason.Item && !guardHolds(dataOfItem(reason.Item))
+      );
+    });
+  }
+
   /**
    * The entities whose update or adjust lost on its stamp, with the stamp
    * each must pass, from the item each failed condition returned (DynamoDB
@@ -513,6 +549,7 @@ export class TransactionService {
 
   private async processOperation(
     op: TransactionOperation,
+    access: WriteAccess,
     entitiesInTransaction?: ReadonlyMap<string, EntityInTransaction>,
     stampFloors?: ReadonlyMap<string, string>,
     ordered = true,
@@ -520,10 +557,13 @@ export class TransactionService {
     this.assertTargets(op);
     switch (op.operation) {
       case 'createEntity': {
-        const { items, entity } = await this.buildCreateItems(op);
+        const { items, entity, relations } = await this.buildCreateItems(
+          op,
+          access,
+        );
         return {
           items,
-          events: this.collectCreateEvents(entity, op.payload),
+          events: this.collectCreateEvents(entity, relations),
           resultEntry: {
             operation: 'createEntity',
             entityType: op.entityType,
@@ -535,14 +575,12 @@ export class TransactionService {
         };
       }
       case 'updateEntity': {
-        const { item, updatedAt } = await this.buildUpdateItem(
-          op,
-          stampFloors,
-          ordered,
-        );
+        const { item, updatedAt, relations, guardHolds } =
+          await this.buildUpdateItem(op, access, stampFloors, ordered);
         return {
           items: [item],
-          events: this.collectUpdateEvents(op, updatedAt),
+          guardHolds,
+          events: this.collectUpdateEvents(op, updatedAt, relations, access),
           resultEntry: {
             operation: 'updateEntity',
             entityType: op.entityType,
@@ -552,13 +590,15 @@ export class TransactionService {
         };
       }
       case 'adjustEntity': {
-        const { item, updatedAt } = await this.buildAdjustItem(
+        const { item, updatedAt, guardHolds } = await this.buildAdjustItem(
           op,
+          access,
           stampFloors,
           ordered,
         );
         return {
           items: [item],
+          guardHolds,
           events: [
             {
               event: EVENT.CORE.ENTITY_UPDATED,
@@ -600,9 +640,9 @@ export class TransactionService {
         };
       }
       case 'createMutual':
-        return this.processCreateMutual(op, entitiesInTransaction);
+        return this.processCreateMutual(op, access, entitiesInTransaction);
       case 'updateMutual':
-        return this.processUpdateMutual(op);
+        return this.processUpdateMutual(op, access);
       case 'deleteMutual':
         return this.processDeleteMutual(op);
       default:
@@ -619,17 +659,18 @@ export class TransactionService {
   // projection is written in the same transaction.
   private async processCreateMutual(
     op: TransactionCreateMutual,
+    access: WriteAccess,
     entitiesInTransaction?: ReadonlyMap<string, EntityInTransaction>,
   ): Promise<ProcessedOperation> {
     this.assertMutualOperation(op);
-    const mutualPayload = op.payload ?? {};
-    const { mutual, entity, transactItems, parsedMutualPayload } =
+    const { mutual, entity, relations, transactItems, parsedMutualPayload } =
       await this.requireMutualService(op).prepareCreateMutual({
         byEntityType: op.byEntityType,
         byEntityId: op.byEntityId,
         entityType: op.entityType,
         entityId: op.entityId,
-        mutualPayload,
+        mutualPayload: op.payload ?? {},
+        access,
         options: { entitiesInTransaction },
       });
 
@@ -651,10 +692,7 @@ export class TransactionService {
       newLink: mutual,
       afterCommit: entity
         ? () =>
-            this.entityServiceLifeCycle.afterCreateEntityHook(
-              entity,
-              mutualPayload,
-            )
+            this.entityServiceLifeCycle.afterCreateEntityHook(entity, relations)
         : undefined,
       resultEntry: {
         operation: 'createMutual',
@@ -677,6 +715,7 @@ export class TransactionService {
   // (Phase 4), as a standalone PATCH /mutual/... returns them.
   private async processUpdateMutual(
     op: TransactionUpdateMutual,
+    access: WriteAccess,
   ): Promise<ProcessedOperation> {
     this.assertMutualOperation(op);
     if (!op.payload || typeof op.payload !== 'object') {
@@ -692,6 +731,7 @@ export class TransactionService {
         entityType: op.entityType,
         entityId: op.entityId,
         mutualPayload: op.payload,
+        access,
       });
 
     return {
@@ -844,36 +884,28 @@ export class TransactionService {
 
   private async buildCreateItems(
     op: TransactionCreateEntity,
-  ): Promise<{ items: TransactWriteItem[]; entity: Entity<EntityType> }> {
-    const config = this.EntityConfig[op.entityType];
-    if (!config) {
-      throw new StandardError(
-        StandardErrorCode.INVALID_ENTITY_TYPE,
-        `Unknown entity type: '${op.entityType}'`,
-      );
-    }
-
-    const entitySchema = config.createSchema || config.baseSchema;
-    if (!entitySchema) {
-      throw new StandardError(
-        StandardErrorCode.INVALID_ENTITY_TYPE,
-        `No schema defined for entity type: '${op.entityType}'`,
-      );
-    }
-
-    // Validate with finalSchema first (includes mutual schema if defined)
-    if (config.finalSchema) {
-      config.finalSchema.parse(op.payload);
-    }
-    const parsedPayload = entitySchema.parse(
-      op.payload,
-    ) as EntitySchemaMap[EntityType];
+    access: WriteAccess,
+  ): Promise<{
+    items: TransactWriteItem[];
+    entity: Entity<EntityType>;
+    relations: Record<string, unknown>;
+  }> {
+    const config = requireEntity(this.EntityConfig, op.entityType);
+    const { data, relations } = parseCreate(config, op.payload, access);
+    await assertSentLinks(
+      this.EntityConfig,
+      op.entityType,
+      relations,
+      'create',
+      access,
+    );
+    const parsedPayload = data as EntitySchemaMap[EntityType];
 
     const currentDatetime = new Date();
     const entityId = op.entityId || ulid();
     // As a plain create: the entity and every copy written with it carry the
-    // expiry its type's ttl.processor gives it.
-    const expiresAt = config.ttl?.processor
+    // expiry its type's `ttl` gives it.
+    const expiresAt = config.ttl
       ? await this.entityRepository.computeExpiresAt(
           op.entityType,
           entityId,
@@ -892,7 +924,7 @@ export class TransactionService {
     );
 
     // Extract unique field values
-    const uniqueFields = (config.uniqueFields || []) as string[];
+    const uniqueFields = config.unique as string[];
     const uniqueFieldValues: Record<string, string> = {};
     for (const field of uniqueFields) {
       if (!(field in parsedPayload)) continue;
@@ -910,25 +942,25 @@ export class TransactionService {
       uniqueFieldValues,
     });
 
-    return { items, entity };
+    return { items, entity, relations };
   }
 
   private async buildUpdateItem(
     op: TransactionUpdateEntity,
+    access: WriteAccess,
     stampFloors?: ReadonlyMap<string, string>,
     ordered = true,
-  ): Promise<{ item: TransactWriteItem; updatedAt: string }> {
-    const config = this.EntityConfig[op.entityType];
-    if (!config) {
-      throw new StandardError(
-        StandardErrorCode.INVALID_ENTITY_TYPE,
-        `Unknown entity type: '${op.entityType}'`,
-      );
-    }
+  ): Promise<{
+    item: TransactWriteItem;
+    updatedAt: string;
+    relations: Record<string, unknown>;
+    guardHolds?: ProcessedOperation['guardHolds'];
+  }> {
+    const config = requireEntity(this.EntityConfig, op.entityType);
     refuseMalformedCondition(op.condition);
 
     // Reject unique field changes in transactions
-    const uniqueFields = (config.uniqueFields || []) as string[];
+    const uniqueFields = config.unique as string[];
     for (const field of uniqueFields) {
       if (field in op.payload) {
         throw new StandardError(
@@ -938,40 +970,47 @@ export class TransactionService {
       }
     }
 
-    const entitySchema = config.baseSchema;
-    if (!entitySchema) {
-      throw new StandardError(
-        StandardErrorCode.INVALID_ENTITY_TYPE,
-        `No schema defined for entity type: '${op.entityType}'`,
-      );
-    }
-
-    // Same partial-for-update contract as EntityService.updateEntity; routed
-    // through the shared helper so the derived schema is built once per config
-    // rather than per operation (executeTransaction can carry up to
-    // MAX_TRANSACTION_ITEMS of these in one request).
-    const parsedPayload = toPartialUpdateSchema(entitySchema).parse(
-      op.payload,
-    ) as Partial<EntitySchemaMap[EntityType]>;
+    const { data, relations } = parseUpdate(config, op.payload, access);
+    await assertSentLinks(
+      this.EntityConfig,
+      op.entityType,
+      relations,
+      'update',
+      access,
+      this.mutualService?.readLinkData(op.entityType, op.entityId),
+    );
+    const parsedPayload = data as Partial<EntitySchemaMap[EntityType]>;
 
     // Past any stamp an earlier run of this call lost to.
     const currentDatetime = stampAfter(
       stampFloors?.get(new Entity(op.entityType, op.entityId).pk),
     );
 
-    // The stored entity, read once if the expiry or the condition needs it.
-    // Strongly consistent for a type with ttl, so a read just after the
-    // entity's create finds it: the expiry is computed from the whole entity.
-    const hasTtl = !!config.ttl?.processor;
+    // The stored entity, read once if the expiry, the condition or a rule
+    // needs it. Strongly consistent for the first and last, so a read just
+    // after the entity's create finds it, and one after a lost guard finds
+    // what it lost to.
+    const hasTtl = !!config.ttl;
+    const change = planGuardedChange(config, 'update', data, {
+      allowImmutable: access === 'server',
+    });
     let storedEntity: Promise<Entity<EntityType>> | undefined;
     const readStoredEntity = () => {
-      storedEntity ??= hasTtl
-        ? this.entityRepository.getEntity(op.entityType, op.entityId, {
-            consistentRead: true,
-          })
-        : this.entityRepository.getEntity(op.entityType, op.entityId);
+      storedEntity ??=
+        hasTtl || change.needs.length
+          ? this.entityRepository.getEntity(op.entityType, op.entityId, {
+              consistentRead: true,
+              raw: true,
+            })
+          : this.entityRepository.getEntity(op.entityType, op.entityId, {
+              raw: true,
+            });
       return storedEntity;
     };
+    const guard = await this.checkChange(
+      change,
+      async () => (await readStoredEntity()).data as Record<string, unknown>,
+    );
 
     // As a plain update: the processor gets the stored data merged with the
     // change. Undefined leaves the stored expiry as it is.
@@ -1018,9 +1057,7 @@ export class TransactionService {
       | undefined;
 
     if (op.condition) {
-      const updateConditions = config.updateConditions as
-        | Record<string, UpdateCondition>
-        | undefined;
+      const { updateConditions } = config;
       if (!updateConditions) {
         throw new StandardError(
           StandardErrorCode.INVALID_CONDITION,
@@ -1033,6 +1070,8 @@ export class TransactionService {
         getEntityData: async () => (await readStoredEntity())?.data ?? {},
       });
     }
+
+    conditionOpts = bothConditions(guard?.condition, conditionOpts);
 
     const entity = new Entity(op.entityType, op.entityId);
     const item: TransactWriteItem = {
@@ -1057,21 +1096,43 @@ export class TransactionService {
       },
     };
 
-    return { item, updatedAt: currentDatetime };
+    return {
+      item,
+      updatedAt: currentDatetime,
+      relations,
+      guardHolds: guard?.holds,
+    };
+  }
+
+  /** Checks an entity's rules for a change, and gives the guard it needs. */
+  private async checkChange(
+    change: GuardedChange,
+    read: () => Promise<Record<string, unknown>>,
+  ) {
+    if (!change.needs.length) {
+      assertChange(change);
+      return undefined;
+    }
+    const stored = await read();
+    assertChange(change, stored);
+    return {
+      condition: change.guard(stored),
+      holds: (current: Record<string, unknown>) =>
+        change.holds(stored, current),
+    };
   }
 
   private async buildAdjustItem(
     op: TransactionAdjustEntity,
+    access: WriteAccess,
     stampFloors?: ReadonlyMap<string, string>,
     ordered = true,
-  ): Promise<{ item: TransactWriteItem; updatedAt: string }> {
-    const config = this.EntityConfig[op.entityType];
-    if (!config) {
-      throw new StandardError(
-        StandardErrorCode.INVALID_ENTITY_TYPE,
-        `Unknown entity type: '${op.entityType}'`,
-      );
-    }
+  ): Promise<{
+    item: TransactWriteItem;
+    updatedAt: string;
+    guardHolds?: ProcessedOperation['guardHolds'];
+  }> {
+    const config = requireEntity(this.EntityConfig, op.entityType);
     refuseMalformedCondition(op.condition);
 
     // Validate all adjustment values are finite numbers
@@ -1084,13 +1145,28 @@ export class TransactionService {
       }
     }
 
+    assertAdjustable(config, op.adjustments, access);
     const limits = adjustmentLimits(op.entityType, config, op.adjustments);
+    const guard = await this.checkChange(
+      planGuardedChange(config, 'adjust', op.adjustments, {
+        allowImmutable: access === 'server',
+      }),
+      async () =>
+        (
+          await this.entityRepository.getEntity(op.entityType, op.entityId, {
+            consistentRead: true,
+            raw: true,
+          })
+        ).data as Record<string, unknown>,
+    );
 
     const {
       UpdateExpression,
       ExpressionAttributeNames,
       ExpressionAttributeValues,
-    } = this.entityRepository.toAdjustUpdate(op.adjustments);
+    } = this.entityRepository.toAdjustUpdate(op.adjustments, (field) =>
+      adjustStart(config, field),
+    );
 
     // Past any stamp an earlier run of this call lost to.
     const currentDatetime = stampAfter(
@@ -1109,9 +1185,7 @@ export class TransactionService {
         }
       | undefined;
 
-    const adjustmentConditions = config.adjustmentConditions as
-      | Record<string, AdjustmentCondition>
-      | undefined;
+    const { adjustmentConditions } = config;
 
     if (adjustmentConditions) {
       if (!op.condition) {
@@ -1128,6 +1202,7 @@ export class TransactionService {
           const entity = await this.entityRepository.getEntity(
             op.entityType,
             op.entityId,
+            { raw: true },
           );
           return entity?.data ?? {};
         },
@@ -1140,21 +1215,11 @@ export class TransactionService {
         StandardErrorCode.INVALID_CONDITION,
         `Entity '${op.entityType}' has no adjustmentConditions defined`,
       );
-    } else if (config.adjustmentConstraints) {
-      // The deprecated constraints, applied as the standalone adjust does.
-      conditionOpts = await resolveLegacyAdjustmentConstraints({
-        constraints: config.adjustmentConstraints,
-        adjustments: op.adjustments,
-        getEntityData: async () => {
-          const entity = await this.entityRepository.getEntity(
-            op.entityType,
-            op.entityId,
-          );
-          return entity?.data ?? {};
-        },
-      });
     }
-    conditionOpts = bothConditions(conditionOpts, limits);
+    conditionOpts = bothConditions(
+      bothConditions(guard?.condition, conditionOpts),
+      limits,
+    );
 
     const entity = new Entity(op.entityType, op.entityId);
     const item: TransactWriteItem = {
@@ -1179,7 +1244,7 @@ export class TransactionService {
       },
     };
 
-    return { item, updatedAt: currentDatetime };
+    return { item, updatedAt: currentDatetime, guardHolds: guard?.holds };
   }
 
   // The entity's delete, with the deletes of its UNIQUE# rows, so another
@@ -1189,13 +1254,7 @@ export class TransactionService {
   private async buildDeleteItems(
     op: TransactionDeleteEntity,
   ): Promise<{ items: TransactWriteItem[]; data?: Record<string, unknown> }> {
-    const config = this.EntityConfig[op.entityType];
-    if (!config) {
-      throw new StandardError(
-        StandardErrorCode.INVALID_ENTITY_TYPE,
-        `Unknown entity type: '${op.entityType}'`,
-      );
-    }
+    const config = requireEntity(this.EntityConfig, op.entityType);
 
     // Read first for the delete event too: a transaction doesn't return what
     // it deleted.
@@ -1220,51 +1279,18 @@ export class TransactionService {
 
   private collectCreateEvents(
     entity: Entity<EntityType>,
-    payload: Record<string, unknown>,
+    relations: Record<string, unknown>,
   ): PendingEvent[] {
-    const events: PendingEvent[] = [];
     const publishedAt = entity.updatedAt || new Date().toISOString();
-
-    // effectiveMutualSchema is precomputed once by createEntityConfig — see
-    // resolveEffectiveMutualSchema (packages/base/utils) for why it's a
-    // merge, not a replace; same call site shape as
-    // EntityServiceLifeCycle.afterCreateEntityHook (the non-transactional
-    // create path). collectUpdateEvents below stays on the ordinary
-    // mutualSchema. Fallback to the raw mutualSchema when
-    // effectiveMutualSchema is missing (older @monorise/base) — see that
-    // method's identical fallback for the full reasoning.
-    const config = this.EntityConfig[entity.entityType];
-    const mutualSchema =
-      config?.effectiveMutualSchema ?? config?.mutual?.mutualSchema;
-    if (mutualSchema) {
-      const parsedMutualPayload = mutualSchema.parse(payload);
-      if (parsedMutualPayload) {
-        for (const [fieldKey, fieldConfig] of Object.entries(
-          config.mutual?.mutualFields || {},
-        )) {
-          const toMutualIds = (fieldConfig as any).toMutualIds;
-          const mutualPayload = (parsedMutualPayload as Record<string, any>)[
-            fieldKey
-          ];
-          if (!mutualPayload) continue;
-
-          events.push({
-            event: EVENT.CORE.ENTITY_MUTUAL_TO_CREATE,
-            payload: {
-              byEntityType: entity.entityType,
-              byEntityId: entity.entityId,
-              entityType: (fieldConfig as any).entityType,
-              field: fieldKey,
-              mutualIds: toMutualIds
-                ? toMutualIds(mutualPayload)
-                : mutualPayload,
-              customContext: toMutualIds ? mutualPayload : {},
-              publishedAt,
-            },
-          });
-        }
-      }
-    }
+    const events = this.eventUtils.relationEvents(
+      'create',
+      {
+        entityType: entity.entityType,
+        entityId: entity.entityId as string,
+        updatedAt: publishedAt,
+      },
+      relations,
+    );
 
     // Entity created event
     events.push({
@@ -1284,52 +1310,15 @@ export class TransactionService {
   private collectUpdateEvents(
     op: TransactionUpdateEntity,
     updatedAt: string,
+    relations: Record<string, unknown>,
+    access: WriteAccess,
   ): PendingEvent[] {
-    const events: PendingEvent[] = [];
-
-    // Mutual update events.
-    //
-    // The ordinary `mutualSchema` (never `effectiveMutualSchema` — that one
-    // folds in `createMutualSchema` and is create-only, see
-    // collectCreateEvents), made partial for the same reason buildUpdateItem
-    // above makes the base schema partial: `op.payload` is a patch. Parsing a
-    // patch against the un-partialed mutual schema rejected the whole
-    // transaction with a `Required` error for every mutual field the update
-    // wasn't touching — the caller would have had to re-fetch and re-send
-    // every existing relationship id just to change an unrelated field.
-    const config = this.EntityConfig[op.entityType];
-    const mutualSchema = config?.mutual?.mutualSchema;
-    if (mutualSchema) {
-      const parsedMutualPayload = toPartialUpdateSchema(mutualSchema).parse(
-        op.payload,
-      );
-      if (parsedMutualPayload) {
-        for (const [fieldKey, fieldConfig] of Object.entries(
-          config.mutual?.mutualFields || {},
-        )) {
-          const toMutualIds = (fieldConfig as any).toMutualIds;
-          const mutualPayload = (parsedMutualPayload as Record<string, any>)[
-            fieldKey
-          ];
-          if (!mutualPayload) continue;
-
-          events.push({
-            event: EVENT.CORE.ENTITY_MUTUAL_TO_UPDATE,
-            payload: {
-              byEntityType: op.entityType,
-              byEntityId: op.entityId,
-              entityType: (fieldConfig as any).entityType,
-              field: fieldKey,
-              mutualIds: toMutualIds
-                ? toMutualIds(mutualPayload)
-                : mutualPayload,
-              customContext: toMutualIds ? mutualPayload : {},
-              publishedAt: updatedAt,
-            },
-          });
-        }
-      }
-    }
+    const events = this.eventUtils.relationEvents(
+      'update',
+      { entityType: op.entityType, entityId: op.entityId, updatedAt },
+      relations,
+      access,
+    );
 
     // Entity updated event
     events.push({

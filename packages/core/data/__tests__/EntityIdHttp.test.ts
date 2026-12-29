@@ -2,8 +2,9 @@ import { Hono } from 'hono';
 import { handle } from 'hono/aws-lambda';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { type Entity as EntityType, createEntityConfig } from '../../../base';
+import { type Entity as EntityType, defineEntity } from '../../../base';
 import { setupCommonRoutes } from '../../controllers/setupRoutes';
+import type { EntityConfigs } from '../../helpers/entity-config';
 import {
   createDynamoDbClient,
   createTestTable,
@@ -19,13 +20,13 @@ const NOTE = 'note' as unknown as EntityType;
 
 const container = new DependencyContainer({
   EntityConfig: {
-    note: createEntityConfig({
-      name: 'note',
+    note: defineEntity('note', {
       displayName: 'Note',
-      baseSchema: z.object({ text: z.string() }).partial(),
-      mutual: { mutualSchema: z.object({}), mutualFields: {} },
+      fields: {
+        text: z.string().optional(),
+      },
     }),
-  } as unknown as Record<EntityType, ReturnType<typeof createEntityConfig>>,
+  } as unknown as EntityConfigs,
   AllowedEntityTypes: [NOTE],
   EmailAuthEnabledEntities: [],
   tableName: TABLE_NAME,

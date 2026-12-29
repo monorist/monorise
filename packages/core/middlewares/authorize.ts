@@ -1,12 +1,18 @@
 import type {
   ApiKeyEntityAccess,
   ApiKeyFieldAccess,
-  ApiKeyPolicyEntityConfig,
   ApiKeyRoutePermission,
 } from '@monorise/base';
 import type { Context, MiddlewareHandler } from 'hono';
 import { createMiddleware } from 'hono/factory';
 import httpStatus from 'http-status';
+import {
+  type EntityConfigs,
+  entityConfigOf,
+  linkBetween,
+  linksIn,
+  relationsOf,
+} from '../helpers/entity-config';
 import { queryParam } from '../helpers/query-param';
 import type { ApiKeyPrincipal } from './api-key-auth';
 
@@ -46,14 +52,6 @@ const ENTITY_ROUTE_ACTIONS: Record<EntityRoute, EntityAction[]> = {
   delete: ['delete'],
 };
 
-type EntityConfigs = Record<
-  string,
-  ApiKeyPolicyEntityConfig & {
-    searchableFields?: readonly PropertyKey[];
-    search?: { fields: readonly { field: PropertyKey }[] };
-  }
->;
-
 // Why a request is refused: 404 for a type the key's policy doesn't list,
 // 403 for anything else it doesn't grant. `fields` lists the fields a
 // write may not set.
@@ -65,7 +63,7 @@ const ROUTE_GUARD = Symbol.for('monorise.routeGuard');
 const ROUTE_PERMISSION = Symbol.for('monorise.routePermission');
 
 // Request-body keys the controllers take out before writing: not data fields.
-const NOT_DATA = new Set(['$condition', '$where']);
+const NOT_DATA = new Set(['$condition']);
 
 // Tags a guard with what it requires, so a test can check that every route
 // declares a requirement and that each one is the intended requirement.
@@ -145,7 +143,7 @@ export const createRouteGuards = (entityConfig: EntityConfigs) => {
   // Whether the key can tell that a type exists. A policy's '*' entry grants
   // any name, so a type the project doesn't define is ruled out here.
   const isVisible = (key: ApiKeyPrincipal, entityType: string) =>
-    Object.prototype.hasOwnProperty.call(entityConfig, entityType) &&
+    entityConfigOf(entityConfig, entityType) !== undefined &&
     key.access.entity(entityType).visible;
 
   const checkEntity = (
@@ -163,30 +161,20 @@ export const createRouteGuards = (entityConfig: EntityConfigs) => {
   };
 
   // The asEntity type a relationship creates; its config can be on either side.
-  const asEntityType = (byEntityType: string, entityType: string) => {
-    const declared = (from: string, to: string) =>
-      Object.values(entityConfig[from]?.mutual?.mutualFields ?? {}).find(
-        (field) => field.entityType === to && field.mutual,
-      )?.mutual?.asEntity?.name as string | undefined;
-    return (
-      declared(byEntityType, entityType) ?? declared(entityType, byEntityType)
-    );
-  };
+  const asEntityType = (byEntityType: string, entityType: string) =>
+    linkBetween(entityConfig, byEntityType, entityType)?.asEntity;
 
   /**
    * Checks one direction, byEntityType→entityType, as the URL orders it.
-   * `asEntity` is the type a create also creates, when the request or a
-   * relationship field says so; `null` for none. Left out, it's the config's.
+   * `asEntity` is the type a create also creates, when the request names it.
+   * Left out, it's the config's, from whichever side declares the mutual.
    */
   const checkDirection = (
     key: ApiKeyPrincipal,
     byEntityType: string,
     entityType: string,
     action: RelationshipAction,
-    asEntity: string | null | undefined = asEntityType(
-      byEntityType,
-      entityType,
-    ),
+    asEntity: string | undefined = asEntityType(byEntityType, entityType),
   ): Denial | null => {
     const access = key.access.mutual(byEntityType, entityType);
     if (
@@ -240,10 +228,10 @@ export const createRouteGuards = (entityConfig: EntityConfigs) => {
   };
 
   const relationshipFieldNames = (entityType: string) =>
-    new Set(Object.keys(entityConfig[entityType]?.mutual?.mutualFields ?? {}));
+    new Set(Object.keys(relationsOf(entityConfigOf(entityConfig, entityType))));
 
   // The data fields a payload sets. Relationship fields are checked against
-  // their direction instead. The controllers take only $condition and $where
+  // their direction instead. The controllers take only $condition
   // out of the body, so any other `$` key is written as data and checked.
   const dataFields = (entityType: string, payload: unknown) => {
     if (typeof payload !== 'object' || payload === null) return [];
@@ -285,24 +273,33 @@ export const createRouteGuards = (entityConfig: EntityConfigs) => {
     write: 'create' | 'update',
   ): Denial | null => {
     if (typeof payload !== 'object' || payload === null) return null;
-    const relationshipFields = entityConfig[entityType]?.mutual?.mutualFields;
-    if (!relationshipFields) return null;
+    const relations = relationsOf(entityConfigOf(entityConfig, entityType));
 
     const actions: RelationshipAction[] =
       write === 'create' ? ['create'] : ['create', 'delete'];
-    for (const field of Object.keys(payload)) {
-      const config = relationshipFields[field];
-      const target = config?.entityType as string | undefined;
-      if (!target) continue;
+    for (const [field, value] of Object.entries(payload)) {
+      if (!Object.prototype.hasOwnProperty.call(relations, field)) continue;
+      const { target } = relations[field];
       for (const action of actions) {
-        const denial = checkDirection(
+        const denial = checkDirection(key, entityType, target, action);
+        if (denial) return denial;
+      }
+
+      // Data sent with a mutual needs the grants a write of that mutual would. An
+      // update can also change the links it keeps.
+      const sent = [
+        ...new Set(Object.values(linksIn(value).sent).flatMap(Object.keys)),
+      ];
+      if (!sent.length) continue;
+      const access = key.access.mutual(entityType, target);
+      for (const action of write === 'create'
+        ? (['create'] as const)
+        : (['create', 'update'] as const)) {
+        const denial = checkFields(
           key,
-          entityType,
-          target,
-          action,
-          // The field's own, if any: one without it creates no entity, even
-          // when another field to the same type does.
-          (config.mutual?.asEntity?.name as string | undefined) ?? null,
+          access?.[action] ?? null,
+          sent,
+          `${action} on these mutualData fields of ${entityType}→${target}`,
         );
         if (denial) return denial;
       }
@@ -346,9 +343,6 @@ export const createRouteGuards = (entityConfig: EntityConfigs) => {
     payload: unknown,
   ) => {
     const access = key.access.entity(entityType);
-    // Legacy $where conditions read the fields they name: a 200 vs 409
-    // answer would otherwise reveal values the key cannot read.
-    const where = (payload as { $where?: unknown } | null)?.$where;
     return (
       checkRelationshipFields(key, entityType, payload, 'update') ??
       checkFields(
@@ -356,15 +350,7 @@ export const createRouteGuards = (entityConfig: EntityConfigs) => {
         access.update,
         dataFields(entityType, payload),
         `update on these fields of '${entityType}'`,
-      ) ??
-      (typeof where === 'object' && where !== null
-        ? checkFields(
-            key,
-            access.read,
-            Object.keys(where),
-            `$where on these fields of '${entityType}', which it cannot read`,
-          )
-        : null)
+      )
     );
   };
 
@@ -383,22 +369,17 @@ export const createRouteGuards = (entityConfig: EntityConfigs) => {
   // Reading the response masks hidden fields, but a request can still
   // reveal one by matching on it. These close those paths.
 
-  // Search matches its term against every searchable field, so a result
-  // reveals a match on a field the key cannot read.
-  // A search matches on the indexed `search` fields when the entity has them,
-  // as list-entities does, and on `searchableFields` otherwise.
-  const checkSearch = (key: ApiKeyPrincipal, entityType: string) => {
-    const config = entityConfig[entityType];
-    const fields = config?.search
-      ? config.search.fields.map(({ field }) => field)
-      : (config?.searchableFields ?? []);
-    return checkFields(
+  // Search matches its term against every `search` field, so a result reveals
+  // a match on a field the key cannot read.
+  const checkSearch = (key: ApiKeyPrincipal, entityType: string) =>
+    checkFields(
       key,
       key.access.entity(entityType).read,
-      fields.map(String),
+      (entityConfigOf(entityConfig, entityType)?.search?.fields ?? []).map(
+        ({ field }) => String(field),
+      ),
       `search on '${entityType}', which matches these fields it cannot read`,
     );
-  };
 
   // A 200 vs 404 answers whether some entity has that value.
   const checkUniqueLookup = (

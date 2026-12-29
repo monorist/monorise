@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import {
   DEFAULT_IGNORE_WORDS,
-  createEntityConfig,
+  defineEntity,
   indexedWords,
   matchesSearch,
   planSearch,
@@ -250,38 +250,21 @@ it('splits words as its index version did', () => {
   `);
 });
 
-describe('createEntityConfig with search', () => {
+describe('defineEntity with search', () => {
   const base = {
-    name: 'user' as unknown as EntityType,
     displayName: 'User',
-    baseSchema: z.object({ name: z.string() }).partial(),
+    fields: { name: z.string().optional() },
   };
 
-  it("rejects 'search' together with 'searchableFields'", () => {
-    expect(() =>
-      createEntityConfig({
-        ...base,
-        searchableFields: ['name'],
-        search: { fields: [{ field: 'name' }] },
-      }),
-    ).toThrow(/can't both be set/);
-  });
-
   it('rejects settings the index cannot use', () => {
+    expect(() => defineEntity('user', { ...base, search: [] })).toThrow(
+      /at least one field/,
+    );
     expect(() =>
-      createEntityConfig({ ...base, search: { fields: [] } }),
-    ).toThrow(/at least one field/);
-    expect(() =>
-      createEntityConfig({
+      defineEntity('user', {
         ...base,
-        search: { fields: [{ field: 'name' }], maxWords: 0 },
+        search: { fields: ['name'], maxWords: 0 },
       }),
     ).toThrow(/positive integer/);
-    expect(() =>
-      createEntityConfig({
-        ...base,
-        search: { fields: [{ field: 'name', match: 'ngram' as 'words' }] },
-      }),
-    ).toThrow(/unknown match 'ngram'/);
   });
 });

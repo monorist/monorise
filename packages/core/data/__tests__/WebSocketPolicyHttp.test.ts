@@ -10,8 +10,9 @@ import {
   vi,
 } from 'vitest';
 import { z } from 'zod';
-import { type Entity as EntityType, createEntityConfig } from '../../../base';
+import { type Entity as EntityType, defineEntity, mutual } from '../../../base';
 import { setupCommonRoutes } from '../../controllers/setupRoutes';
+import type { EntityConfigs } from '../../helpers/entity-config';
 import {
   createDynamoDbClient,
   createTestTable,
@@ -56,16 +57,10 @@ const dynamodbClient = createDynamoDbClient();
 const TYPES = ['workspace', 'channel', 'invoice'];
 
 const entity = (name: string, linkedTo: string[] = []) =>
-  createEntityConfig({
-    name,
+  defineEntity(name, {
     displayName: name,
-    baseSchema: z.object({ name: z.string(), secret: z.string() }).partial(),
-    mutual: {
-      mutualSchema: z.object({}),
-      mutualFields: Object.fromEntries(
-        linkedTo.map((to) => [`${to}Ids`, { entityType: to as never }]),
-      ),
-    },
+    fields: { name: z.string().optional(), secret: z.string().optional() },
+    mutuals: Object.fromEntries(linkedTo.map((to) => [`${to}Ids`, mutual(to)])),
   });
 
 const createContainer = (policies: object) => {
@@ -74,7 +69,7 @@ const createContainer = (policies: object) => {
       workspace: entity('workspace', ['channel', 'invoice']),
       channel: entity('channel'),
       invoice: entity('invoice'),
-    } as unknown as Record<EntityType, ReturnType<typeof createEntityConfig>>,
+    } as unknown as EntityConfigs,
     AllowedEntityTypes: TYPES as unknown as EntityType[],
     EmailAuthEnabledEntities: [],
     ApiKeyPolicies: policies as never,

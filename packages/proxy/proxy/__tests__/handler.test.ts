@@ -9,7 +9,7 @@ type Session = { type: 'seller' | 'buyer'; shopId?: string; userId: string };
 const config = {
   EntityConfig: {
     learner: {
-      mutual: { mutualFields: { courseIds: { entityType: 'course' } } },
+      mutuals: { courseIds: { target: 'course' } },
     },
   },
 };
@@ -478,13 +478,8 @@ describe('createProxyHandler: refusals', () => {
       config: {
         EntityConfig: {
           learner: {
-            mutual: {
-              mutualFields: {
-                groupIds: {
-                  entityType: 'group',
-                  mutual: { asEntity: { name: 'membership' } },
-                },
-              },
+            mutuals: {
+              groupIds: { target: 'group', mutual: { asEntity: 'membership' } },
             },
           },
         },
@@ -556,7 +551,7 @@ describe('createProxyHandler: refusals', () => {
           mutuals: {
             course: {
               read: (operation) =>
-                operation.kind === 'relationship' &&
+                operation.kind === 'mutual' &&
                 (operation.limit ?? Number.POSITIVE_INFINITY) <= 50,
             },
           },
@@ -1058,7 +1053,9 @@ describe('a request given up by its caller', () => {
   });
 
   it('takes a request without a signal, as a polyfill may give', async () => {
-    const plain = new Request('https://app.example.com/api/core/entity/project');
+    const plain = new Request(
+      'https://app.example.com/api/core/entity/project',
+    );
     Object.defineProperty(plain, 'signal', { value: undefined });
     coreFetch.mockRejectedValue(new Error('down'));
     const consoleError = vi.spyOn(console, 'error').mockReturnValue();

@@ -11,10 +11,12 @@ import {
 import { z } from 'zod';
 import {
   type Entity as EntityType,
-  createEntityConfig,
-  createMutualConfig,
+  defineEntity,
+  defineMutual,
+  mutual,
 } from '../../../base';
 import { setupCommonRoutes } from '../../controllers/setupRoutes';
+import type { EntityConfigs } from '../../helpers/entity-config';
 import {
   createDynamoDbClient,
   createTestTable,
@@ -36,38 +38,34 @@ enum TestEntity {
 const GUARDIAN = TestEntity.GUARDIAN as unknown as EntityType;
 const PLAYER = TestEntity.PLAYER as unknown as EntityType;
 
-const guardianPlayerMutual = createMutualConfig({
-  entities: [GUARDIAN, PLAYER],
-  mutualDataSchema: z.object({ role: z.enum(['GUARDIAN', 'SELF']) }),
+const guardianPlayerMutual = defineMutual({
+  name: 'guardian-player',
+  between: ['guardian', 'player'],
+  data: z.object({ role: z.enum(['GUARDIAN', 'SELF']) }),
 });
 
 const entityConfig = {
-  [TestEntity.GUARDIAN]: createEntityConfig({
-    name: TestEntity.GUARDIAN,
+  [TestEntity.GUARDIAN]: defineEntity('guardian', {
     displayName: 'Guardian',
-    baseSchema: z.object({ name: z.string() }).partial(),
-    mutual: {
-      mutualSchema: z.object({ playerIds: z.string().array() }).partial(),
-      mutualFields: {
-        playerIds: { entityType: PLAYER, mutual: guardianPlayerMutual },
-      },
+    fields: {
+      name: z.string().optional(),
+    },
+    mutuals: {
+      playerIds: mutual(guardianPlayerMutual),
     },
   }),
-  [TestEntity.PLAYER]: createEntityConfig({
-    name: TestEntity.PLAYER,
+  [TestEntity.PLAYER]: defineEntity('player', {
     displayName: 'Player',
-    baseSchema: z
-      .object({ name: z.string(), guardianCount: z.number() })
-      .partial(),
+    fields: {
+      name: z.string().optional(),
+      guardianCount: z.number().optional(),
+    },
+    mutuals: {
+      guardianIds: mutual(guardianPlayerMutual),
+    },
     adjustmentConditions: {
       join: { guardianCount: { $gte: 1 } },
       leave: { guardianCount: { $gte: 2 } },
-    },
-    mutual: {
-      mutualSchema: z.object({ guardianIds: z.string().array() }).partial(),
-      mutualFields: {
-        guardianIds: { entityType: GUARDIAN, mutual: guardianPlayerMutual },
-      },
     },
   }),
 };
@@ -76,10 +74,7 @@ const TABLE_NAME = getTableName();
 const dynamodbClient = createDynamoDbClient();
 
 const container = new DependencyContainer({
-  EntityConfig: entityConfig as unknown as Record<
-    EntityType,
-    ReturnType<typeof createEntityConfig>
-  >,
+  EntityConfig: entityConfig as unknown as EntityConfigs,
   AllowedEntityTypes: [GUARDIAN, PLAYER],
   EmailAuthEnabledEntities: [],
   tableName: TABLE_NAME,
@@ -391,7 +386,7 @@ describe('POST /transaction — createMutual / updateMutual / deleteMutual', () 
     expect(await guardianCountOf(playerId)).toBe(2);
   });
 
-  it('returns 400 when the payload fails the mutualDataSchema', async () => {
+  it('returns 400 when the payload does not fit the mutual data', async () => {
     const guardianId = await createGuardian('Sam');
     const playerId = await createPlayer(0);
 
@@ -508,7 +503,7 @@ describe('POST /transaction — createMutual / updateMutual / deleteMutual', () 
     expect(await guardianCountOf(playerId)).toBe(1);
   });
 
-  it('returns 400 when the updateMutual payload fails the mutualDataSchema', async () => {
+  it('returns 400 when the updateMutual payload does not fit the mutual data', async () => {
     const guardianId = await createGuardian('Sam');
     const playerId = await createPlayer(1);
     await link(guardianId, playerId);

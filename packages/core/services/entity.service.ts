@@ -1,101 +1,140 @@
 import type {
-  AdjustmentCondition,
+  AnyEntity,
   EntitySchemaMap,
   Entity as EntityType,
   NamedCondition,
-  UpdateCondition,
-  WhereConditions,
-  createEntityConfig,
 } from '@monorise/base';
-import type { AttributeValue } from '@aws-sdk/client-dynamodb';
-import { z } from 'zod';
-import type { EntityRepository } from '../data/Entity';
-import { buildConditionExpression } from '../data/utils/build-condition-expression';
+import * as z from 'zod';
+import type { Entity, EntityRepository } from '../data/Entity';
+import type { EventUtils } from '../data/EventUtils';
+import type { MutualRepository } from '../data/Mutual';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
+import { isZodError } from '../errors/zod-error';
+import type { EntityConfigs } from '../helpers/entity-config';
 import {
   ignoreEventNotSent,
   type publishEvent as publishEventType,
 } from '../helpers/event';
 import { hasTags } from '../helpers/has-tags';
-import { toPartialUpdateSchema } from '../helpers/update-schema';
-import type { EventDetailBody as MutualProcessorEventDetailBody } from '../processors/mutual-processor';
 import { EVENT } from '../types/event';
+import type { ServerDraft, ServerPatch } from '../types/transaction';
+import { adjustmentLimits, bothConditions } from './adjustment-schema';
 import type { EntityServiceLifeCycle } from './entity-service-lifecycle';
+import { assertSentLinks } from './link-data';
+import { readLinkData } from './mutual.service';
 import {
   resolveAdjustmentCondition,
-  resolveLegacyAdjustmentConstraints,
   resolveUpdateCondition,
 } from './resolve-condition';
-import { adjustmentLimits, bothConditions } from './adjustment-schema';
+import {
+  GUARD_ATTEMPTS,
+  guardConflict,
+  planGuardedChange,
+  writeGuarded,
+} from './rule-guard';
+import {
+  type WriteAccess,
+  assertAdjustable,
+  parseCreate,
+  parseUpdate,
+  requireEntity,
+} from './write-body';
 
-const warnedOnce = new Set<string>();
-const deprecationWarnOnce = (key: string, message: string) => {
-  if (warnedOnce.has(key)) return;
-  warnedOnce.add(key);
-  console.warn(message);
-};
+const isMissing = (err: unknown) =>
+  err instanceof StandardError &&
+  (err.code === StandardErrorCode.ENTITY_NOT_FOUND ||
+    err.code === StandardErrorCode.ENTITY_IS_UNDEFINED);
 
 export class EntityService {
   constructor(
-    private EntityConfig: Record<
-      EntityType,
-      ReturnType<typeof createEntityConfig>
-    >,
+    private EntityConfig: EntityConfigs,
     private EmailAuthEnabledEntities: EntityType[],
     private entityRepository: EntityRepository,
     private publishEvent: typeof publishEventType,
     private entityServiceLifeCycle: EntityServiceLifeCycle,
+    private eventUtils: EventUtils,
+    // Reads the mutuals a body's mutual data depends on. Without it, that data is
+    // only checked when the mutuals are written.
+    private mutualRepository?: MutualRepository,
   ) {}
+
+  private assertLinks = (
+    entityType: EntityType,
+    entityId: string,
+    relations: Record<string, unknown>,
+    access: WriteAccess,
+  ) => {
+    const { mutualRepository } = this;
+    return assertSentLinks(
+      this.EntityConfig,
+      entityType,
+      relations,
+      'update',
+      access,
+      mutualRepository &&
+        ((target, id) =>
+          readLinkData(mutualRepository, entityType, entityId, target, id)),
+    );
+  };
+
+  private readData =
+    (entityType: EntityType, entityId: string) =>
+    async (opts?: { consistentRead: boolean }) =>
+      (
+        await this.entityRepository.getEntity(entityType, entityId, {
+          ...opts,
+          raw: true,
+        })
+      ).data as Record<string, unknown>;
+
+  private assertEmailAvailable = async (
+    entityType: EntityType,
+    data: Record<string, unknown>,
+  ) => {
+    if (
+      this.EmailAuthEnabledEntities.includes(entityType) &&
+      typeof data.email === 'string'
+    ) {
+      await this.entityRepository.getEmailAvailability(entityType, data.email);
+    }
+  };
 
   createEntity = async <T extends EntityType>({
     entityType,
     entityId,
     entityPayload,
+    access = 'server',
     options,
   }: {
     entityType: T;
-    entityPayload: EntitySchemaMap[T] | Record<string, any>;
+    entityPayload: ServerDraft<T> | Record<string, any>;
     entityId?: string;
+    access?: WriteAccess;
     options?: {
       createAndUpdateDatetime?: string;
       mutualId?: string;
     };
   }) => {
-    const finalSchema = this.EntityConfig[entityType].finalSchema;
-    const entitySchema =
-      this.EntityConfig[entityType]?.createSchema ||
-      this.EntityConfig[entityType]?.baseSchema ||
-      z.object({});
-    if (!finalSchema || !entitySchema) {
-      throw new StandardError(
-        StandardErrorCode.INVALID_ENTITY_TYPE,
-        'Invalid entity type',
-      );
-    }
-
-    finalSchema.parse(entityPayload);
-
-    const parsedEntityPayload = entitySchema.parse(
+    const { data, relations } = parseCreate(
+      requireEntity(this.EntityConfig, entityType),
       entityPayload,
-    ) as EntitySchemaMap[T] & { email: string };
-
-    if (this.EmailAuthEnabledEntities.includes(entityType)) {
-      await this.entityRepository.getEmailAvailability(
-        entityType,
-        parsedEntityPayload.email,
-      );
-    }
+      access,
+    );
+    await assertSentLinks(
+      this.EntityConfig,
+      entityType,
+      relations,
+      'create',
+      access,
+    );
+    await this.assertEmailAvailable(entityType, data);
 
     const entity = await this.entityRepository.createEntity(
       entityType,
-      parsedEntityPayload,
+      data as EntitySchemaMap[T],
       entityId,
       {
-        ...(options?.mutualId
-          ? {
-              mutualId: `MUTUAL#${options.mutualId}`,
-            }
-          : {}),
+        ...(options?.mutualId && { mutualId: `MUTUAL#${options.mutualId}` }),
         createAndUpdateDatetime: options?.createAndUpdateDatetime
           ? new Date(options.createAndUpdateDatetime)
           : new Date(),
@@ -105,7 +144,7 @@ export class EntityService {
     // The entity is saved: an event that wasn't sent is logged and counted,
     // not answered as a failure.
     await this.entityServiceLifeCycle
-      .afterCreateEntityHook(entity, entityPayload)
+      .afterCreateEntityHook(entity, relations)
       .catch(ignoreEventNotSent);
 
     return entity;
@@ -116,81 +155,58 @@ export class EntityService {
     entityId,
     adjustments,
     condition,
+    access = 'server',
   }: {
     entityType: T;
     entityId: string;
     adjustments: Record<string, number>;
     condition?: NamedCondition;
+    access?: WriteAccess;
   }) => {
-    const entityConfig = this.EntityConfig[entityType];
-    const adjustmentConditions = entityConfig?.adjustmentConditions as
-      | Record<string, AdjustmentCondition>
-      | undefined;
-    const rawConstraints = entityConfig?.adjustmentConstraints;
-    const limits = adjustmentLimits(entityType, entityConfig, adjustments);
+    const config = requireEntity(this.EntityConfig, entityType);
+    assertAdjustable(config, adjustments, access);
+    const limits = adjustmentLimits(entityType, config, adjustments);
+    const { adjustmentConditions } = config;
 
-    let opts:
-      | {
-          ConditionExpression: string;
-          ExpressionAttributeNames: Record<string, string>;
-          ExpressionAttributeValues: Record<string, AttributeValue>;
-        }
-      | undefined;
-
-    if (adjustmentConditions) {
-      // New conditions system — $condition is required
-      if (!condition) {
-        throw new StandardError(
-          StandardErrorCode.INVALID_CONDITION,
-          'Entity has adjustmentConditions defined; $condition is required for adjustEntity',
-        );
-      }
-      opts = await resolveAdjustmentCondition({
-        condition,
-        conditions: adjustmentConditions,
-        adjustments,
-        getEntityData: async () => {
-          const entity = await this.entityRepository.getEntity(entityType, entityId);
-          return entity?.data ?? {};
-        },
-      });
-    } else if (condition) {
-      // Client sent $condition but this entity has no adjustmentConditions —
-      // mirrors updateEntity's handling of an unknown condition below.
+    if (adjustmentConditions && !condition) {
+      throw new StandardError(
+        StandardErrorCode.INVALID_CONDITION,
+        'Entity has adjustmentConditions defined; $condition is required for adjustEntity',
+      );
+    }
+    if (condition && !adjustmentConditions) {
       throw new StandardError(
         StandardErrorCode.INVALID_CONDITION,
         `Entity '${entityType}' has no adjustmentConditions defined`,
       );
-    } else if (rawConstraints) {
-      // Legacy adjustmentConstraints — backward compatibility
-      opts = await resolveLegacyAdjustmentConstraints({
-        constraints: rawConstraints,
-        adjustments,
-        getEntityData: async () => {
-          const entity = await this.entityRepository.getEntity(entityType, entityId);
-          return entity?.data ?? {};
-        },
-      });
     }
 
-    const entity = await this.entityRepository.adjustEntity(
-      entityType,
-      entityId,
-      adjustments,
-      bothConditions(opts, limits),
+    const read = this.readData(entityType, entityId);
+    const entity = await writeGuarded(
+      planGuardedChange(config, 'adjust', adjustments, {
+        allowImmutable: access === 'server',
+      }),
+      read,
+      async (guard, stored) => {
+        const named =
+          condition && adjustmentConditions
+            ? await resolveAdjustmentCondition({
+                condition,
+                conditions: adjustmentConditions,
+                adjustments,
+                getEntityData: async () => stored ?? read(),
+              })
+            : undefined;
+        return this.entityRepository.adjustEntity(
+          entityType,
+          entityId,
+          adjustments,
+          bothConditions(bothConditions(guard, named), limits),
+        );
+      },
     );
 
-    await this.publishEvent({
-      event: EVENT.CORE.ENTITY_UPDATED,
-      payload: {
-        entityType,
-        entityId,
-        data: entity.data,
-        hasTags: hasTags(this.EntityConfig, entityType),
-        publishedAt: entity.updatedAt || new Date().toISOString(),
-      },
-    }).catch(ignoreEventNotSent);
-
+    await this.publishUpdated(entity);
     return entity;
   };
 
@@ -199,187 +215,56 @@ export class EntityService {
     entityId,
     entityPayload,
     condition,
-    where,
+    access = 'server',
   }: {
     entityType: T;
     entityId: string;
-    entityPayload: Partial<EntitySchemaMap[T]>;
+    entityPayload: ServerPatch<T> | Record<string, any>;
     condition?: NamedCondition;
-    /** @deprecated Use `condition` (named condition) instead of raw `where`. */
-    where?: WhereConditions;
+    access?: WriteAccess;
   }) => {
     const errorContext: Record<string, unknown> = {};
-
     try {
-      const entitySchema = this.EntityConfig[entityType].baseSchema;
-      const mutualSchema = this.EntityConfig[entityType].mutual?.mutualSchema;
+      const config = requireEntity(this.EntityConfig, entityType);
+      const { data, relations } = parseUpdate(config, entityPayload, access);
+      errorContext.relations = relations;
+      await this.assertLinks(entityType, entityId, relations, access);
 
-      if (!entitySchema) {
+      if (condition && !config.updateConditions) {
         throw new StandardError(
-          StandardErrorCode.INVALID_ENTITY_TYPE,
-          'Invalid entity type',
+          StandardErrorCode.INVALID_CONDITION,
+          `Entity '${entityType}' has no updateConditions defined`,
         );
       }
-
-      // Both schemas are made partial for the update path — see
-      // toPartialUpdateSchema. `entityPayload` is declared `Partial<...>` on
-      // this method's own signature, and an update emits a field-level SET
-      // expression over exactly the keys sent, so a key the caller omitted is
-      // a key this write never touches — not a missing required value.
-      //
-      // The mutual side matters just as much as the base side: `mutualSchema`
-      // is authored to be strict enough for creation (see `createMutualSchema`,
-      // which exists precisely so a relationship can be mandatory at create
-      // time), and parsing an unrelated patch against it rejected the patch
-      // for fields it wasn't touching. The loop below already treats an absent
-      // mutual field as "nothing to rewire" (`if (!mutualPayload) continue`);
-      // the parse has to let it get that far.
-      const parsedEntityPayload = toPartialUpdateSchema(entitySchema).parse(
-        entityPayload,
-      ) as Partial<EntitySchemaMap[T]>;
-      const parsedMutualPayload = mutualSchema
-        ? toPartialUpdateSchema(mutualSchema).parse(entityPayload)
-        : undefined;
-      errorContext.parsedMutualPayload = parsedMutualPayload;
-
-      let opts:
-        | {
-            ConditionExpression: string;
-            ExpressionAttributeNames: Record<string, string>;
-            ExpressionAttributeValues: Record<string, AttributeValue>;
-          }
-        | undefined;
-
-      if (condition) {
-        const updateConditions = this.EntityConfig[entityType]?.updateConditions as
-          | Record<string, UpdateCondition>
-          | undefined;
-        if (!updateConditions) {
-          throw new StandardError(
-            StandardErrorCode.INVALID_CONDITION,
-            `Entity '${entityType}' has no updateConditions defined`,
-          );
-        }
-        opts = await resolveUpdateCondition({
-          condition,
-          conditions: updateConditions,
-          getEntityData: async () => {
-            const entity = await this.entityRepository.getEntity(entityType, entityId);
-            return entity?.data ?? {};
-          },
-        });
-      } else if (where && Object.keys(where).length > 0) {
-        // Legacy $where — disabled by default. Raw DynamoDB operators must
-        // never be client-facing (field probing via 200-vs-409 status codes),
-        // so this requires an explicit per-entity opt-in.
-        if (!this.EntityConfig[entityType]?.allowLegacyWhere) {
-          throw new StandardError(
-            StandardErrorCode.INVALID_CONDITION,
-            `Entity '${entityType}' has legacy $where disabled by default. Use named conditions via $condition, or set allowLegacyWhere: true to opt in (not recommended — re-exposes condition operators to clients).`,
-          );
-        }
-        deprecationWarnOnce(
-          'where',
-          '[monorise] $where is deprecated. Use named conditions via $condition instead.',
-        );
-        opts = buildConditionExpression(where);
-      }
-
-      // Deliberately AFTER condition/$where validation. This guard rejects a
-      // body with no recognised fields, and the controller strips `$condition`
-      // and `$where` out of the payload before it reaches here — so a request
-      // carrying ONLY a (possibly invalid) condition arrives with an empty
-      // payload. Running the guard first masked the real reason with a generic
-      // "no recognised fields", which is how it broke the allowLegacyWhere
-      // rejection test. Let the condition report its own error first.
-      //
-      // Partial parsing removed the only thing that used to reject a body with
-      // no recognised keys: for a non-`.partial()` `baseSchema`, `{ statuz:
-      // 'X' }` previously failed on the missing required fields, whereas
-      // `.parse()` now strips the unknown key and yields `{}`. Without this
-      // guard that becomes a silent 200 that writes nothing but still bumps
-      // `updatedAt` and publishes `entity-updated` — a typo'd field name would
-      // look like a successful write.
-      //
-      // Both halves are required. A body of only mutual fields parses to an
-      // empty BASE payload while still being a legitimate patch (it rewires
-      // relationships via the loop below), so emptiness of one side alone must
-      // not reject.
-      const hasBaseKeys = Object.keys(parsedEntityPayload).length > 0;
-      const hasMutualKeys =
-        !!parsedMutualPayload &&
-        Object.keys(parsedMutualPayload as Record<string, unknown>).length > 0;
-      if (!hasBaseKeys && !hasMutualKeys) {
-        // A ZodError rather than a StandardError on purpose: this is a
-        // validation failure, and every controller already maps ZodError to
-        // `400 API_VALIDATION_ERROR`. A StandardError with a new code would
-        // fall through those handlers to a 500.
-        throw new z.ZodError([
-          {
-            code: 'custom',
-            path: [],
-            message:
-              'Update payload contains no recognised fields. At least one base or mutual field must be supplied.',
-          },
-        ]);
-      }
-
-      const entity = await this.entityRepository.updateEntity(
+      const entity = await this.writeUpdate(
+        config,
         entityType,
         entityId,
-        { data: parsedEntityPayload },
-        opts,
+        data,
+        access,
+        condition,
+        // After the condition is resolved, so an invalid one is what's
+        // reported for a body that holds nothing else.
+        () => {
+          if (Object.keys(data).length || Object.keys(relations).length) return;
+          throw new z.ZodError([
+            {
+              code: 'custom',
+              path: [],
+              message: 'The update names no field to change.',
+              input: entityPayload,
+            },
+          ]);
+        },
       );
       errorContext.entity = entity;
 
       // The entity is saved. Every event is sent, and one that wasn't is
       // logged and counted by publishEvent, not answered as a failure.
-      if (parsedMutualPayload) {
-        const byEntityType = entityType;
-        const byEntityId = entityId;
-        const publishEventPromises = [];
-
-        for (const [fieldKey, config] of Object.entries(
-          this.EntityConfig[entityType].mutual?.mutualFields || {},
-        )) {
-          const toMutualIds = config.toMutualIds;
-          const mutualPayload = (parsedMutualPayload as Record<string, any>)[
-            fieldKey
-          ];
-          if (!mutualPayload) continue;
-
-          publishEventPromises.push(
-            this.publishEvent<MutualProcessorEventDetailBody>({
-              event: EVENT.CORE.ENTITY_MUTUAL_TO_UPDATE,
-              payload: {
-                byEntityType,
-                byEntityId,
-                entityType: config.entityType,
-                field: fieldKey,
-                mutualIds: toMutualIds
-                  ? toMutualIds(mutualPayload)
-                  : mutualPayload,
-                customContext: toMutualIds ? mutualPayload : {},
-                publishedAt: entity.updatedAt || new Date().toISOString(),
-              },
-            }),
-          );
-        }
-        for (const result of await Promise.allSettled(publishEventPromises)) {
-          if (result.status === 'rejected') ignoreEventNotSent(result.reason);
-        }
-      }
-
-      await this.publishEvent({
-        event: EVENT.CORE.ENTITY_UPDATED,
-        payload: {
-          entityType,
-          entityId,
-          data: entity.data,
-          hasTags: hasTags(this.EntityConfig, entityType),
-          publishedAt: entity.updatedAt || new Date().toISOString(),
-        },
-      }).catch(ignoreEventNotSent);
+      await this.eventUtils
+        .publishRelationEvents('update', entity, relations, access)
+        .catch(ignoreEventNotSent);
+      await this.publishUpdated(entity);
 
       return entity;
     } catch (error) {
@@ -389,6 +274,148 @@ export class EntityService {
       throw error;
     }
   };
+
+  /** Writes an update that keeps the entity's rules. */
+  private writeUpdate = <T extends EntityType>(
+    config: AnyEntity,
+    entityType: T,
+    entityId: string,
+    data: Record<string, unknown>,
+    access: WriteAccess,
+    condition?: NamedCondition,
+    beforeWrite?: () => void,
+  ): Promise<Entity<T>> => {
+    const read = this.readData(entityType, entityId);
+    return writeGuarded(
+      planGuardedChange(config, 'update', data, {
+        allowImmutable: access === 'server',
+      }),
+      read,
+      async (guard, stored) => {
+        const named =
+          condition && config.updateConditions
+            ? await resolveUpdateCondition({
+                condition,
+                conditions: config.updateConditions,
+                getEntityData: async () => stored ?? read(),
+              })
+            : undefined;
+        beforeWrite?.();
+        return this.entityRepository.updateEntity(
+          entityType,
+          entityId,
+          { data: data as Partial<EntitySchemaMap[T]> },
+          bothConditions(guard, named),
+        );
+      },
+    );
+  };
+
+  /**
+   * Updates the entity as `updateEntity` does or, when there's none with the
+   * ID, creates it as `createEntity` does. A body that leaves out a field only
+   * a create requires is refused in the second case alone.
+   */
+  upsertEntity = async <T extends EntityType>({
+    entityType,
+    entityId,
+    entityPayload,
+    access = 'server',
+  }: {
+    entityType: T;
+    entityId: string;
+    entityPayload: Record<string, any>;
+    access?: WriteAccess;
+  }) => {
+    const config = requireEntity(this.EntityConfig, entityType);
+    const { data, relations } = parseUpdate(config, entityPayload, access);
+    await this.assertLinks(entityType, entityId, relations, access);
+
+    const read = this.readData(entityType, entityId);
+    const exists = () =>
+      read({ consistentRead: true }).then(
+        () => true,
+        (err) => {
+          if (isMissing(err)) return false;
+          throw err;
+        },
+      );
+    const update = async () => {
+      try {
+        return await this.writeUpdate(
+          config,
+          entityType,
+          entityId,
+          data,
+          access,
+        );
+      } catch (err) {
+        // Rules for updates alone say nothing about an entity to create.
+        if (isMissing(err) || (isZodError(err) && !(await exists()))) {
+          return undefined;
+        }
+        throw err;
+      }
+    };
+    const create = async () => {
+      const created = parseCreate(config, entityPayload, access);
+      // Every mutual is new, so each needs its whole data.
+      await assertSentLinks(
+        this.EntityConfig,
+        entityType,
+        created.relations,
+        'create',
+        access,
+      );
+      await this.assertEmailAvailable(entityType, created.data);
+      try {
+        return await this.entityRepository.createEntity(
+          entityType,
+          created.data as EntitySchemaMap[T],
+          entityId,
+        );
+      } catch (err) {
+        // Another request created it since: update that one.
+        if (await exists()) return undefined;
+        throw err;
+      }
+    };
+
+    let entity: Entity<T> | undefined;
+    for (let attempt = 1; !entity; attempt++) {
+      if (attempt > GUARD_ATTEMPTS) throw guardConflict();
+      entity = (await update()) ?? (await create());
+    }
+
+    await this.eventUtils
+      .publishRelationEvents('update', entity, relations, access)
+      .catch(ignoreEventNotSent);
+    // The tag processor takes this event as it takes entity-created and
+    // entity-updated, and its rule skips the ones with hasTags: false.
+    await this.publishEvent({
+      event: EVENT.CORE.ENTITY_UPSERTED,
+      payload: {
+        entityType,
+        entityId: entity.entityId,
+        payload: entityPayload,
+        hasTags: hasTags(this.EntityConfig, entityType),
+      },
+    }).catch(ignoreEventNotSent);
+
+    return entity;
+  };
+
+  private publishUpdated = <T extends EntityType>(entity: Entity<T>) =>
+    this.publishEvent({
+      event: EVENT.CORE.ENTITY_UPDATED,
+      payload: {
+        entityType: entity.entityType,
+        entityId: entity.entityId,
+        data: entity.data,
+        hasTags: hasTags(this.EntityConfig, entity.entityType),
+        publishedAt: entity.updatedAt || new Date().toISOString(),
+      },
+    }).catch(ignoreEventNotSent);
 
   deleteEntity = async <T extends EntityType>({
     entityType,

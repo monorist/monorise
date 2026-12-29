@@ -18,3 +18,22 @@ export function detectCombinedPackage(startDir: string): boolean {
   }
   return false;
 }
+
+/**
+ * The `monorise` this CLI is part of, as npm installs it: `monorise@<version>`,
+ * so a new project gets the version its templates are for. Just `monorise` when
+ * the CLI runs on its own.
+ */
+export function ownPackage(startDir: string): string {
+  let dir = startDir;
+  while (true) {
+    const file = path.join(dir, 'package.json');
+    if (fs.existsSync(file)) {
+      const { name, version } = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (name) return name === 'monorise' ? `monorise@${version}` : 'monorise';
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) return 'monorise';
+    dir = parent;
+  }
+}

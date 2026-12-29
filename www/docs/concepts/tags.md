@@ -16,32 +16,25 @@ Tags are powered by a **tag processor** that runs automatically whenever an enti
 ## Key characteristics
 
 - Tags are attached to a **single type of entity**
-- Each tag has a **name** and a processor that produces entries with optional `group` and `sortValue`
+- Each tag has a **name** and a function that produces entries with optional `group` and `sortValue`
 - An entity can have **multiple tags** across different dimensions
 - Tags support **filtering by group** and **range queries on sortValue**
 - The tag processor runs automatically on create/update — no manual indexing needed
 
 ## Defining tags
 
-Tags are configured in your entity config. The `processor` function receives the entity and returns an array of tag entries.
+Tags are configured in your entity config. Each is a name and a function that takes the entity and returns an array of tag entries.
 
 ### Group only (filter by category)
 
 Use `group` when you want to filter entities by a category:
 
 ```ts
-const config = createEntityConfig({
-  name: 'organisation',
-  displayName: 'Organisation',
-  baseSchema,
-  tags: [
-    {
-      name: 'type',
-      processor: (entity) => {
-        return [{ group: entity.data.type }];
-      },
-    },
-  ],
+export default defineEntity('organisation', {
+  fields: { name: z.string(), type: z.string() },
+  tags: {
+    type: (entity) => [{ group: entity.data.type }],
+  },
 });
 ```
 
@@ -52,14 +45,9 @@ This lets you query: *"Give me all organisations of type club"*
 Use `sortValue` when you want to sort or query a range without grouping:
 
 ```ts
-tags: [
-  {
-    name: 'created',
-    processor: (entity) => {
-      return [{ sortValue: entity.createdAt }];
-    },
-  },
-],
+tags: {
+  created: (entity) => [{ sortValue: entity.createdAt }],
+},
 ```
 
 This lets you query: *"Give me all organisations created between Jan and March 2025"*. With no range, the listing returns the whole tag.
@@ -69,19 +57,11 @@ This lets you query: *"Give me all organisations created between Jan and March 2
 Combine both for filtered, sorted queries:
 
 ```ts
-tags: [
-  {
-    name: 'region-activation',
-    processor: (entity) => {
-      return [
-        {
-          group: entity.data.region,
-          sortValue: entity.data.activatedAt,
-        },
-      ];
-    },
-  },
-],
+tags: {
+  'region-activation': ({ data }) => [
+    { group: data.region, sortValue: data.activatedAt },
+  ],
+},
 ```
 
 This lets you query: *"Give me all organisations in eu-west-1, sorted by activation date"*
@@ -91,20 +71,23 @@ This lets you query: *"Give me all organisations in eu-west-1, sorted by activat
 A single processor can return multiple entries. For example, an order that belongs to multiple categories:
 
 ```ts
-tags: [
-  {
-    name: 'status',
-    processor: (entity) => {
-      const entries = [{ group: entity.data.status }];
-      // Also index by payment status
-      if (entity.data.paymentStatus) {
-        entries.push({ group: `payment-${entity.data.paymentStatus}` });
-      }
-      return entries;
-    },
+tags: {
+  status: ({ data }) => {
+    const entries: { group: string }[] = [{ group: data.status }];
+    // Also index by payment status
+    if (data.paymentStatus) {
+      entries.push({ group: `payment-${data.paymentStatus}` });
+    }
+    return entries;
   },
-],
+},
 ```
+
+### Where tag functions run
+
+Core runs them after each write. React also runs them in the browser, often, to update its lists before the index does, so keep them quick and free of side effects.
+
+A tag function can be `async` when it has to look something up. React can't use its result, so its lists change on their next read. It still calls the function once to find out that it's async, so don't rely on anything in it that only the server has.
 
 ## Querying tags (API)
 

@@ -17,4 +17,4 @@ This system revolves around three core building blocks:
 | [Analytics](/concepts/analytics) | An opt-in Athena lake for current state and entity or mutual change history |
 | [Tag](/concepts/tags) | A key/value access pattern to quickly query subsets of entities |
 
-These are defined per entity in config files via `createEntityConfig` (Zod-based). Additionally, **tree processors** traverse a chain of mutuals asynchronously and materialize derived relationships for direct reads. The current configuration key for a tree processor is `mutual.prejoins`.
+Each entity has one config file, written with `defineEntity` and Zod. **[Trees](/concepts/trees)** also follow a chain of mutuals in the background and store the derived relationship, so it can be read directly.

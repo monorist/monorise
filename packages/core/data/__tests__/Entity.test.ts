@@ -3,9 +3,9 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Entity as EntityType } from '../../../base';
 import {
   MockEntityType,
-  createTestTable,
   createDynamoDbClient,
   createMockEntityConfig,
+  createTestTable,
   deleteTestTable,
   getTableName,
 } from '../../helpers/test/test-utils';
@@ -534,11 +534,9 @@ describe('Entity & EntityRepository', () => {
           ...mockEntityConfig,
           [MockEntityType.SESSION]: {
             ...mockEntityConfig[MockEntityType.SESSION],
-            ttl: {
-              processor: (entity: { createdAt: string }) => {
-                capturedCreatedAts.push(entity.createdAt);
-                return undefined;
-              },
+            ttl: (entity: { createdAt: string }) => {
+              capturedCreatedAts.push(entity.createdAt);
+              return undefined;
             },
           },
         };
@@ -670,74 +668,6 @@ describe('Entity & EntityRepository', () => {
 
       // Additional list tests omitted for brevity
       // ... (remaining list tests)
-    });
-
-    describe('queryEntities', () => {
-      const user1Data = {
-        name: 'Alice Smith',
-        email: `alice-${ulid()}@example.com`,
-        city: 'New York',
-      };
-      const user2Data = {
-        name: 'Bob Johnson',
-        email: `bob-${ulid()}@example.com`,
-        city: 'London',
-      };
-      const user3Data = {
-        name: 'Charlie Smith',
-        email: `charlie-${ulid()}@example.com`,
-        city: 'New York',
-      };
-      let user1: Entity<EntityType>;
-      let user2: Entity<EntityType>;
-      let user3: Entity<EntityType>;
-
-      beforeAll(async () => {
-        user1 = await entityRepository.createEntity(
-          MockEntityType.USER as unknown as EntityType,
-          user1Data,
-        );
-        user2 = await entityRepository.createEntity(
-          MockEntityType.USER as unknown as EntityType,
-          user2Data,
-        );
-        user3 = await entityRepository.createEntity(
-          MockEntityType.USER as unknown as EntityType,
-          user3Data,
-        );
-      });
-
-      afterAll(async () => {
-        await entityRepository.deleteEntity(
-          MockEntityType.USER as unknown as EntityType,
-          user1.entityId as string,
-        );
-        await entityRepository.deleteEntity(
-          MockEntityType.USER as unknown as EntityType,
-          user2.entityId as string,
-        );
-        await entityRepository.deleteEntity(
-          MockEntityType.USER as unknown as EntityType,
-          user3.entityId as string,
-        );
-      });
-
-      it('should find entities matching a name fragment (case-insensitive)', async () => {
-        const { items, totalCount, filteredCount } =
-          await entityRepository.queryEntities(
-            MockEntityType.USER as unknown as EntityType,
-            'smith',
-          );
-        expect(totalCount).toBeGreaterThanOrEqual(3);
-        expect(filteredCount).toBe(2);
-        expect(items.length).toBe(2);
-        const names = items.map((i) => i.data.name);
-        expect(names).toContain('Alice Smith');
-        expect(names).toContain('Charlie Smith');
-      });
-
-      // Additional query tests omitted for brevity
-      // ... (remaining query tests)
     });
 
     it('should delete an entity', async () => {

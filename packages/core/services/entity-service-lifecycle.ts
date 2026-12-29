@@ -1,6 +1,7 @@
 import type { Entity as EntityType } from '@monorise/base';
 import type { Entity } from '../data/Entity';
 import type { EventUtils } from '../data/EventUtils';
+import type { EntityConfigs } from '../helpers/entity-config';
 import {
   isEventNotSent,
   type publishEvent as publishEventType,
@@ -10,39 +11,23 @@ import { EVENT } from '../types/event';
 
 export class EntityServiceLifeCycle {
   constructor(
-    private EntityConfig: any,
+    private EntityConfig: EntityConfigs,
     private publishEvent: typeof publishEventType,
     private eventUtils: EventUtils,
   ) {}
 
+  /** `mutuals`: the mutual fields of the parsed create body. */
   async afterCreateEntityHook<T extends EntityType>(
     entity: Entity<T>,
-    entityPayload?: Record<string, unknown>,
+    relations: Record<string, unknown> = {},
   ) {
-    // effectiveMutualSchema is precomputed once by createEntityConfig — see
-    // resolveEffectiveMutualSchema (packages/base/utils) for why it's a
-    // merge, not a replace. Fallback to the raw mutualSchema (today's
-    // pre-createMutualSchema behavior) when effectiveMutualSchema is
-    // missing — e.g. this EntityConfig was built by an older
-    // @monorise/base that doesn't attach it — so a version-mismatch
-    // silently disables mutual-create events for every entity, not just
-    // ones using createMutualSchema.
-    const config = this.EntityConfig[entity.entityType];
-    const mutualSchema = config?.effectiveMutualSchema ?? config?.mutual?.mutualSchema;
-    const parsedMutualPayload = mutualSchema?.parse(entityPayload);
-
     // A lost relationship event doesn't stop ENTITY_CREATED: it's thrown
     // once that has been sent too.
-    let mutualEventsFailure: unknown;
-    if (parsedMutualPayload) {
-      try {
-        await this.eventUtils.publishCreateMutualsEvent({
-          entity,
-          mutualPayload: parsedMutualPayload,
-        });
-      } catch (error) {
-        mutualEventsFailure = error;
-      }
+    let relationEventsFailure: unknown;
+    try {
+      await this.eventUtils.publishRelationEvents('create', entity, relations);
+    } catch (error) {
+      relationEventsFailure = error;
     }
 
     try {
@@ -57,14 +42,13 @@ export class EntityServiceLifeCycle {
         },
       });
     } catch (error) {
-      // When both fail, a failure that isn't a lost event (a toMutualIds that
-      // threw, say) is the one thrown, so a caller that ignores lost events
-      // doesn't hide it.
-      throw mutualEventsFailure && !isEventNotSent(mutualEventsFailure)
-        ? mutualEventsFailure
+      // When both fail, a failure that isn't a lost event is the one thrown,
+      // so a caller that ignores lost events doesn't hide it.
+      throw relationEventsFailure && !isEventNotSent(relationEventsFailure)
+        ? relationEventsFailure
         : error;
     }
 
-    if (mutualEventsFailure) throw mutualEventsFailure;
+    if (relationEventsFailure) throw relationEventsFailure;
   }
 }

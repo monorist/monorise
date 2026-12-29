@@ -14,7 +14,7 @@ import {
 } from '@aws-sdk/client-dynamodb-streams';
 import { ulid } from 'ulid';
 import { z } from 'zod';
-import { createEntityConfig } from '../../../base';
+import { defineEntity } from '../../../base';
 import {
   EARLIER_INDEX_NAMES,
   ENTITY_REPLICATION_INDEX,
@@ -61,64 +61,61 @@ export const createStreamClient = () =>
 
 // --- Entity Config Factory ---
 export const createMockEntityConfig = () => ({
-  [MockEntityType.USER]: createEntityConfig({
-    name: MockEntityType.USER,
+  [MockEntityType.USER]: defineEntity('user', {
     displayName: 'User',
-    baseSchema: z
-      .object({
-        name: z.string(),
-        email: z.string().email(),
-        role: z.string(),
-        username: z.string(),
-        age: z.number(),
-        newField: z.string(),
-        city: z.string(),
-      })
-      .partial(),
-    createSchema: z.object({
+    fields: {
       name: z.string(),
+      email: z.string().email().optional(),
+      role: z.string().optional(),
       username: z.string(),
-    }),
-    uniqueFields: ['username'],
-    searchableFields: ['name', 'email'],
-    authMethod: { email: { tokenExpiresIn: 3600000 } },
-    // Opted in so the legacy $where test suite can still exercise its mechanics.
-    allowLegacyWhere: true,
+      age: z.number().optional(),
+      newField: z.string().optional(),
+      city: z.string().optional(),
+    },
+    unique: ['username'],
+    search: ['name', 'email'],
   }),
-  [MockEntityType.PRODUCT]: createEntityConfig({
-    name: MockEntityType.PRODUCT,
+  [MockEntityType.PRODUCT]: defineEntity('product', {
     displayName: 'Product',
-    baseSchema: z.object({
+    fields: {
       name: z.string(),
       description: z.string(),
       price: z.number(),
-    }),
-    searchableFields: ['name', 'description'],
+    },
+    search: ['name', 'description'],
   }),
-  [MockEntityType.ADMIN]: createEntityConfig({
-    name: MockEntityType.ADMIN,
+  [MockEntityType.ADMIN]: defineEntity('admin', {
     displayName: 'Admin',
-    baseSchema: z.object({}), // Empty schema for placeholder
+    fields: {},
   }),
-  [MockEntityType.COURSE]: createEntityConfig({
-    name: MockEntityType.COURSE,
+  [MockEntityType.COURSE]: defineEntity('course', {
     displayName: 'Course',
-    baseSchema: z.object({}), // Empty schema for placeholder
+    fields: {},
   }),
-  [MockEntityType.WALLET]: createEntityConfig({
-    name: MockEntityType.WALLET,
+  [MockEntityType.WALLET]: defineEntity('wallet', {
     displayName: 'Wallet',
-    baseSchema: z
-      .object({
-        balance: z.number(),
-        credits: z.number(),
-        minBalance: z.number(),
-        creditLimit: z.number(),
-        score: z.number(),
-        status: z.string(),
-        version: z.number(),
-      })
-      .partial(),
+    fields: {
+      balance: z.number().optional(),
+      credits: z.number().optional(),
+      minBalance: z.number().optional(),
+      creditLimit: z.number().optional(),
+      score: z.number().optional(),
+      status: z.string().optional(),
+      version: z.number().optional(),
+    },
+    updateConditions: {
+      publish: { status: { $eq: 'draft' } },
+      archive: (_data) => ({ status: { $ne: 'archived' } }),
+      // Takes args, and branches on the saved data: a missing score fails
+      // `<=`, so it needs the score still to be absent.
+      scoreWithin: {
+        args: z.object({ max: z.number().int().min(0) }),
+        where: (data, { max }) =>
+          data.score === undefined
+            ? { score: { $exists: false } }
+            : { score: { $lte: max } },
+      },
+    },
     adjustmentConditions: {
       withdraw: (data, adjustments) => ({
         balance: {
@@ -142,57 +139,32 @@ export const createMockEntityConfig = () => ({
         }),
       },
     },
-    updateConditions: {
-      publish: { status: { $eq: 'draft' } },
-      archive: (_data) => ({ status: { $ne: 'archived' } }),
-      // Takes args, and branches on the saved data: a missing score fails
-      // `<=`, so it needs the score still to be absent.
-      scoreWithin: {
-        args: z.object({ max: z.number().int().min(0) }),
-        where: (data, { max }) =>
-          data.score === undefined
-            ? { score: { $exists: false } }
-            : { score: { $lte: max } },
-      },
-    },
-    // Opted in so the legacy $where test suite can still exercise its mechanics.
-    allowLegacyWhere: true,
   }),
-  [MockEntityType.SESSION]: createEntityConfig({
-    name: MockEntityType.SESSION,
+  [MockEntityType.SESSION]: defineEntity('session', {
     displayName: 'Session',
-    baseSchema: z
-      .object({
-        token: z.string(),
-        expiresInSeconds: z.number(),
-      })
-      .partial(),
-    ttl: {
-      // data-driven: no `expiresInSeconds` field means no TTL for that record
-      processor: (entity) => {
-        const expiresInSeconds = entity.data.expiresInSeconds;
-        if (typeof expiresInSeconds !== 'number') return undefined;
-        return Math.floor(Date.now() / 1000) + expiresInSeconds;
-      },
+    fields: {
+      token: z.string().optional(),
+      expiresInSeconds: z.number().optional(),
+    },
+    // data-driven: no `expiresInSeconds` field means no TTL for that record
+    ttl: (entity) => {
+      const expiresInSeconds = entity.data.expiresInSeconds;
+      if (typeof expiresInSeconds !== 'number') return undefined;
+      return Math.floor(Date.now() / 1000) + expiresInSeconds;
     },
   }),
   // combines uniqueFields + ttl to cover their interaction (see Entity.test.ts)
-  [MockEntityType.LICENSE]: createEntityConfig({
-    name: MockEntityType.LICENSE,
+  [MockEntityType.LICENSE]: defineEntity('license', {
     displayName: 'License',
-    baseSchema: z
-      .object({
-        licenseKey: z.string(),
-        expiresInSeconds: z.number(),
-      })
-      .partial(),
-    uniqueFields: ['licenseKey'],
-    ttl: {
-      processor: (entity) => {
-        const expiresInSeconds = entity.data.expiresInSeconds;
-        if (typeof expiresInSeconds !== 'number') return undefined;
-        return Math.floor(Date.now() / 1000) + expiresInSeconds;
-      },
+    fields: {
+      licenseKey: z.string().optional(),
+      expiresInSeconds: z.number().optional(),
+    },
+    unique: ['licenseKey'],
+    ttl: (entity) => {
+      const expiresInSeconds = entity.data.expiresInSeconds;
+      if (typeof expiresInSeconds !== 'number') return undefined;
+      return Math.floor(Date.now() / 1000) + expiresInSeconds;
     },
   }),
 });

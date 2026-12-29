@@ -2,7 +2,13 @@ import { TransactionCanceledException } from '@aws-sdk/client-dynamodb';
 import type { SQSEvent } from 'aws-lambda';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { createEntityConfig, createMutualConfig } from '../../base';
+import {
+  type AnyEntity,
+  type MutualDefinition,
+  defineEntity,
+  defineMutual,
+  mutual,
+} from '../../base';
 import type { Entity as EntityType } from '../../base';
 import { DbUtils } from '../data/DbUtils';
 import { MutualRepository } from '../data/Mutual';
@@ -24,157 +30,123 @@ enum TestEntity {
   BADGE = 'badge',
 }
 
-const enrollmentEntityConfig = createEntityConfig({
-  name: TestEntity.ENROLLMENT,
+const enrollmentEntityConfig = defineEntity('enrollment', {
   displayName: 'Enrollment',
-  baseSchema: z.object({ role: z.string() }).partial(),
-  createSchema: z.object({ role: z.string() }),
-});
-
-const mutualWithoutAsEntity = createMutualConfig({
-  entities: [
-    TestEntity.STUDENT as unknown as EntityType,
-    TestEntity.COURSE as unknown as EntityType,
-  ],
-  mutualDataSchema: z.object({ role: z.string() }),
-});
-
-const mutualWithAsEntity = createMutualConfig({
-  entities: [
-    TestEntity.STUDENT as unknown as EntityType,
-    TestEntity.COURSE as unknown as EntityType,
-  ],
-  asEntity: enrollmentEntityConfig,
-});
-
-// ENROLLMENT declaring its OWN further mutualFields (to BADGE) is exactly the scenario storage
-// narrowing protects against: `enrollmentWithBadgesConfig.finalSchema` includes `badgeIds` (via
-// `effectiveMutualSchema`), so the derived `mutualDataSchema` for the STUDENT<->COURSE mutual
-// below also includes it — but `badgeIds` must never be what's actually PERSISTED as this
-// mutual's `mutualData` or the synthetic ENROLLMENT entity's `data`.
-const enrollmentBadgeMutual = createMutualConfig({
-  entities: [
-    TestEntity.ENROLLMENT as unknown as EntityType,
-    TestEntity.BADGE as unknown as EntityType,
-  ],
-  mutualDataSchema: z.object({}),
-});
-
-const enrollmentWithBadgesConfig = createEntityConfig({
-  name: TestEntity.ENROLLMENT,
-  displayName: 'Enrollment',
-  baseSchema: z.object({ role: z.string() }).partial(),
-  createSchema: z.object({ role: z.string() }),
-  mutual: {
-    mutualSchema: z.object({ badgeIds: z.string().array() }).partial(),
-    mutualFields: {
-      badgeIds: {
-        entityType: TestEntity.BADGE as unknown as EntityType,
-        mutual: enrollmentBadgeMutual,
-      },
-    },
+  fields: {
+    role: z.string(),
   },
 });
 
-const mutualWithAsEntityAndFurtherMutualFields = createMutualConfig({
-  entities: [
-    TestEntity.STUDENT as unknown as EntityType,
-    TestEntity.COURSE as unknown as EntityType,
-  ],
-  asEntity: enrollmentWithBadgesConfig,
+const mutualWithoutAsEntity = defineMutual({
+  name: 'student-course',
+  between: ['student', 'course'],
+  data: z.object({ role: z.string() }),
 });
 
-// Same as `enrollmentWithBadgesConfig`, but with `badgeIds` made REQUIRED at create time via
-// `createMutualSchema` — the whole reason that option exists (see `resolveEffectiveMutualSchema`).
-// The strictest case for the storage narrowing: `badgeIds` is required by the target entity's own
-// create-path validation, yet must never be persisted as this mutual's `mutualData` or the
-// synthetic entity's `data`. So the hook has to receive it while storage does not.
-const enrollmentWithRequiredBadgesConfig = createEntityConfig({
-  name: TestEntity.ENROLLMENT,
+const mutualWithAsEntity = defineMutual({
+  name: 'student-course',
+  between: ['student', 'course'],
+  asEntity: 'enrollment',
+});
+
+// An enrollment has a mutual field of its own, to badges. A new mutual's data can
+// name them, but they're never stored as the mutual's or the enrollment's data.
+const enrollmentBadgeMutual = defineMutual({
+  name: 'enrollment-badge',
+  between: ['enrollment', 'badge'],
+  data: z.object({}),
+});
+
+const enrollmentWithBadgesConfig = defineEntity('enrollment', {
   displayName: 'Enrollment',
-  baseSchema: z.object({ role: z.string() }).partial(),
-  createSchema: z.object({ role: z.string() }),
-  mutual: {
-    mutualSchema: z.object({ badgeIds: z.string().array() }).partial(),
-    createMutualSchema: z.object({ badgeIds: z.string().array() }),
-    mutualFields: {
-      badgeIds: {
-        entityType: TestEntity.BADGE as unknown as EntityType,
-        mutual: enrollmentBadgeMutual,
-      },
-    },
+  fields: {
+    role: z.string(),
+  },
+  mutuals: {
+    badgeIds: mutual(enrollmentBadgeMutual),
   },
 });
 
-const mutualWithAsEntityAndRequiredMutualField = createMutualConfig({
-  entities: [
-    TestEntity.STUDENT as unknown as EntityType,
-    TestEntity.COURSE as unknown as EntityType,
-  ],
-  asEntity: enrollmentWithRequiredBadgesConfig,
+const mutualWithAsEntityAndFurtherMutualFields = defineMutual({
+  name: 'student-course',
+  between: ['student', 'course'],
+  asEntity: 'enrollment',
 });
+
+// The same with the mutual field required: every new mutual has to name its badges.
+const enrollmentWithRequiredBadgesConfig = defineEntity('enrollment', {
+  displayName: 'Enrollment',
+  fields: {
+    role: z.string(),
+  },
+  mutuals: {
+    badgeIds: mutual(enrollmentBadgeMutual, { required: true }),
+  },
+});
+
+const mutualWithAsEntityAndRequiredMutualField = defineMutual({
+  name: 'student-course',
+  between: ['student', 'course'],
+  asEntity: 'enrollment',
+});
+
+type LinkData = {
+  id: string;
+  ids: string[];
+  current?: Record<string, unknown>;
+  sent?: Record<string, unknown>;
+  context?: Record<string, unknown>;
+};
 
 function buildContainer(
-  mutualConfig: ReturnType<typeof createMutualConfig>,
+  link: MutualDefinition,
   opts: {
-    mutualDataProcessor?: (...args: any[]) => Record<string, unknown>;
-    // The field has no mutualDataProcessor at all.
-    noProcessor?: boolean;
-    // The course has a field for the same relationship, so either side can
-    // change the links.
+    data?: (link: LinkData) => Record<string, unknown>;
+    // The mutual field has no `data` at all.
+    noData?: boolean;
+    // The course has a mutual field for the same mutual, so either side can change
+    // the mutuals.
     bothSides?: boolean;
     getEntity?: ReturnType<typeof vi.fn>;
     listEntitiesByEntity?: ReturnType<typeof vi.fn>;
-    // The processor resolves `asEntity` from the mutual config itself and never reads
-    // `EntityConfig[asEntity]`, so this is only here to keep the fixture honest when a test uses
-    // a mutual whose `asEntity` is not the plain `enrollmentEntityConfig`.
-    asEntityConfig?: ReturnType<typeof createEntityConfig>;
+    asEntityConfig?: AnyEntity;
   } = {},
 ) {
   const EntityConfig = {
-    [TestEntity.STUDENT]: createEntityConfig({
-      name: TestEntity.STUDENT,
+    [TestEntity.STUDENT]: defineEntity('student', {
       displayName: 'Student',
-      baseSchema: z.object({ name: z.string() }).partial(),
-      mutual: {
-        mutualSchema: z.object({ courseIds: z.string().array() }).partial(),
-        mutualFields: {
-          courseIds: {
-            entityType: TestEntity.COURSE as unknown as EntityType,
-            mutual: mutualConfig,
-            // Without a processor, mutualDataProcessor defaults to `() => ({})`, which would
-            // fail every mutualDataSchema here (all of them require `role`).
-            ...(opts.noProcessor
-              ? {}
-              : {
-                  mutualDataProcessor:
-                    opts.mutualDataProcessor ?? (() => ({ role: 'student' })),
-                }),
-          },
-        },
+      fields: {
+        name: z.string().optional(),
+      },
+      mutuals: {
+        // Without `data`, a new mutual has none, which would fail every mutual
+        // here that requires `role`.
+        courseIds: mutual(
+          link,
+          opts.noData
+            ? {}
+            : { data: opts.data ?? (() => ({ role: 'student' })) },
+        ),
       },
     }),
-    [TestEntity.COURSE]: createEntityConfig({
-      name: TestEntity.COURSE,
+    [TestEntity.COURSE]: defineEntity('course', {
       displayName: 'Course',
-      baseSchema: z.object({ title: z.string() }).partial(),
-      ...(opts.bothSides && {
-        mutual: {
-          mutualSchema: z.object({ studentIds: z.string().array() }).partial(),
-          mutualFields: {
-            studentIds: {
-              entityType: TestEntity.STUDENT as unknown as EntityType,
-              mutual: mutualConfig,
-            },
-          },
-        },
-      }),
+      fields: { title: z.string().optional() },
+      mutuals: opts.bothSides
+        ? {
+            studentIds: mutual(
+              link,
+              opts.noData ? {} : { data: () => ({ role: 'student' }) },
+            ),
+          }
+        : {},
     }),
     [TestEntity.ENROLLMENT]: opts.asEntityConfig ?? enrollmentEntityConfig,
-    [TestEntity.BADGE]: createEntityConfig({
-      name: TestEntity.BADGE,
+    [TestEntity.BADGE]: defineEntity('badge', {
       displayName: 'Badge',
-      baseSchema: z.object({ label: z.string() }).partial(),
+      fields: {
+        label: z.string().optional(),
+      },
     }),
   } as any;
 
@@ -286,7 +258,7 @@ const createEntityEventCalls = (publishEvent: ReturnType<typeof vi.fn>) =>
     ([arg]) => arg.event?.DetailType === EVENT.CORE.CREATE_ENTITY.DetailType,
   );
 
-describe('mutual-processor handler — asEntity (declarative mutualFields path)', () => {
+describe('mutual-processor handler — asEntity (mutuals of a mutual field)', () => {
   it('creates the synthetic entity in the SAME transaction as the mutual and fires afterCreateEntityHook — never an async CREATE_ENTITY event', async () => {
     const {
       container,
@@ -315,7 +287,8 @@ describe('mutual-processor handler — asEntity (declarative mutualFields path)'
     const [entityArg, payloadArg] =
       entityServiceLifeCycle.afterCreateEntityHook.mock.calls[0];
     expect(entityArg.entityType).toBe(TestEntity.ENROLLMENT);
-    expect(payloadArg).toMatchObject({ role: expect.any(String) });
+    // Its mutuals: it has none.
+    expect(payloadArg).toEqual({});
 
     expect(createEntityEventCalls(publishEvent)).toHaveLength(0);
   });
@@ -339,16 +312,15 @@ describe('mutual-processor handler — asEntity (declarative mutualFields path)'
     expect(createEntityEventCalls(publishEvent)).toHaveLength(0);
   });
 
-  it("storage narrowing: the target entity's own further-mutualFields keys (badgeIds) never get persisted as mutualData or entity data, but afterCreateEntityHook still receives them", async () => {
+  it("storage narrowing: the target entity's own mutual fields (badgeIds) never get persisted as mutualData or entity data, but afterCreateEntityHook still receives them", async () => {
     const {
       container,
       mutualRepository,
       entityRepository,
       entityServiceLifeCycle,
     } = buildContainer(mutualWithAsEntityAndFurtherMutualFields, {
-      // Simulates a mutualDataProcessor that (deliberately or not) returns data shaped like
-      // ENROLLMENT's OWN further mutualFields output, not just its own baseSchema/createSchema.
-      mutualDataProcessor: () => ({ role: 'student', badgeIds: ['badge-1'] }),
+      data: () => ({ role: 'student', badgeIds: ['badge-1'] }),
+      asEntityConfig: enrollmentWithBadgesConfig,
     });
 
     const result = await handler(container)(buildEvent());
@@ -365,24 +337,20 @@ describe('mutual-processor handler — asEntity (declarative mutualFields path)'
     expect(storedEntity.data).toEqual({ role: 'student' });
     expect(storedEntity.data).not.toHaveProperty('badgeIds');
 
-    // The hook needs the FULLER shape to wire ENROLLMENT's own further mutualFields (badgeIds) —
-    // narrowing storage must not narrow this.
+    // The hook links them.
     const [, hookPayload] =
       entityServiceLifeCycle.afterCreateEntityHook.mock.calls[0];
-    expect(hookPayload).toMatchObject({
-      role: 'student',
-      badgeIds: ['badge-1'],
-    });
+    expect(hookPayload).toEqual({ badgeIds: ['badge-1'] });
   });
 
-  it("storage narrowing holds even when the narrowed key is REQUIRED by the target entity's createMutualSchema", async () => {
+  it('storage narrowing holds even when the target entity requires the mutual field', async () => {
     const {
       container,
       mutualRepository,
       entityRepository,
       entityServiceLifeCycle,
     } = buildContainer(mutualWithAsEntityAndRequiredMutualField, {
-      mutualDataProcessor: () => ({ role: 'student', badgeIds: ['badge-1'] }),
+      data: () => ({ role: 'student', badgeIds: ['badge-1'] }),
       asEntityConfig: enrollmentWithRequiredBadgesConfig,
     });
 
@@ -399,13 +367,10 @@ describe('mutual-processor handler — asEntity (declarative mutualFields path)'
       entityRepository.createEntityTransactItems.mock.calls[0][0];
     expect(storedEntity.data).toEqual({ role: 'student' });
 
-    // ...but the hook must still see it, or ENROLLMENT's own mutualFields never fire.
+    // ...but the hook must still see it, or the badges are never linked.
     const [, hookPayload] =
       entityServiceLifeCycle.afterCreateEntityHook.mock.calls[0];
-    expect(hookPayload).toMatchObject({
-      role: 'student',
-      badgeIds: ['badge-1'],
-    });
+    expect(hookPayload).toEqual({ badgeIds: ['badge-1'] });
   });
 
   // An earlier attempt of this same event created the link and its
@@ -440,6 +405,7 @@ describe('mutual-processor handler — asEntity (declarative mutualFields path)'
     expect(result.batchItemFailures).toEqual([]);
     expect(getEntity).toHaveBeenCalledWith(TestEntity.ENROLLMENT, 'mutual-1', {
       consistentRead: true,
+      raw: true,
     });
     expect(entityServiceLifeCycle.afterCreateEntityHook).toHaveBeenCalledTimes(
       1,
@@ -447,7 +413,8 @@ describe('mutual-processor handler — asEntity (declarative mutualFields path)'
     const [entityArg, payloadArg] =
       entityServiceLifeCycle.afterCreateEntityHook.mock.calls[0];
     expect(entityArg).toBe(projection);
-    expect(payloadArg).toMatchObject({ role: expect.any(String) });
+    // Its mutuals: it has none.
+    expect(payloadArg).toEqual({});
     // Its mutualUpdatedAt is already this event's: nothing to update.
     expect(mutualRepository.updateMutual).not.toHaveBeenCalled();
   });
@@ -792,12 +759,10 @@ describe('mutual-processor handler — a cancelled transaction', () => {
 // mutualData must survive: a processor gets each one as stored, and a field
 // without a processor only stamps them with the event's mutualUpdatedAt.
 describe('mutual-processor handler — links the update keeps', () => {
-  const roles = createMutualConfig({
-    entities: [
-      TestEntity.STUDENT as unknown as EntityType,
-      TestEntity.COURSE as unknown as EntityType,
-    ],
-    mutualDataSchema: z.object({
+  const roles = defineMutual({
+    name: 'student-course',
+    between: ['student', 'course'],
+    data: z.object({
       role: z.enum(['student', 'auditor', 'assistant']),
       invitedBy: z.string().optional(),
     }),
@@ -830,21 +795,19 @@ describe('mutual-processor handler — links the update keeps', () => {
       ]),
     );
 
-  // A kept link's result is parsed with the field's mutualDataSchema before
-  // updateMutual merges it: undeclared keys are dropped and defaults filled in.
-  it("parses a kept link's result with the mutualDataSchema before writing it", async () => {
-    const withDefault = createMutualConfig({
-      entities: [
-        TestEntity.STUDENT as unknown as EntityType,
-        TestEntity.COURSE as unknown as EntityType,
-      ],
-      mutualDataSchema: z.object({
+  // A kept mutual's result is a change to it: it's parsed before updateMutual
+  // merges it, and what it leaves out, defaults included, stays as stored.
+  it('writes only what the result for a kept mutual names, without the defaults', async () => {
+    const withDefault = defineMutual({
+      name: 'student-course',
+      between: ['student', 'course'],
+      data: z.object({
         role: z.enum(['student', 'auditor', 'assistant']).default('student'),
         invitedBy: z.string().optional(),
       }),
     });
     const { container, mutualRepository } = buildContainer(withDefault, {
-      mutualDataProcessor: () => ({ invitedBy: 'teacher-2', extra: 'x' }),
+      data: () => ({ invitedBy: 'teacher-2' }),
       listEntitiesByEntity: listed(),
     });
 
@@ -853,17 +816,15 @@ describe('mutual-processor handler — links the update keeps', () => {
     );
 
     expect(result.batchItemFailures).toEqual([]);
-    // `extra` is dropped, and the default fills `role`, replacing what's stored.
     expect(updatedData(mutualRepository.updateMutual)).toEqual({
-      a: { role: 'student', invitedBy: 'teacher-2' },
-      c: { role: 'student', invitedBy: 'teacher-2' },
+      a: { invitedBy: 'teacher-2' },
+      c: { invitedBy: 'teacher-2' },
     });
   });
 
-  it('writes nothing, and fails the event, when the mutualDataSchema refuses a result', async () => {
+  it('writes nothing, and fails the event, when the mutual refuses a result', async () => {
     const { container, mutualRepository } = buildContainer(roles, {
-      // `role` is required, so leaving it out isn't "keep what's stored".
-      mutualDataProcessor: () => ({ invitedBy: 'teacher-2' }),
+      data: () => ({ role: 'principal' }),
       listEntitiesByEntity: listed(),
     });
 
@@ -875,13 +836,94 @@ describe('mutual-processor handler — links the update keeps', () => {
     expect(mutualRepository.updateMutual).not.toHaveBeenCalled();
   });
 
+  describe('stored as an entity with rules', () => {
+    const asEnrollment = defineMutual({
+      name: 'student-course',
+      between: ['student', 'course'],
+      asEntity: 'enrollment',
+    });
+    const enrollment = defineEntity('enrollment', {
+      fields: { role: z.string(), grade: z.string().optional() },
+      rules: {
+        auditorsHaveNoGrade: {
+          fields: ['role', 'grade'],
+          check: ({ role, grade }) => role !== 'auditor' || !grade,
+          message: "An auditor can't have a grade",
+        },
+      },
+    });
+    const build = (grade?: string) =>
+      buildContainer(asEnrollment, {
+        data: () => ({ role: 'auditor' }),
+        asEntityConfig: enrollment,
+        listEntitiesByEntity: vi.fn().mockResolvedValue({
+          items: [stored('a', { role: 'student', ...(grade && { grade }) })],
+        }),
+      });
+    const lost = new StandardError(
+      StandardErrorCode.MUTUAL_NOT_FOUND,
+      'Mutual not found',
+    );
+
+    it('writes nothing, and fails the event, when a rule of it breaks', async () => {
+      const { container, mutualRepository } = build('B');
+      const result = await handler(container)(buildEvent({ mutualIds: ['a'] }));
+
+      expect(result.batchItemFailures).toHaveLength(1);
+      expect(mutualRepository.updateMutual).not.toHaveBeenCalled();
+    });
+
+    it('writes only while the mutual stays as it was checked', async () => {
+      const { container, mutualRepository } = build();
+      const result = await handler(container)(buildEvent({ mutualIds: ['a'] }));
+
+      expect(result.batchItemFailures).toHaveLength(0);
+      const [, , , , , opts] = mutualRepository.updateMutual.mock.calls[0];
+      expect(opts.ConditionExpression).toContain(
+        '#mutualUpdatedAt = :guardedAt',
+      );
+      expect(opts.ExpressionAttributeValues[':guardedAt']).toEqual({
+        S: '2025-08-01T00:00:00.000Z',
+      });
+    });
+
+    it('checks a mutual changed meanwhile again', async () => {
+      const { container, mutualRepository } = build();
+      mutualRepository.updateMutual.mockRejectedValueOnce(lost);
+      const getMutual = vi.fn().mockResolvedValue({
+        ...stored('a', { role: 'student', grade: 'B' }),
+        mutualUpdatedAt: '2025-09-01T00:00:00.000Z',
+      });
+      Object.assign(mutualRepository, { getMutual });
+      const result = await handler(container)(buildEvent({ mutualIds: ['a'] }));
+
+      expect(getMutual).toHaveBeenCalledTimes(1);
+      expect(mutualRepository.updateMutual).toHaveBeenCalledTimes(1);
+      expect(result.batchItemFailures).toHaveLength(1);
+    });
+
+    it('leaves a mutual written by something newer alone', async () => {
+      const { container, mutualRepository } = build();
+      mutualRepository.updateMutual.mockRejectedValueOnce(lost);
+      Object.assign(mutualRepository, {
+        getMutual: vi.fn().mockResolvedValue({
+          ...stored('a', { role: 'student' }),
+          mutualUpdatedAt: '2026-02-01T00:00:00.000Z',
+        }),
+      });
+      const result = await handler(container)(buildEvent({ mutualIds: ['a'] }));
+
+      expect(result.batchItemFailures).toHaveLength(0);
+      expect(mutualRepository.updateMutual).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('gives the processor each kept link as stored, so it can keep its data', async () => {
-    const mutualDataProcessor = vi.fn(
-      (_ids: string[], current: { mutualData?: { role?: string } }) =>
-        current.mutualData?.role ? current.mutualData : { role: 'student' },
+    const data = vi.fn(({ current }: LinkData) =>
+      current?.role ? current : { role: 'student' },
     );
     const { container, mutualRepository } = buildContainer(roles, {
-      mutualDataProcessor,
+      data,
       listEntitiesByEntity: listed(),
     });
 
@@ -892,17 +934,12 @@ describe('mutual-processor handler — links the update keeps', () => {
     expect(result.batchItemFailures).toEqual([]);
     // Both keep the data they have, so neither is written.
     expect(mutualRepository.updateMutual).not.toHaveBeenCalled();
-    const keptCall = mutualDataProcessor.mock.calls.find(
-      ([, current]) => (current as { entityId: string }).entityId === 'c',
-    );
-    expect(keptCall?.[1]).toMatchObject({
-      entityId: 'c',
-      mutualId: 'm-c',
-      data: { title: 'c' },
-      mutualData: { role: 'auditor', invitedBy: 'teacher-1' },
-      createdAt: '2025-06-01T00:00:00.000Z',
-      updatedAt: '2025-07-01T00:00:00.000Z',
-      mutualUpdatedAt: '2025-08-01T00:00:00.000Z',
+    expect(data).toHaveBeenCalledWith({
+      id: 'c',
+      ids: ['a', 'c', 'd'],
+      current: { role: 'auditor', invitedBy: 'teacher-1' },
+      sent: undefined,
+      context: undefined,
     });
     // The new link starts from nothing, as before.
     expect(mutualRepository.createMutual).toHaveBeenCalledTimes(1);
@@ -910,7 +947,7 @@ describe('mutual-processor handler — links the update keeps', () => {
 
   it('still lets a processor that ignores the stored link recompute it', async () => {
     const { container, mutualRepository } = buildContainer(roles, {
-      mutualDataProcessor: () => ({ role: 'student' }),
+      data: () => ({ role: 'student' }),
       listEntitiesByEntity: listed(),
     });
 
@@ -926,12 +963,10 @@ describe('mutual-processor handler — links the update keeps', () => {
   it.each([
     [
       'a mutual',
-      createMutualConfig({
-        entities: [
-          TestEntity.STUDENT as unknown as EntityType,
-          TestEntity.COURSE as unknown as EntityType,
-        ],
-        mutualDataSchema: z.object({ role: z.string() }),
+      defineMutual({
+        name: 'student-course',
+        between: ['student', 'course'],
+        data: z.object({ role: z.string() }),
       }),
     ],
     ['an asEntity mutual', mutualWithAsEntity],
@@ -939,7 +974,7 @@ describe('mutual-processor handler — links the update keeps', () => {
     'only stamps the kept links of %s that both sides edit, when the field has no processor, even if the schema requires a field',
     async (_name, mutualConfig) => {
       const { container, mutualRepository } = buildContainer(mutualConfig, {
-        noProcessor: true,
+        noData: true,
         bothSides: true,
         listEntitiesByEntity: listed(),
       });
@@ -970,14 +1005,12 @@ describe('mutual-processor handler — links the update keeps', () => {
 
   it('still creates a new link next to the kept ones when the field has no processor', async () => {
     const { container, mutualRepository } = buildContainer(
-      createMutualConfig({
-        entities: [
-          TestEntity.STUDENT as unknown as EntityType,
-          TestEntity.COURSE as unknown as EntityType,
-        ],
-        mutualDataSchema: z.object({ role: z.string() }).partial(),
+      defineMutual({
+        name: 'student-course',
+        between: ['student', 'course'],
+        data: z.object({ role: z.string() }).partial(),
       }),
-      { noProcessor: true, listEntitiesByEntity: listed() },
+      { noData: true, listEntitiesByEntity: listed() },
     );
 
     const result = await handler(container)(
@@ -991,7 +1024,7 @@ describe('mutual-processor handler — links the update keeps', () => {
 
   it('writes only the kept links whose data changes', async () => {
     const { container, mutualRepository } = buildContainer(roles, {
-      mutualDataProcessor: () => ({ role: 'assistant' }),
+      data: () => ({ role: 'assistant' }),
       listEntitiesByEntity: listed(),
     });
 
@@ -1004,9 +1037,9 @@ describe('mutual-processor handler — links the update keeps', () => {
 
   it('writes a link whose stored data the processor edits in place', async () => {
     const { container, mutualRepository } = buildContainer(roles, {
-      mutualDataProcessor: (_ids, current) => {
-        current.mutualData.role = 'student';
-        return current.mutualData;
+      data: ({ current }) => {
+        (current as Record<string, unknown>).role = 'student';
+        return current as Record<string, unknown>;
       },
       listEntitiesByEntity: listed(),
     });
@@ -1122,15 +1155,9 @@ describe('mutual-processor handler — a link removed, then added again', () => 
   }, 60000);
 
   const setUp = (studentId: string) => {
-    const { container } = buildContainer(mutualWithoutAsEntity);
-    const { mutualFields } = container.config.EntityConfig[STUDENT]
-      .mutual as any;
-    // The course has a field for the same relationship.
-    (container.config.EntityConfig[COURSE] as any).mutual = {
-      mutualFields: {
-        studentIds: { ...mutualFields.courseIds, entityType: STUDENT },
-      },
-    };
+    const { container } = buildContainer(mutualWithoutAsEntity, {
+      bothSides: true,
+    });
     Object.assign(container, { mutualRepository: repository });
     const send = async (detail: Partial<EventDetailBody>) => {
       const result = await handler(container)(buildEvent(detail));

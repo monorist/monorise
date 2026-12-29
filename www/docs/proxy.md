@@ -6,7 +6,7 @@ Two layers decide what gets through:
 
 | Layer | Decides | Example |
 |---|---|---|
-| **The key**, checked by Core | What a kind of caller can reach: entity types, fields, relationships, routes | Customers can read orders and update their `notes` |
+| **The key**, checked by Core | What a kind of caller can reach: entity types, fields, mutuals, routes | Customers can read orders and update their `notes` |
 | **Rules**, checked by the proxy | Whose records this user can touch | Alice can only read Alice's orders |
 
 The proxy checks rules before forwarding, so a request a rule refuses never reaches Core.
@@ -115,9 +115,9 @@ import { type ProxyRule, type ProxyRules, allow } from 'monorise/proxy';
 
 type Session = { userId: string };
 
-// Is the user the record, or the relationship's owner?
+// Is the user the record, or the mutual's owner?
 const isMe: ProxyRule<Session> = (op, { session }) =>
-  (op.kind === 'relationship' ? op.byEntityId : op.kind === 'entity' ? op.entityId : undefined) ===
+  (op.kind === 'mutual' ? op.byEntityId : op.kind === 'entity' ? op.entityId : undefined) ===
   session?.userId;
 
 // Is this order related to the user? IDs come from the request: encode them.
@@ -162,18 +162,18 @@ Rules are written against operations, not URLs, so a different request shape can
 | `POST /entity/:type/:id/adjust` | `adjust`, with `adjustments` |
 | `PUT /entity/:type/:id` | `create` and `update` |
 | `DELETE /entity/:type/:id` | `delete` |
-| `/mutual/:by/:byId/:type[/:id]` | relationship `read`, `create`, `update` or `delete`; a `create` that materializes an entity is also that entity's `create`. A listing has its `limit` and `lastKey`, and a `read` with `?latest=true` has `latest: true` |
+| `/mutual/:by/:byId/:type[/:id]` | mutual `read`, `create`, `update` or `delete`; a `create` that materializes an entity is also that entity's `create`. A listing has its `limit` and `lastKey`, and a `read` with `?latest=true` has `latest: true` |
 | `POST /transaction` | each entry as above, each with its `operationIndex` |
 | `/app/...` | a [custom route](#custom-routes) |
 
-- **Relationship fields count as relationships.** Creating a user with `productIds: ['p1']` is a user `create` plus a user→product relationship `create`. Updating them is also a relationship `delete`, since the new list replaces the old one.
-- **Some relationship fields have no `entityId`.** When a field has `toMutualIds`, Core computes the IDs from what the client sends, so the proxy can't know them. One relationship `create` without an `entityId` stands for them all, as it does for a value that isn't a list of IDs. A rule that compares `entityId` refuses it; to allow such a field, decide on `byEntityId`, or check its value in the entity operation's `payload`.
+- **Mutual fields count as mutuals.** Creating a user with `productIds: ['p1']` is a user `create` plus a user→product mutual `create`. Updating them is also a mutual `delete`, since the new list replaces the old one. A mutual's data sent with it is a mutual `update` too, since the mutual may already be there.
+- **A mutual's data is its operation's payload.** With `productIds: [{ id: 'p1', data: { role: 'owner' } }]`, the mutual operation has `entityId: 'p1'` and the data as its `payload`. A value that isn't a list of mutuals stands as one mutual `create` without an `entityId`, so a rule that compares `entityId` refuses it.
 - **An adjust isn't an update.** API keys count it as one, but a rule written for the values an update sets would approve `adjust { credits: -500 }`. So rules see `adjust`, with the amount added to each numeric field: `adjust: (op) => (op.adjustments?.credits ?? 0) >= 0`. A table without an `adjust` rule, or a `'*'`, refuses adjusts.
 - **Conditional writes carry their condition.** An `update` or `adjust` that names a condition (`$condition`, or a transaction entry's `condition`) has its name as `condition`, so a rule can require one: `adjust: (op) => op.condition === 'inStock'`. A condition sent as `{ name, args }` also has `conditionArgs`, as the client sent them: Core checks them against the condition's schema only after the rules run.
-- **An `asEntity` create counts too.** When creating a relationship also creates an entity, through `asEntity` in its mutual config or `?asEntity=`, that entity's `create` rule runs as well. Its `payload` is the relationship's `mutualData`, and `asEntityOf` names the relationship. If the `mutualData` sets that entity's own relationship fields, each is a relationship `create` too. Updates and deletes reach that entity by replication, so only the create is checked.
+- **An `asEntity` create counts too.** When creating a mutual also creates an entity, through `asEntity` in its `defineMutual` or `?asEntity=`, that entity's `create` rule runs as well. Its `payload` is the mutual's `mutualData`, and `asEntityOf` names the mutual. If the `mutualData` sets that entity's own mutual fields, each is a mutual `create` too. Updates and deletes reach that entity by replication, so only the create is checked.
 - **A chain query reads every hop.** `GET /mutual/user/u1/video?chainEntityQuery=course,module` reads user→course, course→module and module→video. Only the first hop has a `byEntityId`. Core reads every hop in full, so none has a `limit` or `lastKey`. `chainEntityQuery` takes at most 10 types, which with the route's own two makes at most 11 hops.
 - **A listing carries its page.** `limit` is the number Core reads, and a value that isn't a number comes through as `NaN`, which fails any comparison (Core refuses anything but a whole number of zero or more with a 400). Without a `limit`, Core returns every match. A `limit` of `0` caps nothing, so it's absent too. A rule that caps a listing should therefore refuse a missing one: `list: (op) => op.limit !== undefined && op.limit <= 50`. A search (`query` on `GET /entity/:type`) returns every match whatever the page, so it has no `limit` or `lastKey`. Its `query` is trimmed, as Core trims it, so a blank one is absent and the listing has its page. A tag listing's `query` is the sort value it matches, and it's absent when the listing sends `start` or `end`, since Core then ignores it.
-- **A relationship read can be a get.** A relationship `read` covers a single get (`GET /mutual/:by/:byId/:type/:id`) as well as a listing, and a get has its `entityId` and no `limit`, so let it through first: `read: (op) => op.entityId !== undefined || (op.limit !== undefined && op.limit <= 50)`. A chain query (`chainEntityQuery`) has no way through that rule: Core reads every hop in full, so each hop's `read` has neither `entityId` nor `limit`, and its first hop looks like an uncapped listing. A rule that caps a relationship's listings therefore also refuses chain queries through it.
+- **A mutual read can be a get.** A mutual `read` covers a single get (`GET /mutual/:by/:byId/:type/:id`) as well as a listing, and a get has its `entityId` and no `limit`, so let it through first: `read: (op) => op.entityId !== undefined || (op.limit !== undefined && op.limit <= 50)`. A chain query (`chainEntityQuery`) has no way through that rule: Core reads every hop in full, so each hop's `read` has neither `entityId` nor `limit`, and its first hop looks like an uncapped listing. A rule that caps a mutual's listings therefore also refuses chain queries through it.
 - **A range is the range Core reads.** An entity listing has `start` and `end` only when both are non-empty and it isn't a search: Core ignores a lone `start` or `end` there and lists as if neither were sent, and a search reads every match. A tag listing can have either one alone, which Core reads as from `start` or up to `end`. So a rule that limits a listing's range should require the ends it relies on.
 - **`lastKey` can't move a read.** Rules can't decode it, and needn't: DynamoDB refuses a `lastKey` from another tag, group, range, `byEntityId` or entity type, so a page can't continue outside the read the rule approved.
 - **One refusal refuses the whole request.** In a transaction, the 403 names the `operationIndex`, as Core's own refusal of an operation does.
@@ -182,14 +182,14 @@ Rules are written against operations, not URLs, so a different request shape can
 
 The most specific match wins:
 
-| | Entity operation | Relationship operation | Custom route |
+| | Entity operation | Mutual operation | Custom route |
 |---|---|---|---|
 | 1 | `rules[type][action]` | `rules[type].mutuals[target][action]` | `routes['POST /app/…']`, then `:param` and `*` patterns |
 | 2 | `rules[type]['*']`, or `rules[type]` as a single rule | `rules[type].mutuals[target]['*']`, then `rules[type].mutuals['*']`, or `rules[type]` as a single rule | `routes['*']` |
 | 3 | `rules['*'][action]`, or `rules['*']` as a single rule | the same | `rules['*']` as a single rule |
 | 4 | Refused | Refused | Refused |
 
-So `rules: { '*': allow }` forwards everything the key allows, and a table without a top-level `'*'` refuses anything it hasn't decided about. An entity's own `'*'` covers its records, not its relationships.
+So `rules: { '*': allow }` forwards everything the key allows, and a table without a top-level `'*'` refuses anything it hasn't decided about. An entity's own `'*'` covers its records, not its mutuals.
 
 In development, a refused operation with no rule also logs the rule to add:
 
@@ -209,7 +209,7 @@ A rule is `(operation, context) => boolean | Response`, or a promise of one.
 - **A rule that throws refuses the request with 500,** and the error is logged. So do `authenticate` and `caller`.
 - **`allow` and `deny`** are rules that always return `true` or `false`.
 
-Rules see the payload before Core validates it, so every payload field is optional. `$condition` and `$where` aren't part of it, since Core doesn't write them as data. An update's `$where`, which Core refuses unless the entity sets `allowLegacyWhere`, is the operation's `where`.
+Rules see the payload before Core validates it, so every payload field is optional. `$condition` isn't part of it, since Core doesn't write it as data.
 
 ### Rules only veto
 
@@ -222,7 +222,7 @@ A rule can refuse an operation but never change it: the proxy forwards exactly t
 
 A rule can't filter a listing row by row: the proxy sees the request, not the records that come back. Whether a kind of caller may list a whole type is the key's [`list` grant](/api-keys).
 
-To show users only their own records, list them through a relationship from something they own, and check the parent's ID. `GET /mutual/user/:userId/order` lists a user's orders, and this rule makes sure the ID is theirs:
+To show users only their own records, list them through a mutual from something they own, and check the parent's ID. `GET /mutual/user/:userId/order` lists a user's orders, and this rule makes sure the ID is theirs:
 
 ```ts
 [Entity.USER]: {
@@ -365,7 +365,7 @@ The proxy forwards only `content-type`, `accept`, `accept-language` and `x-reque
 
 Every response carries `cache-control: private, no-store` unless Core set its own. A response depends on who asked, so a CDN in front of the app must never serve it to the next user of the same URL.
 
-The proxy also answers 400 to a path that a deployed Core would read as another ID or route than your rules checked: one with an encoded `\`, `?`, `#` or control character in a segment, a `%` followed by two hex digits, or a space at its end. API Gateway decodes a path before Core reads it. An `entityId` or `byEntityId` in a body, or an ID listed in a relationship field, is refused in the same way, so a rule can look one up with `core.get`. The proxy can't check other values in a `payload`, such as those of a field with `toMutualIds`, so check those before you put them in a path.
+The proxy also answers 400 to a path that a deployed Core would read as another ID or route than your rules checked: one with an encoded `\`, `?`, `#` or control character in a segment, a `%` followed by two hex digits, or a space at its end. API Gateway decodes a path before Core reads it. An `entityId` or `byEntityId` in a body, or an ID listed in a mutual field, is refused in the same way, so a rule can look one up with `core.get`. The proxy can't check other values in a `payload`, so check those before you put them in a path.
 
 This applies to unique lookups too: a value such as the email `a#b@x.com` can't be looked up by path.
 

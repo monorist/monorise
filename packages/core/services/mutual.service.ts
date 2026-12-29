@@ -1,46 +1,31 @@
 import type { AttributeValue } from '@aws-sdk/client-dynamodb';
-import type {
-  EntitySchemaMap,
-  Entity as EntityType,
-  MutualConfig,
-  createEntityConfig,
-} from '@monorise/base';
+import type { EntitySchemaMap, Entity as EntityType } from '@monorise/base';
 import { ulid } from 'ulid';
-import { z } from 'zod';
 import type { DbUtils } from '../data/DbUtils';
 import { Entity, type EntityRepository } from '../data/Entity';
 import { Mutual, type MutualRepository } from '../data/Mutual';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
+import { debugLog } from '../helpers/debug';
+import type { EntityConfigs } from '../helpers/entity-config';
 import {
   ignoreEventNotSent,
   type publishEvent as publishEventType,
 } from '../helpers/event';
+import { withLinkDefaults } from '../helpers/stored-defaults';
 import { EVENT } from '../types/event';
 import type { EntityServiceLifeCycle } from './entity-service-lifecycle';
+import { assertSentLinks, linkRules } from './link-data';
 import { refreshNewLinks } from './refresh-new-links';
-import { debugLog } from '../helpers/debug';
+import {
+  GUARD_ATTEMPTS,
+  assertChange,
+  guardConflict,
+  planGuardedChange,
+} from './rule-guard';
+import type { WriteAccess } from './write-body';
 
-/**
- * @description Resolves the effective `asEntity` for a `createMutual` call, given the mutual
- * relationship's declarative config (set once via `createMutualConfig({ asEntity })`) and any
- * options passed directly at this call site.
- *
- * Precedence: an explicit call-site `options.asEntity` always overrides the config-level value
- * (nullish-coalescing — a caller that omits `options.asEntity` entirely falls back to the config;
- * a caller that explicitly sets it always wins). This keeps every existing imperative caller that
- * already passes `options.asEntity` completely unaffected by a config also declaring it.
- *
- * `mutualConfig.asEntity` is the full `createEntityConfig(...)` return value (see
- * `MutualConfig.asEntity` in `@monorise/base`) — its `name` field is the entity type identifier
- * (`MonoriseEntityConfig.name: string | T`), not a field literally called `entityType`.
- */
-export function resolveAsEntity<A extends EntityType>(
-  mutualConfig: Pick<MutualConfig, 'asEntity'> | undefined,
-  callOptions: { asEntity?: A } = {},
-): A | undefined {
-  return (callOptions.asEntity ??
-    (mutualConfig?.asEntity?.name as A | undefined)) as A | undefined;
-}
+/** The condition value that marks a mutual's write as guarded. */
+export const LINK_GUARD = ':ruleStamp';
 
 type CreateMutualParams<
   B extends EntityType,
@@ -52,8 +37,9 @@ type CreateMutualParams<
   entityType: T;
   entityId: string;
   mutualPayload?: Record<string, unknown>;
+  access?: WriteAccess;
   options?: {
-    // When set (here, or once on the mutual's own `createMutualConfig`), the mutual is also
+    // When set (here, or by the mutual's `defineMutual`), the mutual is also
     // materialized as a real Entity. That entity is always written SYNCHRONOUSLY, in the same
     // DynamoDB transaction as the mutual itself — there is no asynchronous mode. A failure to
     // write the entity therefore rolls the mutual write back too, rather than leaving an edge
@@ -89,64 +75,42 @@ export const entityInTransactionKey = (
   entityId: string,
 ) => `${entityType}#${entityId}`;
 
+export const readLinkData = async (
+  mutualRepository: MutualRepository,
+  byEntityType: EntityType,
+  byEntityId: string,
+  entityType: string,
+  entityId: string,
+): Promise<Record<string, unknown> | undefined> => {
+  try {
+    const { mutualData } = await mutualRepository.getMutual(
+      byEntityType,
+      byEntityId,
+      entityType as unknown as EntityType,
+      entityId,
+      { consistentRead: true },
+    );
+    return (mutualData ?? {}) as Record<string, unknown>;
+  } catch (err) {
+    if (
+      err instanceof StandardError &&
+      err.code === StandardErrorCode.MUTUAL_IS_UNDEFINED
+    ) {
+      return undefined;
+    }
+    throw err;
+  }
+};
+
 export class MutualService {
   constructor(
-    private EntityConfig: Record<
-      EntityType,
-      ReturnType<typeof createEntityConfig>
-    >,
+    private EntityConfig: EntityConfigs,
     private entityRepository: EntityRepository,
     private mutualRepository: MutualRepository,
     private publishEvent: typeof publishEventType,
     private ddbUtils: DbUtils,
     private entityServiceLifeCycle: EntityServiceLifeCycle,
   ) {}
-
-  /**
-   * @description Resolves the full `MutualConfig` (not just its `mutualDataSchema`) declared on
-   * either side's `mutualFields` for a given entity pair — bidirectional, same lookup
-   * `getMutualDataSchema` used inline before being generalized into this shared helper. Used both
-   * to resolve the data schema and to resolve `asEntity`.
-   *
-   * Matches by entity-pair only, not by which specific `fieldKey` a caller meant — safe because
-   * `packages/cli/commands/utils/generate.ts`'s `monorise build` step already rejects two
-   * DIFFERENT `MutualConfig` object instances declared for the same unordered entity-type pair
-   * anywhere in the whole config tree ("Conflicting mutual configs for entity pair..."), so any
-   * config that reaches runtime here has at most one distinct config per pair regardless of how
-   * many `fieldKey`s reference it. A build that hasn't run `monorise build` (or a hand-assembled
-   * `EntityConfig` bypassing it) isn't protected by this — see that check's own comment.
-   */
-  private getMutualFieldConfig(
-    byEntityType: EntityType,
-    entityType: EntityType,
-  ): MutualConfig | undefined {
-    // Check byEntityType → entityType direction first, then reverse
-    for (const [from, to] of [
-      [byEntityType, entityType],
-      [entityType, byEntityType],
-    ]) {
-      const mutualFields = this.EntityConfig[from]?.mutual?.mutualFields;
-      if (!mutualFields) continue;
-
-      for (const config of Object.values(mutualFields)) {
-        // Checks the whole `config.mutual` object (not `config.mutual?.mutualDataSchema`, as
-        // this used to) because this helper now also needs to resolve `asEntity`, not just the
-        // data schema. This is a safe loosening, not a behavior change in practice: by the time
-        // a `MutualConfig` reaches here, `mutualDataSchema` is always populated — either
-        // authored directly, or derived from `asEntity.finalSchema` by `createMutualConfig` — so
-        // every config this used to match (truthy schema) is still matched, and no additional
-        // ones are.
-        if (config.entityType === to && config.mutual) {
-          return config.mutual;
-        }
-      }
-    }
-    return undefined;
-  }
-
-  private getMutualDataSchema(byEntityType: EntityType, entityType: EntityType) {
-    return this.getMutualFieldConfig(byEntityType, entityType)?.mutualDataSchema;
-  }
 
   /**
    * @description Everything `createMutual` does before it writes: validates the payload, reads
@@ -166,6 +130,7 @@ export class MutualService {
     entityType,
     entityId,
     mutualPayload,
+    access = 'server',
     options = {},
   }: CreateMutualParams<B, T, A>) => {
     const {
@@ -178,23 +143,13 @@ export class MutualService {
       entitiesInTransaction,
     } = options;
 
-    // Config-level `asEntity` (declared once via `createMutualConfig({ asEntity })`) is the
-    // default; an explicit call-site `options.asEntity` always wins — see `resolveAsEntity`.
-    const mutualFieldConfig = this.getMutualFieldConfig(byEntityType, entityType);
-    const asEntity = resolveAsEntity(mutualFieldConfig, options);
-
-    // `mutualFieldConfig.asEntity` here is the CONFIG-declared asEntity target (from
-    // `createMutualConfig`), used only to find the storage schema below — NOT the resolved
-    // `asEntity` from `resolveAsEntity` above, which may have been overridden by
-    // `options.asEntity` to a different entity type with no config of its own to read a schema
-    // from. When a call site overrides `asEntity` without also being able to supply its own
-    // storage schema, this falls back to the full `mutualDataSchema` below (unchanged, prior
-    // behavior) rather than guessing at a schema for an entity type it knows nothing about.
-    const asEntityStorageSchema =
-      asEntity && mutualFieldConfig?.asEntity?.name === asEntity
-        ? (mutualFieldConfig.asEntity.createSchema ??
-            mutualFieldConfig.asEntity.baseSchema)
-        : undefined;
+    const rules = linkRules(
+      this.EntityConfig,
+      byEntityType,
+      entityType,
+      options.asEntity,
+    );
+    const asEntity = rules.asEntity?.name as unknown as A | undefined;
 
     const errorContext: Record<string, unknown> = {
       arguments: {
@@ -216,22 +171,23 @@ export class MutualService {
       options,
     });
 
-    // `asEntityStorageSchema` (createSchema ?? baseSchema), when this is an `asEntity` mutual,
-    // deliberately replaces the finalSchema-derived `mutualDataSchema` for what gets PARSED AND
-    // STORED here — not just for narrowing an already-full payload after the fact. Parsing
-    // against `asEntityStorageSchema` directly both validates (enforces the target entity's own
-    // required `createSchema` fields) and strips (drops the target entity's own further
-    // `mutualFields` keys, e.g. `courseIds`) in the same step, so `mutual.mutualData` and the
-    // synthetic entity's `data` never end up storing values that belong to a DIFFERENT entity's
-    // relationships — see `createMutualConfig`'s own comment on why `mutualDataSchema` itself
-    // stays as `finalSchema` (still used below via `getMutualFieldConfig`/hook-wiring paths).
-    const mutualDataSchema = this.getMutualDataSchema(byEntityType, entityType);
-    const schema =
-      asEntityStorageSchema ?? mutualDataSchema ?? z.record(z.string(), z.any());
-    debugLog('[MONORISE_DEBUG] createMutual schema resolved');
-
-    const parsedMutualPayload = schema.parse(mutualPayload);
-    debugLog('[MONORISE_DEBUG] createMutual payload parsed:', parsedMutualPayload);
+    const { data: parsedMutualPayload, relations } = rules.parseNew(
+      mutualPayload,
+      access,
+    );
+    if (rules.asEntity) {
+      await assertSentLinks(
+        this.EntityConfig,
+        rules.asEntity.name,
+        relations,
+        'create',
+        access,
+      );
+    }
+    debugLog(
+      '[MONORISE_DEBUG] createMutual payload parsed:',
+      parsedMutualPayload,
+    );
 
     debugLog('[MONORISE_DEBUG] createMutual fetching entities...');
     // The link keeps each entity's createdAt as read here. A lagging read can
@@ -246,7 +202,7 @@ export class MutualService {
       createdAt?: string;
     }> =>
       entitiesInTransaction?.get(entityInTransactionKey(type, id)) ??
-      this.entityRepository.getEntity(type, id);
+      this.entityRepository.getEntity(type, id, { raw: true });
     const [byEntity, linkedEntity] = await Promise.all([
       readEntity(byEntityType, byEntityId),
       readEntity(entityType, entityId),
@@ -342,7 +298,7 @@ export class MutualService {
     const transactItems = [...mutualTransactions, ...entityTransactions];
     errorContext.createTransactItems = transactItems;
 
-    return { mutual, entity, transactItems, parsedMutualPayload };
+    return { mutual, entity, relations, transactItems, parsedMutualPayload };
   };
 
   /** Brings links just written up to date; see refreshNewLinks. */
@@ -368,14 +324,9 @@ export class MutualService {
   >(
     params: CreateMutualParams<B, T, A>,
   ) => {
-    const {
-      byEntityType,
-      byEntityId,
-      entityType,
-      entityId,
-      mutualPayload,
-    } = params;
-    const { mutual, entity, transactItems, parsedMutualPayload } =
+    const { byEntityType, byEntityId, entityType, entityId, mutualPayload } =
+      params;
+    const { mutual, entity, relations, transactItems, parsedMutualPayload } =
       await this.prepareCreateMutual(params);
 
     debugLog('[MONORISE_DEBUG] createMutual executing transaction:', {
@@ -400,11 +351,8 @@ export class MutualService {
       }
     }
 
-    // duplicated behaviour from entityService.createEntity after write success.
-    // `mutualPayload` (raw, unnarrowed) — NOT `parsedMutualPayload`/`mutual.mutualData`, which
-    // are deliberately storage-narrowed above. The hook parses what it's given with
-    // `effectiveMutualSchema` to wire the synthetic entity's OWN further `mutualFields`, so the
-    // narrowed value would silently drop that wiring.
+    // As entityService.createEntity after its write: the mutual fields of the
+    // entity the mutual is also stored as.
     //
     // The mutual is saved, so MUTUAL_CREATED is sent even when the hook fails
     // (say, a relationship event of the projection wasn't sent). An event that
@@ -422,14 +370,16 @@ export class MutualService {
       parsedMutualPayload,
       publishedAt: new Date().toISOString(),
     };
-    if (removed) return { mutual, eventPayload };
+    // As a read returns it; what's stored has no defaults filled in.
+    const created = withLinkDefaults(
+      this.EntityConfig,
+      Object.assign(Object.create(Object.getPrototypeOf(mutual)), mutual),
+    ) as typeof mutual;
+    if (removed) return { mutual: created, eventPayload };
 
     const [afterCreate] = await Promise.allSettled([
       entity
-        ? this.entityServiceLifeCycle.afterCreateEntityHook(
-            entity,
-            mutualPayload,
-          )
+        ? this.entityServiceLifeCycle.afterCreateEntityHook(entity, relations)
         : undefined,
     ]);
 
@@ -441,34 +391,78 @@ export class MutualService {
     ];
 
     await Promise.all(eventPromises).catch(ignoreEventNotSent);
-    if (afterCreate.status === 'rejected') ignoreEventNotSent(afterCreate.reason);
+    if (afterCreate.status === 'rejected')
+      ignoreEventNotSent(afterCreate.reason);
     debugLog('[MONORISE_DEBUG] createMutual service complete');
 
-    return { mutual, eventPayload };
+    return { mutual: created, eventPayload };
   };
 
-  // Same `asEntity`-aware narrowing as `createMutual` — an update to an `asEntity` mutual must
-  // not re-introduce the target entity's own further `mutualFields` keys into stored
-  // `mutualData` any more than the initial create does (see `createMutual`'s own comment).
-  // Shared by `updateMutual` and `prepareUpdateMutual` so both validate a patch identically.
-  private getMutualUpdateSchema(
-    byEntityType: EntityType,
-    entityType: EntityType,
-  ) {
-    const mutualFieldConfig = this.getMutualFieldConfig(
-      byEntityType,
-      entityType,
+  /**
+   * Checks a change to a mutual's data. When the mutual is also stored as an
+   * entity and the change touches that entity's rules, they're checked on the
+   * stored mutual, and the write must hold only while the mutual stays as read.
+   */
+  private checkLinkPatch = async (
+    pair: {
+      byEntityType: EntityType;
+      byEntityId: string;
+      entityType: EntityType;
+      entityId: string;
+    },
+    mutualPayload: Record<string, unknown>,
+    access: WriteAccess,
+    maxObjectUpdateLevel?: number,
+  ) => {
+    const { asEntity, parsePatch } = linkRules(
+      this.EntityConfig,
+      pair.byEntityType,
+      pair.entityType,
     );
-    const asEntityStorageSchema = mutualFieldConfig?.asEntity
-      ? (mutualFieldConfig.asEntity.createSchema ??
-        mutualFieldConfig.asEntity.baseSchema)
-      : undefined;
-    return (
-      asEntityStorageSchema ??
-      mutualFieldConfig?.mutualDataSchema ??
-      z.record(z.string(), z.any())
-    );
-  }
+    const data = parsePatch(mutualPayload, access);
+    if (!asEntity) return { data };
+    if (maxObjectUpdateLevel && Object.keys(asEntity.rules).length) {
+      // The rules are checked on the values as sent, not merged deeper.
+      throw new StandardError(
+        StandardErrorCode.INVALID_MUTUAL,
+        `'maxObjectUpdateLevel' can't be used on a mutual stored as '${asEntity.name}', which has rules: send the whole value`,
+      );
+    }
+
+    const change = planGuardedChange(asEntity, 'update', data, {
+      allowImmutable: access === 'server',
+    });
+    if (!change.needs.length) {
+      assertChange(change);
+      return { data };
+    }
+    const link = await this.getMutual({ ...pair, consistentRead: true });
+    assertChange(change, link.mutualData as Record<string, unknown>);
+    return {
+      data,
+      guard: link.mutualUpdatedAt
+        ? {
+            ConditionExpression: `attribute_exists(PK) AND #mutualUpdatedAt = ${LINK_GUARD}`,
+            ExpressionAttributeNames: { '#mutualUpdatedAt': 'mutualUpdatedAt' },
+            ExpressionAttributeValues: {
+              [LINK_GUARD]: { S: link.mutualUpdatedAt },
+            },
+          }
+        : undefined,
+    };
+  };
+
+  /** The stored data of an entity's link to another, or undefined for none. */
+  readLinkData =
+    (byEntityType: EntityType, byEntityId: string) =>
+    (entityType: string, entityId: string) =>
+      readLinkData(
+        this.mutualRepository,
+        byEntityType,
+        byEntityId,
+        entityType,
+        entityId,
+      );
 
   /**
    * @description Reads the live mutual for a pair, with its stored `data` and `mutualData` —
@@ -508,6 +502,7 @@ export class MutualService {
     entityType,
     entityId,
     mutualPayload,
+    access = 'server',
     options,
   }: {
     byEntityType: EntityType;
@@ -515,14 +510,16 @@ export class MutualService {
     entityType: EntityType;
     entityId: string;
     mutualPayload: Record<string, unknown>;
+    access?: WriteAccess;
     options?: { maxObjectUpdateLevel?: number };
   }) => {
-    const parsedMutualPayload = this.getMutualUpdateSchema(
-      byEntityType,
-      entityType,
-    ).parse(mutualPayload) as Record<string, unknown>;
-
     try {
+      const { data: parsedMutualPayload, guard } = await this.checkLinkPatch(
+        { byEntityType, byEntityId, entityType, entityId },
+        mutualPayload,
+        access,
+        options?.maxObjectUpdateLevel,
+      );
       const { mutual, TransactItems } =
         await this.mutualRepository.prepareUpdateMutual(
           byEntityType,
@@ -530,7 +527,7 @@ export class MutualService {
           entityType,
           entityId,
           { mutualData: parsedMutualPayload },
-          options,
+          { ...options, ...guard },
         );
       return { mutual, TransactItems, parsedMutualPayload };
     } catch (err) {
@@ -559,6 +556,7 @@ export class MutualService {
     entityType,
     entityId,
     mutualPayload,
+    access = 'server',
     options,
   }: {
     byEntityType: B;
@@ -566,6 +564,7 @@ export class MutualService {
     entityType: T;
     entityId: string;
     mutualPayload: M;
+    access?: WriteAccess;
     options?: {
       maxObjectUpdateLevel?: number;
       returnUpdatedValue?: boolean;
@@ -580,39 +579,56 @@ export class MutualService {
       options,
     });
 
-    const schema = this.getMutualUpdateSchema(byEntityType, entityType);
-    debugLog('[MONORISE_DEBUG] updateMutual schema resolved');
-
-    const parsedMutualPayload = schema.parse(mutualPayload);
-    debugLog('[MONORISE_DEBUG] updateMutual payload parsed:', parsedMutualPayload);
-
-    debugLog('[MONORISE_DEBUG] updateMutual calling repository...');
-    // As prepareUpdateMutual: no live link answers MUTUAL_NOT_FOUND, as a
-    // delete does. Mapped here, not in the repository: the mutual processor
-    // retries a link its eventually consistent read hasn't seen yet.
-    const mutual = await this.mutualRepository
-      .updateMutual(
-        byEntityType,
-        byEntityId,
-        entityType,
-        entityId,
-        { mutualData: parsedMutualPayload },
-        options,
-      )
-      .catch((err) => {
+    const pair = { byEntityType, byEntityId, entityType, entityId };
+    let parsedMutualPayload: Record<string, unknown> = {};
+    const write = async (attempt = 1) => {
+      const { data, guard } = await this.checkLinkPatch(
+        pair,
+        mutualPayload,
+        access,
+        options?.maxObjectUpdateLevel,
+      );
+      parsedMutualPayload = data;
+      try {
+        return await this.mutualRepository.updateMutual(
+          byEntityType,
+          byEntityId,
+          entityType,
+          entityId,
+          { mutualData: data },
+          { ...options, ...guard },
+        );
+      } catch (err) {
+        // The mutual changed since it was read, or is gone, which the next read
+        // tells.
         if (
-          err instanceof StandardError &&
-          err.code === StandardErrorCode.MUTUAL_IS_UNDEFINED
+          !guard ||
+          !(err instanceof StandardError) ||
+          err.code !== StandardErrorCode.MUTUAL_NOT_FOUND
         ) {
-          throw new StandardError(
-            StandardErrorCode.MUTUAL_NOT_FOUND,
-            'Mutual not found',
-            err,
-            { byEntityType, byEntityId, entityType, entityId },
-          );
+          throw err;
         }
-        throw err;
-      });
+        if (attempt === GUARD_ATTEMPTS) throw guardConflict(err);
+        return write(attempt + 1);
+      }
+    };
+    // As prepareUpdateMutual: no live mutual answers MUTUAL_NOT_FOUND, as a
+    // delete does. Mapped here, not in the repository: the mutual processor
+    // retries a mutual its eventually consistent read hasn't seen yet.
+    const mutual = await write().catch((err) => {
+      if (
+        err instanceof StandardError &&
+        err.code === StandardErrorCode.MUTUAL_IS_UNDEFINED
+      ) {
+        throw new StandardError(
+          StandardErrorCode.MUTUAL_NOT_FOUND,
+          'Mutual not found',
+          err,
+          pair,
+        );
+      }
+      throw err;
+    });
     debugLog('[MONORISE_DEBUG] updateMutual repository result:', {
       hasMutual: !!mutual,
       mutualId: mutual?.mutualId,

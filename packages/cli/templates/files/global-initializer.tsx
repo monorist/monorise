@@ -1,12 +1,12 @@
 'use client';
 
-import type { Entity, MonoriseEntityConfig } from 'monorise/base';
+import type { AnyEntity, Entity } from 'monorise/base';
 import Monorise from 'monorise/react';
 import { EntityConfig } from '#/monorise';
 
 Monorise.config({
   modals: {},
-  entityConfig: EntityConfig as Record<Entity, MonoriseEntityConfig>,
+  entityConfig: EntityConfig as Record<Entity, AnyEntity>,
 });
 
 const GlobalInitializer = () => {

@@ -9,8 +9,13 @@ import {
   vi,
 } from 'vitest';
 import { z } from 'zod';
-import { type Entity as EntityType, createEntityConfig } from '../../../base';
+import {
+  type Entity as EntityType,
+  createEntityConfig,
+  defineEntity,
+} from '../../../base';
 import { StandardError, StandardErrorCode } from '../../errors/standard-error';
+import type { EntityConfigs } from '../../helpers/entity-config';
 import {
   createDynamoDbClient,
   createTestTable,
@@ -33,45 +38,37 @@ const ENDS_AT_SECONDS = Math.floor(Date.parse(ENDS_AT) / 1000);
 const LATER_ENDS_AT = '2032-01-01T00:00:00.000Z';
 
 const EntityConfig = {
-  ticket: createEntityConfig({
-    name: 'ticket',
+  ticket: defineEntity('ticket', {
     displayName: 'Ticket',
-    baseSchema: z
-      .object({
-        code: z.string(),
-        email: z.string(),
-        endsAt: z.string(),
-        graceSeconds: z.number(),
-        status: z.string(),
-      })
-      .partial(),
-    uniqueFields: ['code'],
+    fields: {
+      code: z.string().optional(),
+      email: z.string().optional(),
+      endsAt: z.string().optional(),
+      graceSeconds: z.number().optional(),
+      status: z.string().optional(),
+    },
+    unique: ['code'],
+    // Reads two fields, so an update that sends one of them only gets the
+    // right expiry from the stored data merged with the change. An open
+    // ticket returns undefined: no expiry on create, and on update the
+    // stored expiry is left as it is.
+    ttl: ({ data }) =>
+      data.status === 'open' || typeof data.endsAt !== 'string'
+        ? undefined
+        : Math.floor(Date.parse(data.endsAt) / 1000) + (data.graceSeconds ?? 0),
     updateConditions: {
       notClosed: (_data) => ({ status: { $ne: 'closed' } }),
     },
-    ttl: {
-      // Reads two fields, so an update that sends one of them only gets the
-      // right expiry from the stored data merged with the change. An open
-      // ticket returns undefined: no expiry on create, and on update the
-      // stored expiry is left as it is.
-      processor: ({ data }) =>
-        data.status === 'open' || typeof data.endsAt !== 'string'
-          ? undefined
-          : Math.floor(Date.parse(data.endsAt) / 1000) +
-            (data.graceSeconds ?? 0),
-    },
   }),
-  note: createEntityConfig({
-    name: 'note',
+  note: defineEntity('note', {
     displayName: 'Note',
-    baseSchema: z.object({ title: z.string(), ref: z.string() }).partial(),
-    uniqueFields: ['ref'],
+    fields: {
+      title: z.string().optional(),
+      ref: z.string().optional(),
+    },
+    unique: ['ref'],
   }),
-} as unknown as Record<EntityType, ReturnType<typeof createEntityConfig>>;
-// The ticket's ttl config, the object the repository reads its processor from.
-const ticketTtl = EntityConfig[TICKET].ttl as NonNullable<
-  ReturnType<typeof createEntityConfig>['ttl']
->;
+} as unknown as EntityConfigs;
 
 const TABLE_NAME = getTableName();
 const dynamodbClient = createDynamoDbClient();
@@ -276,7 +273,7 @@ describe('ttl.processor in a transaction', () => {
       ] as never);
 
       expect(readsBeforeCommit).toEqual([
-        [TICKET, id, { consistentRead: true }],
+        [TICKET, id, { consistentRead: true, raw: true }],
       ]);
       expect(await mainExpiresAt(id)).toBe(ENDS_AT_SECONDS + 120);
     });
@@ -309,7 +306,7 @@ describe('ttl.processor in a transaction', () => {
     });
 
     it('refuses an entity that isn’t there with TRANSACTION_FAILED, without calling the processor', async () => {
-      const processor = vi.spyOn(ticketTtl, 'processor');
+      const processor = vi.spyOn(EntityConfig[TICKET], 'ttl');
 
       const error = await container.transactionService
         .executeTransaction([

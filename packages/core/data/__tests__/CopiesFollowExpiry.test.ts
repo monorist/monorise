@@ -1,7 +1,7 @@
 import type { AttributeValue } from '@aws-sdk/client-dynamodb';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { createEntityConfig } from '../../../base';
+import { defineEntity } from '../../../base';
 import type { Entity as EntityType } from '../../../base';
 import {
   createDynamoDbClient,
@@ -22,34 +22,27 @@ const DAY = 24 * 60 * 60;
 const EXPIRING = 'pass' as unknown as EntityType;
 const LASTING = 'card' as unknown as EntityType;
 
-const baseSchema = z
-  .object({
-    name: z.string(),
-    handle: z.string(),
-    email: z.string(),
-    expiresOn: z.number(),
-  })
-  .partial();
 const shared = {
-  baseSchema,
-  uniqueFields: ['handle'],
-  search: { fields: [{ field: 'name' }] },
+  fields: {
+    name: z.string().optional(),
+    handle: z.string().optional(),
+    email: z.string().optional(),
+    expiresOn: z.number().optional(),
+  },
+  unique: ['handle'] as const,
+  search: ['name'] as const,
 };
 const entityConfig = {
-  [EXPIRING]: createEntityConfig({
-    name: EXPIRING,
+  [EXPIRING]: defineEntity('expiring', {
     displayName: 'Expiring',
     ...shared,
-    ttl: {
-      // An expiry the data names, or a day after each write.
-      processor: (entity) =>
-        typeof entity.data.expiresOn === 'number'
-          ? entity.data.expiresOn
-          : Math.floor(Date.parse(entity.updatedAt) / 1000) + DAY,
-    },
+    // An expiry the data names, or a day after each write.
+    ttl: (entity) =>
+      typeof entity.data.expiresOn === 'number'
+        ? entity.data.expiresOn
+        : Math.floor(Date.parse(entity.updatedAt) / 1000) + DAY,
   }),
-  [LASTING]: createEntityConfig({
-    name: LASTING,
+  [LASTING]: defineEntity('lasting', {
     displayName: 'Lasting',
     ...shared,
   }),

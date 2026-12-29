@@ -3,6 +3,7 @@ import httpStatus from 'http-status';
 import { StandardError, StandardErrorCode } from '../../errors/standard-error';
 import { flattenZodError, isZodError } from '../../errors/zod-error';
 import type { TransactionService } from '../../services/transaction.service';
+import { writeAccessOf } from '../../helpers/write-access';
 import { jsonBody } from '../json-body';
 
 export class ExecuteTransactionController {
@@ -23,6 +24,7 @@ export class ExecuteTransactionController {
 
       const result = await this.transactionService.executeTransaction(
         body.operations,
+        { access: writeAccessOf(c) },
       );
 
       c.status(httpStatus.OK);

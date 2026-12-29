@@ -6,6 +6,7 @@ import { flattenZodError, isZodError } from '../../errors/zod-error';
 import type { EntityService } from '../../services/entity.service';
 import { isNamedCondition } from '../../services/resolve-condition';
 import { forLog } from '../../helpers/debug';
+import { writeAccessOf } from '../../helpers/write-access';
 import { jsonBody } from '../json-body';
 
 export class AdjustEntityController {
@@ -45,6 +46,7 @@ export class AdjustEntityController {
         entityId,
         adjustments,
         condition,
+        access: writeAccessOf(c),
       });
 
       c.status(httpStatus.OK);
@@ -61,9 +63,18 @@ export class AdjustEntityController {
 
       if (
         err instanceof StandardError &&
-        err.code === StandardErrorCode.ENTITY_IS_UNDEFINED
+        (err.code === StandardErrorCode.ENTITY_IS_UNDEFINED ||
+          err.code === StandardErrorCode.ENTITY_NOT_FOUND)
       ) {
         c.status(httpStatus.NOT_FOUND);
+        return c.json({ ...err.toJSON() });
+      }
+
+      if (
+        err instanceof StandardError &&
+        err.code === StandardErrorCode.TRANSACTION_CONFLICT
+      ) {
+        c.status(httpStatus.CONFLICT);
         return c.json({ ...err.toJSON() });
       }
 

@@ -1,44 +1,32 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { z } from 'zod';
-import { z as z4 } from 'zod/v4';
+import { defineEntity, defineMutual, mutual } from '@monorise/base';
+import * as z from 'zod';
 import { entityMetadata } from './metadata';
 
 test('entityMetadata describes searchable fields and builds a required create template', () => {
-  const metadata = entityMetadata({
-    name: 'user',
-    displayName: 'User',
-    baseSchema: z
-      .object({
+  const membership = defineMutual({
+    name: 'team-membership',
+    between: ['user', 'team'],
+    data: z.object({
+      role: z.enum(['owner', 'member']),
+      invitedBy: z.string().optional(),
+    }),
+  });
+  const metadata = entityMetadata(
+    defineEntity('user', {
+      displayName: 'User',
+      fields: {
         displayName: z.string().min(1),
         email: z.string().email(),
-        nickname: z.string(),
-      })
-      .partial(),
-    createSchema: z.object({
-      displayName: z.string().min(1),
-      email: z.string().email(),
-    }),
-    effectiveMutualSchema: z.object({
-      teamIds: z.array(z.string()),
-    }),
-    mutual: {
-      mutualFields: {
-        teamIds: {
-          entityType: 'team',
-          mutual: {
-            mutualDataSchema: z.object({
-              role: z.enum(['owner', 'member']),
-              invitedBy: z.string().optional(),
-            }),
-          },
-        },
+        nickname: z.string().optional(),
       },
-    },
-    tags: [{ name: 'active' }],
-    searchableFields: ['displayName', 'email'],
-    uniqueFields: ['email'],
-  });
+      mutuals: { teamIds: mutual(membership, { required: true }) },
+      tags: { active: () => [{}] },
+      search: { fields: ['displayName', 'email'] },
+      unique: ['email'],
+    }),
+  );
 
   assert.equal(metadata.name, 'user');
   assert.equal(metadata.displayName, 'User');
@@ -118,23 +106,28 @@ test('entityMetadata describes searchable fields and builds a required create te
 });
 
 test('entityMetadata supports indexed search and enum values', () => {
-  const metadata = entityMetadata({
-    name: 'order',
-    baseSchema: z.object({
-      status: z.enum(['draft', 'paid']),
-      publishedAt: z.string().datetime().optional(),
-      dueDate: z.string().date().optional(),
-      format: z.string().optional(),
-      organisationName: z.string().optional(),
-      firstName: z.string().optional(),
-      playerName: z.string().optional(),
-      contactPhone: z.string().optional(),
+  const metadata = entityMetadata(
+    defineEntity('order', {
+      displayName: 'Order',
+      fields: {
+        status: z.enum(['draft', 'paid']),
+        publishedAt: z.iso.datetime().optional(),
+        dueDate: z.iso.date().optional(),
+        format: z.string().optional(),
+        organisationName: z.string().optional(),
+        firstName: z.string().optional(),
+        playerName: z.string().optional(),
+        contactPhone: z.string().optional(),
+        labels: z.string().array().optional(),
+      },
+      search: { fields: ['status'] },
     }),
-    search: {
-      fields: [{ field: 'status' }],
-    },
-  });
+  );
 
+  assert.equal(
+    metadata.fields.find(({ name }) => name === 'labels')?.type,
+    'string[]',
+  );
   assert.equal(metadata.searchable, true);
   assert.deepEqual(metadata.tags, []);
   assert.deepEqual(metadata.mutuals, []);
@@ -180,14 +173,36 @@ test('entityMetadata supports indexed search and enum values', () => {
   );
 });
 
-test('entityMetadata reads through a Zod 4 wrapper', () => {
-  const describe = (role: unknown) =>
-    entityMetadata({
-      name: 'user',
-      displayName: 'User',
-      baseSchema: z4.object({ role: role as z4.ZodType }),
-    } as never);
-  const role = z4.enum(['owner', 'member']);
+test('entityMetadata reads through a wrapper', () => {
+  const describe = (role: z.ZodType) =>
+    entityMetadata(
+      defineEntity('user', { displayName: 'User', fields: { role } }),
+    );
+  const role = z.enum(['owner', 'member']);
 
-  assert.deepEqual(describe(z4.lazy(() => role)), describe(role));
+  assert.deepEqual(describe(z.lazy(() => role)), describe(role));
+});
+
+test("entityMetadata describes a mutual stored as an entity by that entity's fields", () => {
+  const link = defineMutual({
+    name: 'enrollment-mutual',
+    between: ['student', 'course'],
+    asEntity: 'enrollment',
+  });
+  const student = defineEntity('student', {
+    displayName: 'Student',
+    fields: {},
+    mutuals: { courseIds: mutual(link) },
+  });
+  const enrollment = defineEntity('enrollment', {
+    displayName: 'Enrollment',
+    fields: { grade: z.number() },
+  });
+
+  const [described] = entityMetadata(student, { student, enrollment }).mutuals;
+  assert.equal(described.asEntity, 'enrollment');
+  assert.deepEqual(
+    described.dataFields.map(({ name }) => name),
+    ['grade'],
+  );
 });

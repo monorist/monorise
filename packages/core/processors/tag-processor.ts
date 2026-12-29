@@ -1,4 +1,9 @@
-import type { CreatedEntity, Entity as EntityType } from '@monorise/base';
+import type {
+  Entity as EntityType,
+  Fields,
+  StoredEntity,
+  TagFn,
+} from '@monorise/base';
 import type { Context, SQSBatchItemFailure } from 'aws-lambda';
 import type { Entity } from '../data/Entity';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
@@ -10,6 +15,7 @@ import {
 } from '../helpers/event';
 import type { DependencyContainer } from '../services/DependencyContainer';
 import type { Tag } from '../types/entity.type';
+import { withDefaults } from '../helpers/stored-defaults';
 import { forLog, jsonForLog } from '../helpers/debug';
 
 export type EventDetailBody = {
@@ -167,9 +173,11 @@ export const handler =
       errorContext.body = body;
 
       try {
-        const tagConfigs = container.config.EntityConfig[entityType]?.tags;
+        const tags = Object.entries(
+          container.config.EntityConfig[entityType]?.tags ?? {},
+        ) as [string, TagFn][];
 
-        if (!tagConfigs || !tagConfigs.length) {
+        if (!tags.length) {
           // skip if entity has no tag configs
           continue;
         }
@@ -216,7 +224,10 @@ export const handler =
         // Only acknowledge a missing entity after reading its canonical row.
         const readEntity = () =>
           container.entityRepository
-            .getEntity(entityType, entityId, { consistentRead: true })
+            .getEntity(entityType, entityId, {
+              consistentRead: true,
+              raw: true,
+            })
             .catch((err: unknown) => {
               if (
                 err instanceof StandardError &&
@@ -233,7 +244,7 @@ export const handler =
           errorContext.entity = entity;
 
           const added: (Tag & { tagName: string })[] = [];
-          for (const { name, processor } of tagConfigs) {
+          for (const [name, tagsOf] of tags) {
             errorContext.tagName = name;
             const existingTags = await tagRepository.getExistingTags({
               entityType,
@@ -242,8 +253,12 @@ export const handler =
             });
             errorContext.existingTags = existingTags;
 
-            const newTags = await processor(
-              entity as unknown as CreatedEntity<EntityType>,
+            const newTags = await tagsOf(
+              withDefaults(container.config.EntityConfig, {
+                ...entity.toJSON(),
+                entityType,
+                data: entity.data,
+              }) as unknown as StoredEntity<Fields>,
             );
             errorContext.newTags = newTags;
 

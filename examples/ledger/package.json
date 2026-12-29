@@ -11,9 +11,9 @@
     "services/*"
   ],
   "dependencies": {
-    "monorise": "^0.1.0",
+    "monorise": "^2.0.0-dev.25",
     "sst": "3.17.38",
-    "zod": "^3.25.67"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "typescript": "^5"

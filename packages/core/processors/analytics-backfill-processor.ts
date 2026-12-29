@@ -10,7 +10,7 @@ import { FirehoseClient, PutRecordBatchCommand } from '@aws-sdk/client-firehose'
 import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
 import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
-import type { Entity as EntityType, createEntityConfig } from '@monorise/base';
+import type { EntityConfigs } from '../helpers/entity-config';
 import { setTimeout } from 'node:timers/promises';
 import { gunzipSync } from 'node:zlib';
 import {
@@ -28,7 +28,7 @@ const firehose = new FirehoseClient();
 const lambda = new LambdaClient();
 const s3 = new S3Client();
 
-type Config = Record<EntityType, ReturnType<typeof createEntityConfig>>;
+type Config = EntityConfigs;
 
 type S3ExportEvent = {
   Records: { s3: { bucket: { name: string }; object: { key: string } } }[];

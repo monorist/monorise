@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { type Entity as EntityType, createEntityConfig } from '../../../base';
+import { type Entity as EntityType, defineEntity } from '../../../base';
+import type { EntityConfigs } from '../../helpers/entity-config';
 import { TransactionService } from '../transaction.service';
 
 // The LocalStack coverage for createMutual / deleteMutual lives in
@@ -8,17 +9,19 @@ import { TransactionService } from '../transaction.service';
 // can't easily reach: the asEntity post-commit hook's ordering, and a
 // TransactionService built without a MutualService.
 const EntityConfig = {
-  student: createEntityConfig({
-    name: 'student',
+  student: defineEntity('student', {
     displayName: 'Student',
-    baseSchema: z.object({ name: z.string() }).partial(),
+    fields: {
+      name: z.string().optional(),
+    },
   }),
-  course: createEntityConfig({
-    name: 'course',
+  course: defineEntity('course', {
     displayName: 'Course',
-    baseSchema: z.object({ title: z.string() }).partial(),
+    fields: {
+      title: z.string().optional(),
+    },
   }),
-} as unknown as Record<EntityType, ReturnType<typeof createEntityConfig>>;
+} as unknown as EntityConfigs;
 
 const createMutualOp = {
   operation: 'createMutual' as const,
@@ -77,6 +80,7 @@ describe('TransactionService — mutual operations', () => {
         entity: projection,
         transactItems: [{ Put: { TableName: 't', Item: {} } }],
         parsedMutualPayload: { name: 'Ada' },
+        relations: { badgeIds: ['b1'] },
       })),
     };
     const { service, calls, transactWriteItems, afterCreateEntityHook } =
@@ -88,7 +92,7 @@ describe('TransactionService — mutual operations', () => {
       TransactItems: [{ Put: { TableName: 't', Item: {} } }],
     });
     expect(afterCreateEntityHook).toHaveBeenCalledWith(projection, {
-      name: 'Ada',
+      badgeIds: ['b1'],
     });
     expect(calls).toEqual(['commit', 'afterCreateEntityHook', 'publish']);
     expect(results[0]).toMatchObject({

@@ -12,68 +12,154 @@ If you're modeling a bookstore, you might define entities such as:
 
 ## Defining an entity
 
-Each entity is defined using `createEntityConfig` with a Zod schema:
+Define each entity with `defineEntity`: its name, then its fields as [Zod](https://zod.dev) 4 validators.
 
 ```ts
-import { createEntityConfig } from 'monorise/base';
-import { z } from 'zod/v4';
+import { defineEntity, mutual } from 'monorise/base';
+import * as z from 'zod';
 
-const baseSchema = z
-  .object({
+export default defineEntity('project', {
+  displayName: 'Project',
+  fields: {
     name: z.string().min(1),
-    email: z.string().email(),
-    role: z.enum(['admin', 'member']),
-  })
-  .partial();
-
-const createSchema = z.object({
-  name: z.string().min(1),
-  email: z.string().email(),
+    code: z.string(),
+    status: z.enum(['draft', 'published']).default('draft'),
+    startDate: z.iso.date().optional(),
+    endDate: z.iso.date().optional(),
+    taskCount: z.number().int().default(0),
+  },
+  immutable: ['code'],
+  serverOnly: ['taskCount'],
+  unique: ['code'],
+  search: ['name', 'code'],
+  mutuals: {
+    teamId: mutual('team', { one: true, required: true }),
+  },
+  rules: {
+    endAfterStart: {
+      fields: ['startDate', 'endDate'],
+      check: ({ startDate, endDate }) =>
+        !startDate || !endDate || endDate >= startDate,
+      message: 'endDate is before startDate',
+    },
+  },
 });
-
-const config = createEntityConfig({
-  name: 'user',
-  displayName: 'User',
-  baseSchema,
-  createSchema,
-  searchableFields: ['name', 'email'],
-  uniqueFields: ['email'],
-});
-
-export default config;
 ```
+
+This one config gives you the validation of every write, the TypeScript types, the indexes and the API's rules.
 
 ## Configuration fields
 
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `name` | `string` | Yes | Unique kebab-case identifier (e.g., `'user'`, `'learning-activity'`) |
-| `displayName` | `string` | Yes | Human-readable name |
-| `baseSchema` | `z.ZodObject` | Yes | All possible fields (`.partial()` for updates) |
-| `createSchema` | `z.ZodObject` | No | Minimum required fields for creation |
-| `search` | `object` | No | Fields indexed by word, so `?query=` reads only matching entities (see [Search](#search)) |
-| `searchableFields` | `string[]` | No | Fields `?query=` matches by scanning every entity (see [Search](#search)). Can't be combined with `search` |
-| `uniqueFields` | `string[]` | No | Fields that must be unique per entity type |
-| `mutual` | `object` | No | Mutual relationship configuration (see [Mutuals](/concepts/mutuals)) |
-| `tags` | `array` | No | Tag access patterns (see [Tags](/concepts/tags)) |
-| `adjustmentConditions` | `object` | No | Named conditions for [`adjustEntity`](/react#adjustentity) — enforces preconditions on numeric adjustments |
-| `updateConditions` | `object` | No | Named conditions for [`editEntity`](/react#editentity) — enforces preconditions on updates |
-| `allowLegacyWhere` | `boolean` | No | Opt in to accepting raw `$where` on `editEntity` (deprecated, disabled by default — see [Conditional updates](/react#editentity)) |
-| `effect` | `function` | No | Applies a final Zod refinement to the merged entity schema |
-| `ttl` | `object` | No | DynamoDB TTL config — see [TTL](#ttl-time-to-live) below |
+The first argument is the entity's name: lower-kebab-case and unique, such as `'user'` or `'learning-activity'`. The second takes:
+
+| Field | Required | Description |
+|-------|----------|-------------|
+| `fields` | Yes | Every stored field and its validator (see [Fields](#fields)) |
+| `displayName` | No | Human-readable name. Defaults to the entity's name |
+| `immutable` | No | Fields set on create and not changed after (see [Who can write a field](#who-can-write-a-field)) |
+| `serverOnly` | No | Fields only your server writes (see [Who can write a field](#who-can-write-a-field)) |
+| `unique` | No | Fields no two entities of the type share a value of (see [Unique fields](#unique-fields)) |
+| `search` | No | Fields `?query=` finds entities by (see [Search](#search)) |
+| `mutuals` | No | Fields that link to other entities (see [Mutuals](/concepts/mutuals)) |
+| `rules` | No | Checks across fields that hold for every write (see [Rules](#rules)) |
+| `tags` | No | Tag access patterns (see [Tags](/concepts/tags)) |
+| `ttl` | No | When the entity expires (see [TTL](#ttl-time-to-live)) |
+| `updateConditions` | No | Named conditions for [`editEntity`](/react#editentity) |
+| `adjustmentConditions` | No | Named conditions for [`adjustEntity`](/react#adjustentity) |
+| `subscribes`, `trees` | No | Relationships computed from others (see [Trees](/concepts/trees)) |
+
+`entityId`, `createdAt` and `updatedAt` are kept by Monorise and can't be fields.
+
+## Fields
+
+List each field once, with the validator it must always meet. Its validator says how it's written too:
+
+| Validator | On create | On update |
+|---|---|---|
+| `z.string()` | Required | May be left out |
+| `z.string().optional()` | May be left out | May be left out |
+| `z.string().default('x')` | `'x'` when left out | Left as stored when left out |
+
+- **An unknown field is refused** with a 400, on create, update and upsert. A misspelt field is an error instead of a value that silently isn't saved.
+- **Older records get defaults on read.** An entity written before you added a field with a `.default()` reads as if it had it. Nothing is written to it, so a condition on that field still sees it as missing.
+- **A field must store what it validates.** Any `.transform()` fails the build, and so does a validator that can't be stored as JSON, such as `z.date()` or `z.custom()`. `.trim()` and `.toLowerCase()` are fine. Store dates as ISO strings.
+
+::: tip Adding a required field to a live entity
+Stored records without it stay readable, but their type says the field is there. Give a new field a `.default()` or make it `.optional()`.
+:::
+
+## Who can write a field
+
+Every field can be written by clients unless you say otherwise.
+
+| | Client | Your server |
+|---|---|---|
+| A normal field | Create, update, adjust | Create, update, adjust |
+| `immutable` | Create only. An update may send the stored value again | Create, update, adjust |
+| `serverOnly` | Refused | Create, update, adjust |
+
+A **client** is a request with a [scoped API key](/api-keys). **Your server** is a request with a `full` key, a call to a Core service from a custom route or processor, or a request to a Core that asks for no API key.
+
+A required `serverOnly` field can't be set by a client's create, so give it a `.default()` or make it `.optional()`.
+
+::: warning Behind a proxy with a full key
+A [proxy](/proxy) that calls Core with a `full` key writes as your server, so `serverOnly` and `immutable` don't stop what it forwards. Give the proxy a scoped key, or refuse those fields in its rules.
+:::
+
+## Rules
+
+A rule is a check across fields that must hold for the entity **as it will be stored**. It covers every write by every caller: creates, updates, upserts, adjustments and transactions, from the API or from your own code.
+
+```ts
+rules: {
+  // Must always be true of the entity.
+  endAfterStart: {
+    fields: ['startDate', 'endDate'],
+    check: ({ startDate, endDate }) =>
+      !startDate || !endDate || endDate >= startDate,
+    message: 'endDate is before startDate',
+  },
+  // About the change itself: the values before and after.
+  publishedStays: {
+    fields: ['status'],
+    on: ['update'],
+    change: ({ prev, next }) =>
+      prev?.status !== 'published' || next.status === 'published',
+    message: "A published project can't go back to draft",
+  },
+},
+```
+
+| Setting | Description |
+|---|---|
+| `fields` | Every field the rule reads. It's given only these |
+| `check` | Takes the fields as they will be stored. Returns whether they're allowed |
+| `change` | In place of `check`: takes `{ prev, next }`. `prev` is missing on create |
+| `message` | The error's message |
+| `path` | The field the error is reported on. Defaults to the last of `fields` |
+| `on` | The writes it applies to: `'create'`, `'update'` and `'adjust'`. Defaults to all three |
+
+A write that breaks a rule answers `400 API_VALIDATION_ERROR`, and nothing is written.
+
+An update sends only some of the fields, so when it touches one a rule reads, Core reads the others from the stored entity. The write then goes through only if those values are still the same. If another request changed them in between, Core checks again with the new values, and after three tries answers `409 TRANSACTION_CONFLICT`. So two updates at the same moment can't break a rule together.
+
+- **Any field can be missing.** A rule is given what's stored, so write it to allow `undefined`, as above.
+- **Keep it fast and pure.** A rule can run several times for one write. It can't be async, and should depend only on what it's given. One that throws refuses the write.
+- **Mind busy counters.** A rule that covers an adjusted field makes every adjustment read the entity, and adjustments at the same moment can conflict. Leave them out with `on: ['create', 'update']`, or use a field's `.min()` and `.max()`, which are checked without a read.
+- **Existing records aren't checked.** One that already breaks a rule can be read, and written as long as the write doesn't touch that rule's fields.
+
+Use a rule for what must always be true. Use a [condition](#conditional-writes) for what must be true for one particular action.
 
 ## Conditional writes
 
 Conditions are named, server-owned preconditions. The client sends only a condition name; Monorise resolves the condition to a DynamoDB condition expression and enforces it atomically.
 
 ```ts
-const config = createEntityConfig({
-  name: 'wallet',
-  displayName: 'Wallet',
-  baseSchema: z.object({
-    balance: z.number(),
-    status: z.enum(['pending', 'active', 'archived']),
-  }).partial(),
+export default defineEntity('wallet', {
+  fields: {
+    balance: z.number().default(0),
+    status: z.enum(['pending', 'active', 'archived']).default('pending'),
+  },
   adjustmentConditions: {
     withdraw: (_data, adjustments) => ({
       balance: { $gte: Math.abs(adjustments.balance ?? 0) },
@@ -103,7 +189,7 @@ await editEntity(Entity.WALLET, walletId, {
 });
 ```
 
-If a named condition is unknown, or the entity has no matching condition config, the request is rejected. A condition that does not hold returns a conflict. Supported operators are `$eq`, `$ne`, `$gt`, `$lt`, `$gte`, `$lte`, `$exists`, and `$beginsWith`.
+If a named condition is unknown, or the entity has no matching condition config, the request is rejected. A condition that does not hold returns a conflict. A condition's `data` is what's stored, without defaults filled in. Supported operators are `$eq`, `$ne`, `$gt`, `$lt`, `$gte`, `$lte`, `$exists`, and `$beginsWith`.
 
 ### Conditions that take args
 
@@ -156,31 +242,9 @@ await adjustEntity(Entity.EVENT, eventId, { seatsTaken: 1 }, {
 - So is a condition the entity doesn't define, including one sent to an entity with no conditions of that kind (`updateConditions` for an update, `adjustmentConditions` for an adjustment), in a transaction too. A named condition is never dropped. In a transaction, a `condition` that's neither a name nor `{ name, args }`, such as an empty string or `null`, is refused with `400 INVALID_CONDITION`; leave it out for none.
 - A plain name still works for every condition that needs no args.
 
-::: warning Legacy conditions
-`adjustmentConstraints` and raw `$where` are deprecated compatibility mechanisms. An entity's `adjustmentConstraints` apply when it has no `adjustmentConditions`, to its adjustments on their own and in transactions alike. `$where` is disabled by default; prefer named `adjustmentConditions` and `updateConditions` for all new code.
-:::
-
-## Advanced validation
-
-Use `effect` when validation depends on the final merged entity schema rather than one individual field. It checks the body of a create and of an upsert (`PUT`), whether the upsert creates the entity or overwrites it. A partial update (`PATCH`) isn't checked against it:
-
-```ts
-const config = createEntityConfig({
-  name: 'invite',
-  displayName: 'Invite',
-  baseSchema,
-  effect: (schema) => schema.refine(
-    (data) => !data.expiresAt || !data.createdAt || data.expiresAt > data.createdAt,
-    'expiresAt must be after createdAt',
-  ),
-});
-```
-
-Write the check so it allows a field to be missing, as this one does. An upsert that overwrites an entity can leave out a relationship that `createMutualSchema` requires, and the `effect` still runs on it. If the `effect` throws, the upsert answers `400 API_VALIDATION_ERROR` and writes nothing.
-
 ## Unique fields
 
-Fields listed in `uniqueFields` are enforced at the database level. If you try to create an entity with a duplicate unique field value, the API returns an error.
+Fields listed in `unique` are enforced at the database level. If you try to create an entity with a duplicate unique field value, the API returns an error.
 
 Deleting an entity frees its unique values in the same transaction, so another entity can take one straight away. This applies to `DELETE /entity/...` and to a transaction's `deleteEntity`. If another request writes one of those values at the same moment, `DELETE /entity/...` answers `409 TRANSACTION_CONFLICT`; retrying is safe.
 
@@ -189,15 +253,13 @@ An entity created again under a deleted entity's id keeps its unique values, and
 A create can set `createdAt`: through the `createdAt` field of a create request's body, or `createAndUpdateDatetime` in a create-entity event. A create that sets the deleted entity's own `createdAt` makes the two impossible to tell apart: a row of the deleted entity that the first clean-up failed to delete then stays. The row that matters most is the deleted entity's `EMAIL#` row, which would keep mapping its old email to the new entity. A relationship written by an earlier version of Monorise doesn't hold its entities' `createdAt`. It counts as the new entity's if it was made at or after the new entity's `createdAt`, which depends on the clocks of the requests involved.
 
 ```ts
-const config = createEntityConfig({
-  name: 'user',
-  displayName: 'User',
-  baseSchema,
-  uniqueFields: ['email'],
+export default defineEntity('user', {
+  fields: { email: z.email() },
+  unique: ['email'],
 });
 ```
 
-If you remove a field from `uniqueFields`, the `UNIQUE#<field>#<value>` rows of existing entities stay, even after an entity is deleted, because Monorise finds them from the config. Delete them when you remove the field, or their values are still taken if you make it unique again.
+If you remove a field from `unique`, the `UNIQUE#<field>#<value>` rows of existing entities stay, even after an entity is deleted, because Monorise finds them from the config. Delete them when you remove the field, or their values are still taken if you make it unique again.
 
 You can also query entities by unique field:
 
@@ -228,18 +290,12 @@ const { entities, searchField } = useEntities(Entity.USER);
 <input {...searchField} placeholder="Search users..." />
 ```
 
-There are two ways to choose the fields a query matches. `search` indexes them by word, so a query reads only the entities that contain its words. `searchableFields` reads every entity of the type on each query, which gets slow and costly as the type grows. An entity uses one or the other.
-
-### Indexed search (`search`)
+List the fields in `search`, most-searched first. They're indexed by word, so a query reads only the entities that contain its words:
 
 ```ts
-const config = createEntityConfig({
-  name: 'user',
-  displayName: 'User',
-  baseSchema,
-  search: {
-    fields: [{ field: 'name' }, { field: 'email' }],
-  },
+export default defineEntity('user', {
+  fields: { name: z.string(), email: z.email() },
+  search: ['name', 'email'],
 });
 ```
 
@@ -254,11 +310,17 @@ Each field value is split into words on spaces and symbols, lowercased and with 
 
 A query needs a word of at least two letters, and matches are returned newest first. All matches are returned, so you can rank them in your app. The response's `filteredCount` is the number of matches; it has no `totalCount`, since counting every entity of the type would take the scan the index avoids.
 
-#### Settings
+### Settings
+
+To change the settings, use the object form:
+
+```ts
+search: { fields: ['name', 'email'], maxWords: 12 },
+```
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| `fields` | — | Fields to index, most-searched first. `match` defaults to `'words'`, the only mode for now |
+| `fields` | — | Fields to index, most-searched first |
 | `maxWords` | `8` | Most words indexed per entity, filled from the first field on, after duplicates and ignored words are dropped. Words past it can't be found |
 | `ignoreWords` | `DEFAULT_IGNORE_WORDS` | Words never indexed and skipped in queries (also known as stop words): `the`, `and`, `of`, `in`, `to`, `for`, … |
 
@@ -268,24 +330,24 @@ A query needs a word of at least two letters, and matches are returned newest fi
 import { DEFAULT_IGNORE_WORDS } from 'monorise/base';
 
 search: {
-  fields: [{ field: 'companyName' }],
+  fields: ['companyName'],
   ignoreWords: [...DEFAULT_IGNORE_WORDS, 'sdn', 'bhd'],
 },
 ```
 
 An ignored word can't be found on its own, so avoid words that are also names. Inside quotes it still counts as part of the phrase, and a last ignored word still matches as the start of a word while it's being typed (`and` finds "Anderson").
 
-#### Cost
+### Cost
 
 Each indexed word is a copy of the entity, kept in sync by the replication processor. Every update of an entity writes up to `maxWords` extra items, whichever field changed, and its storage grows the same way. A query reads the copies under its longest word, so a long word that most entities share (like "plumbing" in a directory of plumbers) reads more than a rare one.
 
-#### Turning it on and changing it
+### Turning it on and changing it
 
 On deploy, Monorise builds the index for existing entities whenever an entity's `search` config, or the global settings it uses, change. Until that finishes, which takes at least 90 seconds, queries on that type scan every entity, with the same results. New and updated entities are indexed as they're written. The build ends by going through the type's index rows, deleting those that shouldn't be there. If you remove `search` from an entity, or the entity itself, the next deploy deletes all of its index rows.
 
 A part of the build that fails, for example when the table throttles, is retried twice with a growing wait. If it fails a third time, the build stops, the `<app>-<stage>-<id>-search-reindex-errors` alarm notifies the Monorise alarm topic, and the type keeps scanning. Once the cause is fixed, rebuild it with the command below. If no entity uses `search` any more, there's no alarm, but the function's logs show the error.
 
-#### Rebuilding by hand
+### Rebuilding by hand
 
 Rebuild the index when the replication processor may have missed changes:
 
@@ -299,52 +361,32 @@ aws lambda invoke --function-name <app>-<stage>-<id>-search-reindex \
   --payload '{"action":"start","force":true}' --cli-binary-format raw-in-base64-out /dev/null
 ```
 
-### Scanned search (`searchableFields`)
-
-```ts
-searchableFields: ['name', 'email'],
-```
-
-Each query reads every entity of the type and matches the query, lowercased, anywhere in the listed fields. It needs no index and suits small types; switch to `search` as the type grows.
-
 ## TTL (time-to-live)
 
-Use `ttl.processor` to have DynamoDB automatically delete an entity once it expires. The processor returns the expiry as epoch seconds or a `Date` — return `undefined` for no expiry.
+Use `ttl` to have DynamoDB automatically delete an entity once it expires. The function returns the expiry as epoch seconds or a `Date`, or `undefined` for no expiry.
 
 ```ts
-const config = createEntityConfig({
-  name: 'session',
-  displayName: 'Session',
-  baseSchema,
-  ttl: {
-    // fixed 30-day TTL from creation/each update
-    processor: () => Math.floor(Date.now() / 1000) + 30 * 24 * 60 * 60,
-  },
+export default defineEntity('session', {
+  fields: { userAgent: z.string().optional() },
+  // Expires 30 days after it's created or last updated.
+  ttl: () => Math.floor(Date.now() / 1000) + 30 * 24 * 60 * 60,
 });
 ```
 
-TTL can also be data-driven, computed from the entity's own fields:
+It can also be computed from the entity's own fields:
 
 ```ts
-const config = createEntityConfig({
-  name: 'invite',
-  displayName: 'Invite',
-  baseSchema,
-  ttl: {
-    processor: (entity) => {
-      return entity.data.expiresOn
-        ? new Date(entity.data.expiresOn)
-        : undefined;
-    },
-  },
+export default defineEntity('invite', {
+  fields: { email: z.email(), expiresOn: z.iso.datetime().optional() },
+  ttl: ({ data }) => (data.expiresOn ? new Date(data.expiresOn) : undefined),
 });
 ```
 
-`processor` is called again on every update/upsert, using the entity's data as it will be *after* the update is applied — so a sliding-expiration TTL (e.g. extending a session on activity) works out of the box. If `processor` returns `undefined` on an update, any existing `expiresAt` is left untouched rather than cleared.
+`ttl` is called again on every update/upsert, using the entity's data as it will be *after* the update is applied — so a sliding-expiration TTL (e.g. extending a session on activity) works out of the box. If `ttl` returns `undefined` on an update, any existing `expiresAt` is left untouched rather than cleared.
 
-A transaction's `createEntity` and `updateEntity` work the same way: a create stores the expiry on the entity and on every copy written with it, and an update recomputes it from the stored data merged with the change. An adjustment doesn't call `processor`, on its own or in a transaction, so it leaves `expiresAt` as it is, even when it changes a field `processor` reads.
+A transaction's `createEntity` and `updateEntity` work the same way: a create stores the expiry on the entity and on every copy written with it, and an update recomputes it from the stored data merged with the change. An adjustment doesn't call `ttl`, on its own or in a transaction, so it leaves `expiresAt` as it is, even when it changes a field `ttl` reads.
 
-An entity created in a transaction by an earlier Core has no `expiresAt`, so it never expires, and an update in a transaction didn't recompute it. Nothing backfills these entities. To give one its expiry, update it: any update calls `processor`. Or delete it. When DynamoDB deletes an expired entity, its copies, such as its list and unique-value rows, are deleted with it.
+An entity created in a transaction by an earlier Core has no `expiresAt`, so it never expires, and an update in a transaction didn't recompute it. Nothing backfills these entities. To give one its expiry, update it: any update calls `ttl`. Or delete it. When DynamoDB deletes an expired entity, its copies, such as its list and unique-value rows, are deleted with it.
 
 Internally, this always writes to an `expiresAt` attribute — the same attribute name the DynamoDB table's TTL is configured on (see [SST SDK](/sst)), so there's nothing else to wire up.
 

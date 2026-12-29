@@ -1,8 +1,9 @@
 import { Hono } from 'hono';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { type Entity as EntityType, createEntityConfig } from '../../../base';
+import { type Entity as EntityType, defineEntity } from '../../../base';
 import { setupCommonRoutes } from '../../controllers/setupRoutes';
+import type { EntityConfigs } from '../../helpers/entity-config';
 import {
   createDynamoDbClient,
   createTestTable,
@@ -18,34 +19,30 @@ const JOB = 'job' as unknown as EntityType;
 
 const container = new DependencyContainer({
   EntityConfig: {
-    job: createEntityConfig({
-      name: 'job',
+    job: defineEntity('job', {
       displayName: 'Job',
-      baseSchema: z
-        .object({
-          status: z.string(),
-          status_eq: z.string(),
-          'due-date': z.string(),
-          where0: z.string(),
-          field0: z.string(),
-          left: z.number(),
-          'left-over': z.number(),
-        })
-        .partial(),
-      mutual: { mutualSchema: z.object({}), mutualFields: {} },
+      fields: {
+        status: z.string().optional(),
+        status_eq: z.string().optional(),
+        'due-date': z.string().optional(),
+        where0: z.string().optional(),
+        field0: z.string().optional(),
+        left: z.number().optional(),
+        'left-over': z.number().optional(),
+      },
       updateConditions: {
         bothMatch: { status: { $eq: 'open' }, status_eq: 'other' },
         dueLater: { 'due-date': { $gt: '2026' } },
         isOpen: { status: 'open' },
       },
     }),
-    stock: createEntityConfig({
-      name: 'stock',
+    stock: defineEntity('stock', {
       displayName: 'Stock',
-      baseSchema: z.object({ 'on-hand': z.number() }).partial(),
-      adjustmentConstraints: { 'on-hand': { min: 0 } },
+      fields: {
+        'on-hand': z.number().min(0).optional(),
+      },
     }),
-  } as unknown as Record<EntityType, ReturnType<typeof createEntityConfig>>,
+  } as unknown as EntityConfigs,
   AllowedEntityTypes: [JOB, 'stock' as unknown as EntityType],
   EmailAuthEnabledEntities: [],
   tableName: TABLE_NAME,
@@ -165,7 +162,7 @@ describe('field names in an update and its condition', () => {
     expect(updated.data).toEqual({ status: 'open', left: 2 });
   });
 
-  it('applies a deprecated constraint to such a field', async () => {
+  it('applies a limit to such a field', async () => {
     await container.entityRepository.createEntity(
       'stock' as never,
       { 'on-hand': 2 } as never,

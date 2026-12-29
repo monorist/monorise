@@ -105,71 +105,26 @@ User could use this package to define how an entity looks like and what attribut
 An example of how to use the base package:
 
 ```
-import { createEntityConfig } from 'monorise/base';
-import { z } from 'zod';
-import { ReminderType } from '#/shared/constants/ReminderType';
-import { fileSchema } from '#/shared/types/filestore.type';
-import { Entity } from '../entity';
-import { EXPIRY_TYPE } from './organization';
+import { defineEntity, mutual } from 'monorise/base';
+import * as z from 'zod';
 
-const baseSchema = z
-  .object({
-    email: z
-      .string()
-      .toLowerCase()
-      .regex(
-        /^[a-zA-Z0-9.!#$%&’*+/=?^_`{|}~-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*$/,
-        "Doesn't seems like an email",
-      ),
-    displayName: z
-      .string()
-      .min(1, 'Please provide a name for this user account'),
+export default defineEntity('learner', {
+  displayName: 'Learner',
+  fields: {
+    email: z.string().trim().toLowerCase(),
+    displayName: z.string().min(1, 'Please provide a name for this user account'),
     firstName: z.string().min(1, 'Please provide first name'),
     lastName: z.string().min(1, 'Please provide last name'),
-    jobTitle: z.string(),
-    locatedCountry: z.string(),
-    organization: z.string(),
-    industry: z.string(),
-    department: z.string(),
-    profilePhoto: fileSchema.optional(),
-    expiryType: z.nativeEnum(EXPIRY_TYPE).nullable(),
-    expiryDate: z.string().datetime().nullable(),
-    sentReminders: z.nativeEnum(ReminderType).array(),
-    subOrganizationId: z.string(),
-    acceptedDisclaimer: z.boolean(),
-  })
-  .partial();
-
-const createSchema = baseSchema.extend({
-  email: z.string().toLowerCase(),
-  displayName: z.string().min(1, 'Please provide a name for this user account'),
-  firstName: z.string().min(1, 'Please provide first name'),
-  lastName: z.string().min(1, 'Please provide last name'),
-});
-
-const mutualSchema = z
-  .object({
-    organizations: z.string().array(),
-  })
-  .partial();
-
-const config = createEntityConfig({
-  name: 'learner',
-  displayName: 'Learner',
-  baseSchema,
-  createSchema,
-  searchableFields: ['email', 'displayName', 'firstName', 'lastName'],
-  mutual: {
-    mutualSchema,
-    mutualFields: {
-      organizations: {
-        entityType: Entity.ORGANIZATION,
-      },
-    },
+    jobTitle: z.string().optional(),
+    expiryDate: z.iso.datetime().nullable().optional(),
+    acceptedDisclaimer: z.boolean().default(false),
+  },
+  unique: ['email'],
+  search: ['email', 'displayName', 'firstName', 'lastName'],
+  mutuals: {
+    organizations: mutual('organization'),
   },
 });
-
-export default config;
 ```
 
 ### monorise/cli

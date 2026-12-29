@@ -1,12 +1,8 @@
 import { DynamoDB, type DynamoDBClientConfig } from '@aws-sdk/client-dynamodb';
-import type {
-  ApiKeyPolicies,
-  Entity,
-  SearchSettings,
-  createEntityConfig,
-} from '@monorise/base';
+import type { ApiKeyPolicies, Entity, SearchSettings } from '@monorise/base';
 import { CORE_TABLE } from '../configs/service.config';
 import { getDependencies } from '../helpers/dependencies';
+import type { EntityConfigs } from '../helpers/entity-config';
 import type { publishEvent as publishEventType } from '../helpers/event';
 
 import { DbUtils } from '../data/DbUtils';
@@ -48,7 +44,7 @@ export class DependencyContainer {
 
   constructor(
     public config: {
-      EntityConfig: Record<Entity, ReturnType<typeof createEntityConfig>>;
+      EntityConfig: EntityConfigs;
       AllowedEntityTypes: Entity[];
       EmailAuthEnabledEntities: Entity[];
       /** Policies from the file `apiKeys` points to in monorise.config.ts. */
@@ -138,6 +134,7 @@ export class DependencyContainer {
       this.coreTable,
       this.dynamodbClient,
       this.dbUtils,
+      this.config.EntityConfig,
     );
   }
 
@@ -158,6 +155,8 @@ export class DependencyContainer {
       this.entityRepository,
       this.publishEvent,
       this.entityServiceLifeCycle,
+      this.eventUtils,
+      this.mutualRepository,
     );
   }
 
@@ -178,6 +177,7 @@ export class DependencyContainer {
       TagRepository,
       this.coreTable,
       this.dynamodbClient,
+      this.config.EntityConfig,
     );
   }
 
@@ -228,9 +228,7 @@ export class DependencyContainer {
   get upsertEntityController(): UpsertEntityController {
     return this.createCachedInstance(
       UpsertEntityController,
-      this.config.EntityConfig,
-      this.entityRepository,
-      this.publishEvent,
+      this.entityService,
     );
   }
 

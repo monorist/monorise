@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { type Entity as EntityType, createEntityConfig } from '../../../base';
+import { type Entity as EntityType, defineEntity } from '../../../base';
+import type { EntityConfigs } from '../../helpers/entity-config';
 import {
   createDynamoDbClient,
   createTestTable,
@@ -28,22 +29,20 @@ const paused = new Promise<void>((resolve) => {
 
 const container = new DependencyContainer({
   EntityConfig: {
-    item: createEntityConfig({
-      name: 'item',
+    item: defineEntity('item', {
       displayName: 'Item',
-      baseSchema: z.object({ status: z.string() }).partial(),
-      tags: [
-        {
-          name: 'status',
-          processor: async (entity: { data: { status?: string } }) => {
-            calls++;
-            if (calls === 1) await paused;
-            return [{ group: entity.data.status }];
-          },
+      fields: {
+        status: z.string().optional(),
+      },
+      tags: {
+        status: async (entity: { data: { status?: string } }) => {
+          calls++;
+          if (calls === 1) await paused;
+          return [{ group: entity.data.status }];
         },
-      ],
+      },
     }),
-  } as unknown as Record<EntityType, ReturnType<typeof createEntityConfig>>,
+  } as unknown as EntityConfigs,
   AllowedEntityTypes: [ITEM],
   EmailAuthEnabledEntities: [],
   tableName: TABLE_NAME,

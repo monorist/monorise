@@ -1,6 +1,7 @@
 import type { Entity } from '@monorise/base';
 import { createMiddleware } from 'hono/factory';
 import httpStatus from 'http-status';
+import { writeAccessOf } from '../../helpers/write-access';
 import { jsonBody } from '../json-body';
 import { StandardError, StandardErrorCode } from '../../errors/standard-error';
 import { flattenZodError, isZodError } from '../../errors/zod-error';
@@ -18,7 +19,7 @@ export class UpdateEntityController {
     };
 
     const body = await jsonBody(c);
-    const { $condition: condition, $where: where, ...entityPayload } = body;
+    const { $condition: condition, ...entityPayload } = body;
 
     if (condition !== undefined && !isNamedCondition(condition)) {
       c.status(httpStatus.BAD_REQUEST);
@@ -39,7 +40,7 @@ export class UpdateEntityController {
         entityId,
         entityPayload,
         condition,
-        where,
+        access: writeAccessOf(c),
       });
       errorContext.entity = entity;
 

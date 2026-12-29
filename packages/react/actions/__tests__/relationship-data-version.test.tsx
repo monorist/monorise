@@ -32,7 +32,7 @@ const entityConfig = {
   user: {
     name: 'user',
     displayName: 'User',
-    mutual: { mutualFields: { teamIds: { entityType: TEAM } } },
+    mutuals: { teamIds: { target: TEAM } },
   },
 } as never;
 

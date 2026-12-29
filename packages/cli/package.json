@@ -16,7 +16,7 @@
   "scripts": {
     "build": "tsup && chmod +x dist/cli.js && mkdir -p dist/templates && cp -r templates/files dist/templates/files",
     "dev": "tsup --watch",
-    "test": "tsx --test commands/**/*.test.ts",
+    "test": "tsx --test 'commands/**/*.test.ts'",
     "typecheck": "tsc --noEmit"
   },
   "keywords": [],
@@ -25,7 +25,8 @@
   "dependencies": {
     "chokidar": "^4.0.3",
     "tsconfig-paths": "^4.2.0",
-    "tsx": "^4.19.3"
+    "tsx": "^4.19.3",
+    "typescript": "^5.9.3"
   },
   "files": [
     "dist"

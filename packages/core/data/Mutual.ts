@@ -11,15 +11,17 @@ import type { Entity, EntitySchemaMap } from '@monorise/base';
 import { ulid } from 'ulid';
 import type { DbUtils } from '../data/DbUtils';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
+import { debugLog } from '../helpers/debug';
+import type { EntityConfigs } from '../helpers/entity-config';
 import { fromLastKeyQuery } from '../helpers/fromLastKeyQuery';
 import { sleep } from '../helpers/sleep';
+import { withLinkDefaults } from '../helpers/stored-defaults';
 import { toLastKeyResponse } from '../helpers/toLastKeyResponse';
 import {
   PROJECTION_EXPRESSION,
   type ProjectionExpressionValues,
 } from './ProjectionExpression';
 import { Repository } from './abstract/Repository.base';
-import { debugLog } from '../helpers/debug';
 
 export class Mutual<
   B extends Entity,
@@ -208,6 +210,7 @@ export class MutualRepository extends Repository {
     private readonly TABLE_NAME: string,
     private readonly dynamodbClient: DynamoDB,
     private readonly ddbUtils: DbUtils,
+    private readonly EntityConfig?: EntityConfigs,
   ) {
     super();
   }
@@ -230,6 +233,8 @@ export class MutualRepository extends Repository {
       // Read the latest committed copies, at twice the read capacity: for a
       // read that writes per-link values back, or follows a write.
       consistentRead?: boolean;
+      // The mutual data as stored, without the defaults of fields it lacks.
+      raw?: boolean;
     } = {},
   ): Promise<{
     items: Mutual<B, T, M>[];
@@ -282,7 +287,12 @@ export class MutualRepository extends Repository {
       });
 
       items = items.concat(
-        resp.Items?.map((item) => Mutual.fromItem(item)) || [],
+        resp.Items?.map((item) => {
+          const mutual = Mutual.fromItem<B, T, M>(item);
+          return opts.raw
+            ? mutual
+            : withLinkDefaults(this.EntityConfig, mutual);
+        }) || [],
       );
 
       lastKey = toLastKeyResponse(resp.LastEvaluatedKey);
@@ -314,6 +324,7 @@ export class MutualRepository extends Repository {
     opts?: {
       // isFromMetadata to prevent race condition by querying #METADATA#
       isFromMetadata?: boolean;
+      raw?: boolean;
       ProjectionExpression?: string;
       // Read the latest committed copy, e.g. right after a write.
       consistentRead?: boolean;
@@ -388,7 +399,7 @@ export class MutualRepository extends Repository {
       byEntityType: result.byEntityType,
       entityType: result.entityType,
     });
-    return result;
+    return opts?.raw ? result : withLinkDefaults(this.EntityConfig, result);
   }
 
   async checkMutualExist<B extends Entity, T extends Entity>(

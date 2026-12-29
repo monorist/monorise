@@ -1,4 +1,4 @@
-import type { z } from 'zod';
+import type * as z from 'zod';
 
 export type WhereOperator =
   | { $eq: string | number | boolean }
@@ -24,7 +24,7 @@ export type WhereConditions = Record<string, WhereClause>;
 export type NamedCondition = string | { name: string; args?: unknown };
 
 /** The schema a condition's `args` are checked against: named values. */
-export type ConditionArgsSchema = z.AnyZodObject;
+export type ConditionArgsSchema = z.ZodObject;
 
 type SavedData<B extends z.ZodRawShape> = Partial<z.infer<z.ZodObject<B>>>;
 

@@ -8,7 +8,7 @@
     "start": "next start"
   },
   "dependencies": {
-    "monorise": "0.0.2",
+    "monorise": "^2.0.0-dev.25",
     "next": "^15",
     "react": "^19",
     "react-dom": "^19"

@@ -27,13 +27,13 @@ const entityConfig = {
     name: 'user',
     displayName: 'User',
     uniqueFields: ['handle'],
-    mutual: { mutualFields: { teamIds: { entityType: TEAM } } },
+    mutuals: { teamIds: { target: TEAM } },
   },
   team: {
     name: 'team',
     displayName: 'Team',
     uniqueFields: ['slug'],
-    mutual: { mutualFields: { userIds: { entityType: USER } } },
+    mutuals: { userIds: { target: USER } },
   },
 } as never;
 

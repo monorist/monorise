@@ -149,13 +149,13 @@ function loadManifest(configRoot?: string): AnalyticsManifest {
         !dataset.idColumn ||
         !Array.isArray(dataset.columns) ||
         !Array.isArray(dataset.endpoints) ||
-      identifiers.has(dataset.identifier)
+      identifiers.has(`${dataset.kind}:${dataset.identifier}`)
     ) {
       throw new Error(
         `Analytics manifest at ${manifestPath} contains invalid or colliding datasets. Run the Monorise generator before deploying.`,
       );
     }
-    identifiers.add(dataset.identifier);
+    identifiers.add(`${dataset.kind}:${dataset.identifier}`);
   }
   return manifest;
 }
@@ -451,6 +451,16 @@ export class Analytics {
     const rawTables: aws.glue.CatalogTable[] = [];
     for (const dataset of datasets) {
       const rawTable = `${dataset.historyTable}_raw`;
+      // A mutual can share the name of the entity it's stored as, so its table
+      // has a resource name of its own, whether or not one does now: a name
+      // that changed later would replace the table. Before, it was named as an
+      // entity's is, which the alias finds, unless an entity has that name.
+      const isMutual = dataset.kind === 'mutual';
+      const oldName = `${id}-${dataset.identifier}-raw`;
+      const nameTaken = datasets.some(
+        (other) =>
+          other.kind === 'entity' && other.identifier === dataset.identifier,
+      );
       const rawLocation = $resolve([this.bucket.name]).apply(
         ([bucketName]) =>
           `s3://${bucketName}/history/${dataset.kind === 'entity' ? 'entities' : 'mutuals'}/${dataset.name}/`,
@@ -469,7 +479,7 @@ export class Analytics {
               (location) => `${location}event_date=\${event_date}/`,
             ),
           };
-      rawTables.push(new aws.glue.CatalogTable(`${id}-${dataset.identifier}-raw`, {
+      rawTables.push(new aws.glue.CatalogTable(isMutual ? `${id}-${dataset.identifier}-mutual-raw` : oldName, {
         databaseName: this.glueDatabase.name,
         name: rawTable,
         tableType: 'EXTERNAL_TABLE',
@@ -501,7 +511,7 @@ export class Analytics {
           ],
         },
         partitionKeys: [{ name: 'event_date', type: 'string' }, ...(dataset.partition.granularity === 'hour' ? [{ name: 'event_hour', type: 'string' }] : [])],
-      }));
+      }, isMutual && !nameTaken ? { aliases: [{ name: oldName }] } : undefined));
     }
     const initialMaterialization = new aws.lambda.Invocation(`${id}-analytics-materialization-initial`, {
       functionName: this.schedule.nodes.function.name,

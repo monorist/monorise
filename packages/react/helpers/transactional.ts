@@ -1,4 +1,4 @@
-import type { Entity, EntitySchemaMap } from '@monorise/base';
+import type { DraftEntity, DraftEntityUpdate, Entity } from '@monorise/base';
 import {
   createMutationCallRequestKey,
   getEntityRequestKey,
@@ -19,14 +19,14 @@ export type TransactionCreateEntity<T extends Entity = Entity> = {
   operation: 'createEntity';
   entityType: T;
   entityId?: string;
-  payload: EntitySchemaMap[T];
+  payload: DraftEntity<T>;
 };
 
 export type TransactionUpdateEntity<T extends Entity = Entity> = {
   operation: 'updateEntity';
   entityType: T;
   entityId: string;
-  payload: Partial<EntitySchemaMap[T]>;
+  payload: DraftEntityUpdate<T>;
   condition?: NamedCondition;
 };
 
@@ -211,15 +211,15 @@ export const createTransactionCallRequestKey = (
 export const transactional = {
   createEntity: <T extends Entity>(
     entityType: T,
-    payload: EntitySchemaMap[T] & { entityId?: string },
+    payload: DraftEntity<T> & { entityId?: string },
   ): TransactionCreateEntity<T> => {
-    const { entityId, ...rest } = payload as EntitySchemaMap[T] & {
+    const { entityId, ...rest } = payload as DraftEntity<T> & {
       entityId?: string;
     };
     return {
       operation: 'createEntity',
       entityType,
-      payload: rest as EntitySchemaMap[T],
+      payload: rest as DraftEntity<T>,
       ...(entityId !== undefined && { entityId }),
     };
   },
@@ -227,16 +227,16 @@ export const transactional = {
   updateEntity: <T extends Entity>(
     entityType: T,
     entityId: string,
-    payload: Partial<EntitySchemaMap[T]> & { $condition?: NamedCondition },
+    payload: DraftEntityUpdate<T> & { $condition?: NamedCondition },
   ): TransactionUpdateEntity<T> => {
-    const { $condition, ...rest } = payload as Partial<EntitySchemaMap[T]> & {
+    const { $condition, ...rest } = payload as DraftEntityUpdate<T> & {
       $condition?: NamedCondition;
     };
     return {
       operation: 'updateEntity',
       entityType,
       entityId,
-      payload: rest as Partial<EntitySchemaMap[T]>,
+      payload: rest as DraftEntityUpdate<T>,
       ...($condition !== undefined && { condition: $condition }),
     };
   },

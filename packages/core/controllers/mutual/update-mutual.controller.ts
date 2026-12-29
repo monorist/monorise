@@ -4,6 +4,7 @@ import httpStatus from 'http-status';
 import { StandardError, StandardErrorCode } from '../../errors/standard-error';
 import { flattenZodError, isZodError } from '../../errors/zod-error';
 import type { MutualService } from '../../services/mutual.service';
+import { writeAccessOf } from '../../helpers/write-access';
 import { jsonBody } from '../json-body';
 
 export class UpdateMutualController {
@@ -27,6 +28,7 @@ export class UpdateMutualController {
         entityType,
         entityId,
         mutualPayload: body,
+        access: writeAccessOf(c),
         options: {
           returnUpdatedValue: true,
         },

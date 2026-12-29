@@ -2,9 +2,9 @@ import type { Entity } from '@monorise/base';
 import type {
   EntityAction,
   EntityOperation,
+  MutualAction,
+  MutualOperation,
   ProxyOperation,
-  RelationshipAction,
-  RelationshipOperation,
   RouteOperation,
 } from './operations';
 
@@ -52,47 +52,44 @@ type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
 // The entity types rules can name: the generated `Entity`, or any string
 // until `monorise dev` generates it.
-type EntityName = keyof typeof Entity extends never ? string : Entity;
+type EntityType = keyof typeof Entity extends never ? string : Entity;
 
 // `'*'` stands for every action.
 type ActionOf<Key, All> = Key extends All ? Key : All;
 
-/** Rules for one direction of a relationship, e.g. learner→course. */
-export type RelationshipRules<
+/** Rules for one direction of a mutual, e.g. learner→course. */
+export type MutualRules<
   Session = unknown,
   By extends string = string,
   To extends string = string,
 > =
-  | ProxyRule<Session, RelationshipOperation<By, To>>
+  | ProxyRule<Session, MutualOperation<By, To>>
   | {
-      [A in RelationshipAction | '*']?: ProxyRule<
+      [A in MutualAction | '*']?: ProxyRule<
         Session,
-        RelationshipOperation<By, To, ActionOf<A, RelationshipAction>>
+        MutualOperation<By, To, ActionOf<A, MutualAction>>
       >;
     };
 
 type MutualsRules<Session, By extends string> = {
-  /** Every relationship from this entity that has no entry. */
+  /** Every mutual from this entity that has no entry. */
   '*'?:
-    | ProxyRule<Session, RelationshipOperation<By, EntityName>>
+    | ProxyRule<Session, MutualOperation<By, EntityType>>
     | {
-        [A in RelationshipAction]?: ProxyRule<
+        [A in MutualAction]?: ProxyRule<
           Session,
-          RelationshipOperation<By, EntityName, A>
+          MutualOperation<By, EntityType, A>
         >;
       };
-} & { [To in EntityName]?: RelationshipRules<Session, By, To> };
+} & { [To in EntityType]?: MutualRules<Session, By, To> };
 
 /**
  * Rules for one entity type. A single rule covers every action on the entity
- * and its relationships. An object names actions, with `'*'` for the rest of
- * the entity's actions, and `mutuals` for relationships from it.
+ * and its mutuals. An object names actions, with `'*'` for the rest of
+ * the entity's actions, and `mutuals` for mutuals from it.
  */
 export type EntityRules<Session = unknown, T extends string = string> =
-  | ProxyRule<
-      Session,
-      EntityOperation<T> | RelationshipOperation<T, EntityName>
-    >
+  | ProxyRule<Session, EntityOperation<T> | MutualOperation<T, EntityType>>
   | ({
       [A in EntityAction | '*']?: ProxyRule<
         Session,
@@ -103,12 +100,10 @@ export type EntityRules<Session = unknown, T extends string = string> =
 type TableRules<Session> =
   | ProxyRule<Session>
   | {
-      [A in EntityAction | RelationshipAction]?: ProxyRule<
+      [A in EntityAction | MutualAction]?: ProxyRule<
         Session,
         | (A extends EntityAction ? EntityOperation<string, A> : never)
-        | (A extends RelationshipAction
-            ? RelationshipOperation<string, string, A>
-            : never)
+        | (A extends MutualAction ? MutualOperation<string, string, A> : never)
       >;
     };
 
@@ -116,12 +111,11 @@ type TableRules<Session> =
 type UntypedRules<Session> =
   | ProxyRule<Session>
   | ({
-      [A in EntityAction | RelationshipAction | '*']?: ProxyRule<Session>;
+      [A in EntityAction | MutualAction | '*']?: ProxyRule<Session>;
     } & {
       mutuals?: Record<
         string,
-        | ProxyRule<Session>
-        | { [A in RelationshipAction | '*']?: ProxyRule<Session> }
+        ProxyRule<Session> | { [A in MutualAction | '*']?: ProxyRule<Session> }
       >;
     });
 
@@ -129,10 +123,10 @@ type UntypedRules<Session> =
  * Rules keyed by entity type. `'*'` applies to anything the table doesn't
  * name: a single rule for every operation, or rules per action.
  */
-export type ProxyRules<Session = unknown> = string extends EntityName
+export type ProxyRules<Session = unknown> = string extends EntityType
   ? Record<string, UntypedRules<Session>>
   : { '*'?: TableRules<Session> } & {
-      [T in EntityName]?: EntityRules<Session, T>;
+      [T in EntityType]?: EntityRules<Session, T>;
     };
 
 /**
@@ -223,7 +217,7 @@ const matchRoute = (
 /**
  * Finds the rule for an operation. The most specific match wins:
  *
- * | Entity operation | Relationship operation | Route |
+ * | Entity operation | Mutual operation | Route |
  * | `rules[entity][action]` | `rules[by].mutuals[target][action]` | `routes['METHOD /app/…']` |
  * | `rules[entity]['*']`, or `rules[entity]` as a single rule | `rules[by].mutuals[target]['*']`, then `rules[by].mutuals['*']`, or `rules[by]` as a single rule | `routes['*']` |
  * | `rules['*'][action]`, or `rules['*']` as a single rule | the same | `rules['*']` as a single rule |
@@ -249,7 +243,7 @@ export const findRule = (
     );
   }
 
-  if (operation.kind === 'relationship') {
+  if (operation.kind === 'mutual') {
     const entity = own(rules, operation.byEntityType);
     const mutuals = own(entity, 'mutuals');
     return found(
@@ -270,7 +264,7 @@ export const findRule = (
 export const describeOperation = (operation: ProxyOperation) =>
   operation.kind === 'entity'
     ? `${operation.action} on '${operation.entityType}'`
-    : operation.kind === 'relationship'
+    : operation.kind === 'mutual'
       ? `${operation.action} on ${operation.byEntityType}→${operation.entityType}`
       : `${operation.method} ${operation.path}`;
 
@@ -278,7 +272,7 @@ export const describeOperation = (operation: ProxyOperation) =>
 const missingRuleHint = (operation: ProxyOperation) =>
   operation.kind === 'entity'
     ? `rules: { '${operation.entityType}': { ${operation.action}: (operation, { session }) => … } }`
-    : operation.kind === 'relationship'
+    : operation.kind === 'mutual'
       ? `rules: { '${operation.byEntityType}': { mutuals: { '${operation.entityType}': { ${operation.action}: (operation, { session }) => … } } } }`
       : `routes: { '${operation.method} ${operation.path}': (operation, { session }) => … }`;
 

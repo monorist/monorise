@@ -4,85 +4,78 @@ import {
   type ApiKeyPolicies,
   type Entity as EntityType,
   compileApiKeyPolicy,
-  createEntityConfig,
-  createMutualConfig,
   defineApiKeyPolicies,
+  defineEntity,
+  defineMutual,
+  mutual,
   validateApiKeyPolicies,
 } from '../../../base';
 import { apiKeyAuth, fingerprintApiKey } from '../api-key-auth';
 
 const as = (name: string) => name as unknown as EntityType;
 
-const enrollment = createEntityConfig({
-  name: 'enrollment',
+const enrollment = defineEntity('enrollment', {
   displayName: 'Enrollment',
-  baseSchema: z.object({ role: z.string() }).partial(),
+  fields: {
+    role: z.string().optional(),
+  },
 });
 
-const learnerCourse = createMutualConfig({
-  entities: [as('learner'), as('course')],
-  mutualDataSchema: z.object({ role: z.string(), appliedAt: z.string() }),
+const learnerCourse = defineMutual({
+  name: 'learner-course',
+  between: ['learner', 'course'],
+  data: z.object({ role: z.string(), appliedAt: z.string() }),
 });
 
-const learnerEnrollment = createMutualConfig({
-  entities: [as('learner'), as('cohort')],
-  asEntity: enrollment,
+const learnerEnrollment = defineMutual({
+  name: 'learner-cohort',
+  between: ['learner', 'cohort'],
+  asEntity: 'enrollment',
 });
 
 const entityConfig = {
-  learner: createEntityConfig({
-    name: 'learner',
+  learner: defineEntity('learner', {
     displayName: 'Learner',
-    baseSchema: z
-      .object({ displayName: z.string(), email: z.string() })
-      .partial(),
-    createSchema: z.object({ displayName: z.string() }),
-    mutual: {
-      mutualSchema: z
-        .object({
-          courseIds: z.string().array(),
-          cohortIds: z.string().array(),
-        })
-        .partial(),
-      mutualFields: {
-        courseIds: { entityType: as('course'), mutual: learnerCourse },
-        cohortIds: { entityType: as('cohort'), mutual: learnerEnrollment },
-      },
+    fields: {
+      displayName: z.string(),
+      email: z.string().optional(),
     },
-    tags: [{ name: 'region', processor: () => [] }],
+    mutuals: {
+      courseIds: mutual(learnerCourse),
+      cohortIds: mutual(learnerEnrollment),
+    },
+    tags: {
+      region: () => [],
+    },
   }),
-  course: createEntityConfig({
-    name: 'course',
+  course: defineEntity('course', {
     displayName: 'Course',
-    baseSchema: z
-      .object({ title: z.string(), price: z.number(), status: z.string() })
-      .partial(),
-    createSchema: z.object({
+    fields: {
       title: z.string(),
+      price: z.number().optional(),
       status: z.string().default('draft'),
-    }),
-  }),
-  organisation: createEntityConfig({
-    name: 'organisation',
-    displayName: 'Organisation',
-    baseSchema: z.object({ name: z.string() }).partial(),
-  }),
-  project: createEntityConfig({
-    name: 'project',
-    displayName: 'Project',
-    baseSchema: z.object({ name: z.string() }).partial(),
-    mutual: {
-      mutualSchema: z.object({ organisationIds: z.string().array() }).partial(),
-      createMutualSchema: z.object({ organisationIds: z.string().array() }),
-      mutualFields: {
-        organisationIds: { entityType: as('organisation') },
-      },
     },
   }),
-  cohort: createEntityConfig({
-    name: 'cohort',
+  organisation: defineEntity('organisation', {
+    displayName: 'Organisation',
+    fields: {
+      name: z.string().optional(),
+    },
+  }),
+  project: defineEntity('project', {
+    displayName: 'Project',
+    fields: {
+      name: z.string().optional(),
+    },
+    mutuals: {
+      organisationIds: mutual('organisation', { required: true }),
+    },
+  }),
+  cohort: defineEntity('cohort', {
     displayName: 'Cohort',
-    baseSchema: z.object({ name: z.string() }).partial(),
+    fields: {
+      name: z.string().optional(),
+    },
   }),
   enrollment,
 } as const;
@@ -406,9 +399,9 @@ describe('validateApiKeyPolicies', () => {
       "must be '*' or an array of field names",
     ],
     [
-      'a relationship field in an entity list',
+      'a mutual field in an entity list',
       { p: { entities: { learner: { update: ['courseIds'] } } } },
-      "'courseIds' is a relationship field",
+      "'courseIds' is a mutual field",
     ],
     [
       'a system field outside create or write',
@@ -505,7 +498,7 @@ describe('validateApiKeyPolicies', () => {
     ).toEqual([]);
   });
 
-  it('requires create on the direction createMutualSchema requires', () => {
+  it('requires create on the direction of a required mutual field', () => {
     const errors = validate({
       p: {
         entities: { project: { create: '*' }, organisation: 'read' },
@@ -513,7 +506,7 @@ describe('validateApiKeyPolicies', () => {
     });
 
     expect(errors).toEqual([
-      "policy 'p'.entities.project: create needs create on project→organisation, because createMutualSchema requires 'organisationIds'",
+      "policy 'p'.entities.project: create needs create on project→organisation, because mutual field 'organisationIds' is required",
     ]);
     expect(
       validate({
@@ -527,6 +520,89 @@ describe('validateApiKeyPolicies', () => {
           },
         },
       }),
+    ).toEqual([]);
+  });
+
+  it('rejects a write that no key could make', () => {
+    const errors = validateApiKeyPolicies(
+      {
+        p: {
+          entities: {
+            order: {
+              read: '*',
+              create: ['name', 'score'],
+              update: ['score', 'code'],
+            },
+          },
+        },
+        // Checked once the grants themselves are valid.
+        auditor: { entities: { audit: { create: '*' } } },
+      } as never,
+      {
+        order: defineEntity('order', {
+          displayName: 'Order',
+          fields: {
+            name: z.string(),
+            score: z.number().default(0),
+            code: z.string().optional(),
+          },
+          serverOnly: ['score'],
+          immutable: ['code'],
+        }),
+        audit: defineEntity('audit', {
+          displayName: 'Audit',
+          fields: { by: z.string() },
+          serverOnly: ['by'],
+        }),
+      } as never,
+    );
+
+    expect(errors).toHaveLength(4);
+    expect(errors.join('\n')).toMatch(/order\.create.*'score' is serverOnly/);
+    expect(errors.join('\n')).toMatch(/order\.update.*'score' is serverOnly/);
+    expect(errors.join('\n')).toMatch(/order\.update.*'code' is immutable/);
+    expect(errors.join('\n')).toMatch(/audit: create omits.*'by'/);
+  });
+
+  // A refusal says whether the rule holds, so it tells what the hidden
+  // fields are.
+  it('rejects an update that a rule makes tell what the key cannot read', () => {
+    const rule = (on?: ('create' | 'update' | 'adjust')[]) => ({
+      order: defineEntity('order', {
+        displayName: 'Order',
+        fields: {
+          price: z.number().optional(),
+          cost: z.number().optional(),
+          note: z.string().optional(),
+        },
+        rules: {
+          margin: {
+            fields: ['price', 'cost'],
+            check: ({ price = 0, cost = 0 }) => price >= cost,
+            message: 'sold at a loss',
+            on,
+          },
+        },
+      }),
+    });
+    const check = (order: object, configs = rule()) =>
+      validateApiKeyPolicies(
+        { p: { entities: { order } } } as never,
+        configs as never,
+      );
+
+    expect(check({ read: ['price'], update: ['price'] })).toEqual([
+      expect.stringMatching(/can reveal 'cost'.*through rule 'margin'/),
+    ]);
+    // A key reads whatever it can write.
+    expect(check({ read: ['price'], update: '*' })).toEqual([]);
+    // Neither a field no rule reads, nor one it does with all of them read.
+    expect(check({ read: ['price'], update: ['note'] })).toEqual([]);
+    expect(check({ read: ['price', 'cost'], update: ['price'] })).toEqual([]);
+    expect(check({ read: '*', update: '*' })).toEqual([]);
+    // A rule that only creates check tells nothing of a stored entity.
+    expect(
+      check({ read: ['price'], update: ['price'] }, rule(['create'])),
     ).toEqual([]);
   });
 
@@ -672,5 +748,40 @@ describe('apiKeyAuth', () => {
       ),
     );
     error.mockRestore();
+  });
+});
+
+describe('validateApiKeyPolicies, on mutuals stored as entities', () => {
+  const link = defineMutual({
+    name: 'learner-cohort',
+    between: ['learner', 'cohort'],
+    asEntity: 'enrollment',
+  });
+  const configs = {
+    learner: defineEntity('learner', {
+      fields: {},
+      mutuals: { cohortIds: mutual(link) },
+    }),
+    cohort: defineEntity('cohort', { fields: {} }),
+    enrollment: defineEntity('enrollment', {
+      fields: { role: z.string().optional(), points: z.number().default(0) },
+      serverOnly: ['points'],
+    }),
+  };
+  const problems = (create: string[]) =>
+    validateApiKeyPolicies(
+      {
+        app: {
+          entities: {
+            learner: { mutuals: { cohort: { create } } },
+          },
+        },
+      } as never,
+      configs,
+    );
+
+  it("checks the granted fields against the entity's own", () => {
+    expect(problems(['role'])).toEqual([]);
+    expect(problems(['points']).join()).toContain('points');
   });
 });

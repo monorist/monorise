@@ -10,13 +10,10 @@ import {
   type UpdateItemCommandInput,
 } from '@aws-sdk/client-dynamodb';
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
-import type {
-  EntitySchemaMap,
-  Entity as EntityType,
-  createEntityConfig,
-} from '@monorise/base';
+import type { EntitySchemaMap, Entity as EntityType } from '@monorise/base';
 import { ulid } from 'ulid';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
+import { type EntityConfigs, entityConfigOf } from '../helpers/entity-config';
 import { fromLastKeyQuery } from '../helpers/fromLastKeyQuery';
 import { retryOnConflict } from '../helpers/retry-on-conflict';
 import { toLastKeyResponse } from '../helpers/toLastKeyResponse';
@@ -31,6 +28,7 @@ import {
   storedStamp,
   withCommitOrderedStamp,
 } from './utils/commit-ordered-stamp';
+import { adjustStart, withDefaults } from '../helpers/stored-defaults';
 import { assertEntityId } from './utils/entity-id';
 
 // DynamoDB cancels one of two transactions that write the same item at the
@@ -151,16 +149,18 @@ export class Entity<T extends EntityType> extends Item {
 
 export class EntityRepository extends Repository {
   constructor(
-    private EntityConfig: Record<
-      EntityType,
-      ReturnType<typeof createEntityConfig>
-    >,
+    private EntityConfig: EntityConfigs,
     public readonly TABLE_NAME: string,
     private readonly dynamodbClient: DynamoDB,
     private readonly EmailAuthEnabledEntities: EntityType[],
   ) {
     super();
   }
+
+  /** A stored entity as a reader gets it. */
+  private read = <T extends EntityType>(
+    item?: Record<string, AttributeValue>,
+  ): Entity<T> => withDefaults(this.EntityConfig, Entity.fromItem<T>(item));
 
   /**
    * Computes the `expiresAt` Date for an entity via its `ttl.processor` config, if any.
@@ -175,7 +175,7 @@ export class EntityRepository extends Repository {
     updatedAt: string,
     opts: { mergeWithExisting: boolean; previousEntity?: Entity<T> },
   ): Promise<Date | undefined> {
-    const processor = this.EntityConfig[entityType]?.ttl?.processor;
+    const processor = this.EntityConfig[entityType]?.ttl;
     if (!processor) return undefined;
 
     let data: Record<string, any> = incomingData as Record<string, any>;
@@ -185,7 +185,7 @@ export class EntityRepository extends Repository {
       let previous = opts.previousEntity;
       if (!previous) {
         try {
-          previous = await this.getEntity(entityType, entityId);
+          previous = await this.getEntity(entityType, entityId, { raw: true });
         } catch (err) {
           if (
             !(
@@ -200,7 +200,13 @@ export class EntityRepository extends Repository {
       }
 
       if (previous) {
-        data = { ...previous.data, ...incomingData };
+        data = {
+          ...withDefaults(this.EntityConfig, {
+            entityType,
+            data: previous.data,
+          }).data,
+          ...incomingData,
+        };
         createdAt = previous.createdAt || updatedAt;
       }
     }
@@ -311,16 +317,20 @@ export class EntityRepository extends Repository {
     );
 
     return {
-      items: (items || []).map(Entity.fromItem<T>),
+      items: (items || []).map((item) => this.read<T>(item)),
       totalCount: items.length,
       lastKey,
     };
   }
 
+  /**
+   * Fields stored without a value have their defaults, unless `raw`: then the
+   * data is what's stored, to compare a write with or to copy.
+   */
   async getEntity<T extends EntityType>(
     entityType: T,
     entityId: string,
-    opts?: { consistentRead?: boolean },
+    opts?: { consistentRead?: boolean; raw?: boolean },
   ): Promise<Entity<T>> {
     const entity = new Entity(entityType, entityId);
     const resp = await this.dynamodbClient.getItem({
@@ -329,7 +339,7 @@ export class EntityRepository extends Repository {
       ...(opts?.consistentRead && { ConsistentRead: true }),
     });
 
-    return Entity.fromItem(resp.Item);
+    return opts?.raw ? Entity.fromItem(resp.Item) : this.read(resp.Item);
   }
 
   async getEntityByEmail<T extends EntityType>(
@@ -349,7 +359,7 @@ export class EntityRepository extends Repository {
       },
     });
 
-    return Entity.fromItem(resp.Items?.[0]);
+    return this.read(resp.Items?.[0]);
   }
 
   async getEmailAvailability<T extends EntityType>(
@@ -408,7 +418,7 @@ export class EntityRepository extends Repository {
       ...(opts?.consistentRead && { ConsistentRead: true }),
     });
 
-    const row = Entity.fromItem<T>(resp.Items?.[0]);
+    const row = this.read<T>(resp.Items?.[0]);
     if (!opts?.consistentRead) return row;
 
     const entity = await this.getEntity(entityType, row.entityId as string, {
@@ -585,7 +595,7 @@ export class EntityRepository extends Repository {
       expiresAt,
     );
 
-    const uniqueFields = (this.EntityConfig[entityType].uniqueFields ||
+    const uniqueFields = (this.EntityConfig[entityType]?.unique ??
       []) as string[];
     const uniqueFieldValues: Record<string, string> = {};
 
@@ -655,7 +665,7 @@ export class EntityRepository extends Repository {
     payload: Partial<EntitySchemaMap[T]>,
   ): Promise<Entity<T>> {
     const currentDatetime = new Date().toISOString();
-    const uniqueFields = (this.EntityConfig[entityType].uniqueFields ||
+    const uniqueFields = (this.EntityConfig[entityType]?.unique ??
       []) as string[];
 
     if (Object.keys(payload).some((field) => uniqueFields.includes(field))) {
@@ -706,7 +716,10 @@ export class EntityRepository extends Repository {
         const params: UpdateItemCommandInput = {
           TableName: this.TABLE_NAME,
           ReturnValues: 'ALL_NEW',
-          ConditionExpression: stampedCondition('attribute_exists(PK)', ordered),
+          ConditionExpression: stampedCondition(
+            'attribute_exists(PK)',
+            ordered,
+          ),
           ReturnValuesOnConditionCheckFailure: 'ALL_OLD',
           Key: key,
           UpdateExpression: toUpdateExpressions.UpdateExpression,
@@ -721,7 +734,7 @@ export class EntityRepository extends Repository {
 
         try {
           const resp = await this.dynamodbClient.updateItem(params);
-          return Entity.fromItem<T>(resp.Attributes);
+          return this.read<T>(resp.Attributes);
         } catch (err) {
           if (!(err instanceof ConditionalCheckFailedException)) {
             throw err;
@@ -744,7 +757,7 @@ export class EntityRepository extends Repository {
     // whatever was given as the entity's complete initial data (matching
     // upsertEntity's pre-existing contract); there's no required-field
     // validation at this repository layer (UpsertEntityController parses
-    // against createSchema/baseSchema before calling this).
+    // against the create schema before calling this).
     //
     // As EntityService.createEntity: an email-auth entity can't take an email
     // another entity of its type already holds. Its EMAIL# row's key is per
@@ -929,13 +942,13 @@ export class EntityRepository extends Repository {
     try {
       const currentDatetime = stamp;
 
-      const uniqueFields = (this.EntityConfig[entityType].uniqueFields ||
+      const uniqueFields = (this.EntityConfig[entityType]?.unique ??
         []) as string[];
 
       const hasUniqueFields = Object.keys(toUpdate.data).some((field) =>
         uniqueFields.includes(field),
       );
-      const hasTtlProcessor = !!this.EntityConfig[entityType]?.ttl?.processor;
+      const hasTtlProcessor = !!this.EntityConfig[entityType]?.ttl;
 
       // Fetched once and shared between TTL merging and uniqueFields
       // diffing below, instead of each doing its own independent read.
@@ -946,8 +959,18 @@ export class EntityRepository extends Repository {
           // move comes from this read. A stale copy would release the wrong
           // value and leak the real one; a missing one would turn an upsert
           // of a just-created entity into a duplicate create.
-          previousEntity = await this.getEntity(entityType, entityId, {
-            consistentRead: hasUniqueFields,
+          const read = (consistentRead: boolean) =>
+            this.getEntity(entityType, entityId, { consistentRead, raw: true });
+          previousEntity = await read(hasUniqueFields).catch((err) => {
+            // One just created may not have reached the copy that was read.
+            if (
+              !hasUniqueFields &&
+              err instanceof StandardError &&
+              err.code === StandardErrorCode.ENTITY_IS_UNDEFINED
+            ) {
+              return read(true);
+            }
+            throw err;
           });
         } catch (err) {
           if (
@@ -1096,8 +1119,7 @@ export class EntityRepository extends Repository {
                   currentDatetime,
                   ordered,
                   err,
-                  (updateErr as { Item?: Record<string, AttributeValue> })
-                    .Item,
+                  (updateErr as { Item?: Record<string, AttributeValue> }).Item,
                 );
                 if (opts?.ConditionExpression) {
                   throw new StandardError(
@@ -1165,22 +1187,24 @@ export class EntityRepository extends Repository {
               ([, value]) => value !== undefined,
             ),
           );
-          return new Entity<T>(
-            entityType,
-            entityId,
-            { ...previousEntity.data, ...written },
-            previousEntity.createdAt
-              ? new Date(previousEntity.createdAt)
-              : undefined,
-            new Date(currentDatetime),
-            effectiveExpiresAtDate,
+          return withDefaults(
+            this.EntityConfig,
+            new Entity<T>(
+              entityType,
+              entityId,
+              { ...previousEntity.data, ...written },
+              previousEntity.createdAt
+                ? new Date(previousEntity.createdAt)
+                : undefined,
+              new Date(currentDatetime),
+              effectiveExpiresAtDate,
+            ),
           );
         }
       }
 
       const resp = await this.dynamodbClient.updateItem(params);
-      const updatedEntity = Entity.fromItem<T>(resp.Attributes);
-      return updatedEntity;
+      return this.read<T>(resp.Attributes);
     } catch (err) {
       if (err instanceof ConditionalCheckFailedException) {
         this.throwIfStampLost(key, stamp, ordered, err, err.Item);
@@ -1255,8 +1279,13 @@ export class EntityRepository extends Repository {
     ordered: boolean,
   ): Promise<Entity<T>> {
     const entity = new Entity(entityType, entityId);
-    const { UpdateExpression, ExpressionAttributeNames, ExpressionAttributeValues } =
-      this.toAdjustUpdate(adjustments);
+    const {
+      UpdateExpression,
+      ExpressionAttributeNames,
+      ExpressionAttributeValues,
+    } = this.toAdjustUpdate(adjustments, (field) =>
+      adjustStart(entityConfigOf(this.EntityConfig, entityType), field),
+    );
 
     const updatedAtExpression = ', #updatedAt = :updatedAt';
     ExpressionAttributeNames['#updatedAt'] = 'updatedAt';
@@ -1284,7 +1313,7 @@ export class EntityRepository extends Repository {
         ReturnValues: 'ALL_NEW',
       });
 
-      return Entity.fromItem<T>(resp.Attributes);
+      return this.read<T>(resp.Attributes);
     } catch (err) {
       // Lost only on the stamp: written again past it. Any other failed
       // condition goes to the caller as before.
@@ -1303,6 +1332,7 @@ export class EntityRepository extends Repository {
     try {
       const { data } = await this.getEntity(entityType, entityId, {
         consistentRead: true,
+        raw: true,
       });
       return data as Record<string, unknown>;
     } catch (err) {
@@ -1324,7 +1354,7 @@ export class EntityRepository extends Repository {
     entityType: T,
     data: Record<string, unknown> = {},
   ): Record<string, string> {
-    const uniqueFields = (this.EntityConfig[entityType]?.uniqueFields ||
+    const uniqueFields = (this.EntityConfig[entityType]?.unique ??
       []) as string[];
     return Object.fromEntries(
       uniqueFields.flatMap((field) =>
@@ -1343,7 +1373,7 @@ export class EntityRepository extends Repository {
     data: Record<string, unknown> = {},
   ): Record<string, AttributeValue>[] {
     const entity = new Entity(entityType, entityId);
-    const uniqueFields = (this.EntityConfig[entityType]?.uniqueFields ||
+    const uniqueFields = (this.EntityConfig[entityType]?.unique ??
       []) as string[];
     return [
       { PK: { S: entity.listActionKey }, SK: entity.keys().PK },
@@ -1447,7 +1477,7 @@ export class EntityRepository extends Repository {
     entityType: T,
     entityId: string,
   ): Promise<Record<string, unknown> | undefined> {
-    const data = this.EntityConfig[entityType]?.uniqueFields?.length
+    const data = this.EntityConfig[entityType]?.unique.length
       ? await this.latestData(entityType, entityId)
       : undefined;
     let uniqueValues = this.uniqueValuesOf(entityType, data);
@@ -1520,59 +1550,5 @@ export class EntityRepository extends Repository {
 
       throw err;
     }
-  }
-
-  async queryEntities<T extends EntityType>(
-    entityType: T,
-    query: string,
-  ): Promise<{
-    items: Entity<T>[];
-    totalCount?: number;
-    filteredCount?: number;
-  }> {
-    const results: { items: Entity<T>[]; totalCount: number } = {
-      items: [],
-      totalCount: 0,
-    };
-    // let regex be empty if its invalid (eg. +)
-    let queryRegex = /(?:)/;
-    try {
-      queryRegex = new RegExp(query.toLowerCase());
-    } catch (err) {
-      return results;
-    }
-
-    const listResults = await this.listEntities<T>({
-      entityType,
-    });
-    results.items.push(...listResults.items);
-    results.totalCount += listResults.totalCount || 0;
-
-    const filteredItems: Entity<T>[] = [];
-
-    const { searchableFields } = this.EntityConfig[entityType];
-
-    for (const item of results.items) {
-      const searchTerm = (searchableFields ?? [])
-        .map((field) => {
-          // Arrays are matched by their elements; numbers as text.
-          const value = (item.data as Record<string, unknown>)[field as string];
-          return (Array.isArray(value) ? value : [value])
-            .filter((v) => typeof v === 'string' || typeof v === 'number')
-            .map((v) => String(v).toLowerCase())
-            .join(' ');
-        })
-        .join(' ');
-      const isMatched = queryRegex.test(searchTerm);
-      if (isMatched) {
-        filteredItems.push(item);
-      }
-    }
-
-    return {
-      items: filteredItems,
-      totalCount: results.totalCount,
-      filteredCount: filteredItems.length,
-    };
   }
 }

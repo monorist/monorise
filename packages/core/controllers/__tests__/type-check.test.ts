@@ -10,13 +10,8 @@ const container = new Proxy(
     config: {
       EntityConfig: {
         user: {
-          mutual: {
-            mutualFields: {
-              orderIds: {
-                entityType: 'order',
-                mutual: { asEntity: { name: 'secret' } },
-              },
-            },
+          mutuals: {
+            orderIds: { target: 'order', mutual: { asEntity: 'secret' } },
           },
         },
         order: {},

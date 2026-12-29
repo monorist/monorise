@@ -4,7 +4,7 @@ import {
 } from '@aws-sdk/client-firehose';
 import type { _Record as DynamoDBStreamRecord } from '@aws-sdk/client-dynamodb-streams';
 import { unmarshall } from '@aws-sdk/util-dynamodb';
-import type { Entity as EntityType, createEntityConfig } from '@monorise/base';
+import { type EntityConfigs, linkBetween } from '../helpers/entity-config';
 import type { DynamoDBBatchItemFailure } from 'aws-lambda';
 
 export type AnalyticsManifest = {
@@ -113,7 +113,7 @@ export function parseAnalyticsManifest(): AnalyticsManifest {
 export function datasetForRecord(
   record: DynamoDBStreamRecord,
   manifest: AnalyticsManifest,
-  config: Record<EntityType, ReturnType<typeof createEntityConfig>>,
+  config: EntityConfigs,
 ): { name: string; kind: 'entity' | 'mutual'; granularity: 'day' | 'hour' } | undefined {
   const image = record.dynamodb?.NewImage ?? record.dynamodb?.OldImage;
   if (!image?.PK?.S || image.SK?.S !== '#METADATA#') return undefined;
@@ -131,28 +131,23 @@ export function datasetForRecord(
   }
 
   const item = unmarshall(image);
-  const pair = [item.byEntityType, item.entityType].sort().join('::');
-  for (const entityConfig of Object.values(config)) {
-    for (const field of Object.values(
-      entityConfig.mutual?.mutualFields ?? {},
-    )) {
-      const mutual = field.mutual;
-      if (!mutual?.name) continue;
-      if ([entityConfig.name, field.entityType].sort().join('::') !== pair) continue;
-      const dataset = manifest.datasets.find(
-        (candidate) => candidate.kind === 'mutual' && candidate.name === mutual.name,
-      );
-      return dataset && {
-        name: dataset.name,
-        kind: dataset.kind,
-        granularity: dataset.partition.granularity,
-      };
+  const link = linkBetween(config, item.byEntityType, item.entityType);
+  const dataset =
+    link &&
+    manifest.datasets.find(
+      ({ kind, name }) => kind === 'mutual' && name === link.name,
+    );
+  return (
+    dataset && {
+      name: dataset.name,
+      kind: dataset.kind,
+      granularity: dataset.partition.granularity,
     }
-  }
+  );
 }
 
 export const handler = (
-  config: Record<EntityType, ReturnType<typeof createEntityConfig>>,
+  config: EntityConfigs,
 ) => async (event: { Records: DynamoDBStreamRecord[] }) => {
   const streamName = process.env.ANALYTICS_DELIVERY_STREAM;
   if (!streamName) throw new Error('ANALYTICS_DELIVERY_STREAM is required.');

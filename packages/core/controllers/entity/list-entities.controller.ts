@@ -1,6 +1,6 @@
 import type { Entity } from '@monorise/base';
 import { createMiddleware } from 'hono/factory';
-import { z } from 'zod';
+import * as z from 'zod';
 import type { EntityRepository } from '../../data/Entity';
 import type { SearchRepository } from '../../data/Search';
 import { invalidQuery, limitParam } from '../limit-param';
@@ -36,10 +36,10 @@ export class ListEntitiesController {
       if (!parsed.success) return invalidQuery(c, parsed.error);
       const { lastKey, query, limit, start, end } = parsed.data;
       if (query) {
-        // `search` looks matches up by word; `searchableFields` scans.
-        const results = this.searchRepository.searchConfig(entityType)
-          ? await this.searchRepository.searchEntities(entityType, query)
-          : await this.entityRepository.queryEntities(entityType, query);
+        const results = await this.searchRepository.searchEntities(
+          entityType,
+          query,
+        );
 
         return c.json({
           data: results.items.map((item) => item.toJSON()),

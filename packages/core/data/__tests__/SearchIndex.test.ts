@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { createEntityConfig } from '../../../base';
+import { defineEntity } from '../../../base';
 import type { Entity as EntityType } from '../../../base';
 import { ENTITY_REPLICATION_INDEX } from '../../configs/service.config';
 import {
@@ -21,13 +21,14 @@ import { SearchRepository } from '../Search';
 const MEMBER = 'member' as unknown as EntityType;
 
 const entityConfig = {
-  [MEMBER]: createEntityConfig({
-    name: MEMBER,
+  [MEMBER]: defineEntity('member', {
     displayName: 'Member',
-    baseSchema: z
-      .object({ name: z.string(), email: z.string(), age: z.number() })
-      .partial(),
-    search: { fields: [{ field: 'name' }, { field: 'email' }] },
+    fields: {
+      name: z.string().optional(),
+      email: z.string().optional(),
+      age: z.number().optional(),
+    },
+    search: ['name', 'email'],
   }),
 } as unknown as ConstructorParameters<typeof EntityRepository>[0];
 

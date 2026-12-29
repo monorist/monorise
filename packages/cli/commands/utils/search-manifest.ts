@@ -21,15 +21,15 @@ export function searchDefaultsDeclaration(defaults: unknown): string {
 }
 
 // The project's own base package, so hashes match what its Lambdas compute.
-async function loadProjectBase(projectRoot: string) {
+export async function loadProjectBase(projectRoot: string) {
   const name = detectCombinedPackage(projectRoot)
     ? 'monorise/base'
     : '@monorise/base';
   const require = createRequire(path.join(projectRoot, 'package.json'));
   const base = await import(pathToFileURL(require.resolve(name)).href);
-  if (typeof base.searchConfigHash !== 'function') {
+  if (typeof base.defineEntity !== 'function') {
     throw new Error(
-      `'search' needs a newer ${name}: this version doesn't support the search index.`,
+      `This version of the CLI needs a newer ${name}. Update them together.`,
     );
   }
   return base;

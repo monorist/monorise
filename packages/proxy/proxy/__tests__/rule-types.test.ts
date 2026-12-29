@@ -8,8 +8,8 @@ import { describe, expect, it } from 'vitest';
 // augmentation of @monorise/base, then rules. Each `@ts-expect-error` line
 // must fail to compile, and everything else must compile, or the test fails.
 const rulesFile = `
-import { createEntityConfig, Entity } from '@monorise/base';
-import { z } from 'zod';
+import { defineEntity, mutual, Entity } from '@monorise/base';
+import * as z from 'zod';
 import {
   type EntityOperation,
   type ProxyRule,
@@ -27,9 +27,12 @@ declare module '@monorise/base' {
     ORDER = 'order',
   }
   export interface EntitySchemaMap {
-    [Entity.LEARNER]: { name?: string; courseIds?: string[] };
+    [Entity.LEARNER]: { name?: string };
     [Entity.COURSE]: { name?: string };
     [Entity.ORDER]: { total?: number; status?: string };
+  }
+  export interface EntityCreateMap {
+    [Entity.LEARNER]: { name?: string; courseIds?: string[] };
   }
   export interface ApiKeyMutualDataFields {
     [Entity.LEARNER]: { [Entity.COURSE]: 'role' | 'appliedAt' };
@@ -41,7 +44,7 @@ type Session = { userId: string; learnerId?: string };
 
 // A shared rule fits under any entity, action or relationship.
 const isMine: ProxyRule<Session> = (op, { session }) =>
-  (op.kind === 'relationship' ? op.byEntityId : op.kind === 'entity' ? op.entityId : undefined) ===
+  (op.kind === 'mutual' ? op.byEntityId : op.kind === 'entity' ? op.entityId : undefined) ===
   session?.userId;
 
 const rules: ProxyRules<Session> = {
@@ -61,7 +64,7 @@ const rules: ProxyRules<Session> = {
     },
   },
   [Entity.LEARNER]: {
-    create: isMine,
+    create: (op) => op.payload?.courseIds?.length === 1,
     mutuals: {
       [Entity.COURSE]: {
         read: (op, { session }) => op.byEntityId === session?.learnerId,
@@ -94,14 +97,10 @@ const reused: ProxyRules<Session> = { [Entity.ORDER]: { update: notPaid } };
 // The generated config, with everything else it exports.
 const config = {
   EntityConfig: {
-    [Entity.LEARNER]: createEntityConfig({
-      name: 'learner',
+    [Entity.LEARNER]: defineEntity('learner', {
       displayName: 'Learner',
-      baseSchema: z.object({ name: z.string() }).partial(),
-      mutual: {
-        mutualSchema: z.object({ courseIds: z.string().array() }).partial(),
-        mutualFields: { courseIds: { entityType: Entity.COURSE } },
-      },
+      fields: { name: z.string().optional() },
+      mutuals: { courseIds: mutual('course') },
     }),
   },
   AllowedEntityTypes: [Entity.LEARNER],
@@ -123,10 +122,9 @@ export const { GET, POST } = proxy;
 createProxyHandler({ config, apiKey: 'admin-key', rules: { '*': allow } });
 
 // A condition's args are typed from its schema, beside the saved data.
-createEntityConfig({
-  name: 'order',
+defineEntity('order', {
   displayName: 'Order',
-  baseSchema: z.object({ total: z.number(), status: z.string() }).partial(),
+  fields: { total: z.number().optional(), status: z.string().optional() },
   updateConditions: {
     unpaid: { status: { $ne: 'paid' } },
     open: (data) => ({ status: data.status ?? 'new' }),
@@ -147,10 +145,9 @@ createEntityConfig({
     },
   },
 });
-createEntityConfig({
-  name: 'order',
+defineEntity('order', {
   displayName: 'Order',
-  baseSchema: z.object({ total: z.number() }).partial(),
+  fields: { total: z.number().optional() },
   updateConditions: {
     totalWithin: {
       args: z.object({ max: z.number() }),
@@ -159,10 +156,9 @@ createEntityConfig({
     },
   },
 });
-createEntityConfig({
-  name: 'order',
+defineEntity('order', {
   displayName: 'Order',
-  baseSchema: z.object({ total: z.number() }).partial(),
+  fields: { total: z.number().optional() },
   updateConditions: {
     totalWithin: {
       args: z.object({ max: z.number() }),

@@ -1,5 +1,6 @@
 import type { AttributeValue } from '@aws-sdk/client-dynamodb';
-import type { Entity as EntityType } from '@monorise/base';
+import type { AnyEntity, Entity as EntityType } from '@monorise/base';
+import { adjustStart } from '../helpers/stored-defaults';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
 
 type ConditionExpression = {
@@ -8,74 +9,91 @@ type ConditionExpression = {
   ExpressionAttributeValues: Record<string, AttributeValue>;
 };
 
-type Check = { kind: string; value?: number; inclusive?: boolean };
+type Check = {
+  kind: 'min' | 'max' | 'equal' | 'int';
+  value?: number;
+  inclusive?: boolean;
+};
 
 // The parts of a zod schema read here. Read by name rather than instanceof,
 // since a project can bundle its own copy of zod.
-type SchemaDef = {
-  typeName?: string;
-  innerType?: Schema;
-  schema?: Schema;
-  type?: Schema;
-  unknownKeys?: string;
-  catchall?: Schema;
-  checks?: Check[];
-  options?: Schema[];
-  out?: Schema;
+type CheckDef = {
+  check?: string;
+  format?: string;
   value?: unknown;
+  inclusive?: boolean;
 };
-type Schema = { _def?: SchemaDef; shape?: Record<string, Schema> };
-
-const WRAPPERS = new Set([
-  'ZodOptional',
-  'ZodNullable',
-  'ZodDefault',
-  'ZodCatch',
-  'ZodReadonly',
-  'ZodBranded',
-  'ZodEffects',
-  'ZodPipeline',
-]);
+type SchemaDef = CheckDef & {
+  type?: string;
+  innerType?: Schema;
+  out?: Schema;
+  checks?: { _zod: { def: CheckDef } }[];
+  options?: Schema[];
+  values?: unknown[];
+};
+type Schema = { _zod: { def: SchemaDef } };
 
 // Types that never hold a number.
 const NOT_NUMBERS = new Set([
-  'ZodString',
-  'ZodBoolean',
-  'ZodBigInt',
-  'ZodDate',
-  'ZodEnum',
-  'ZodObject',
-  'ZodDiscriminatedUnion',
-  'ZodArray',
-  'ZodTuple',
-  'ZodRecord',
-  'ZodMap',
-  'ZodSet',
-  'ZodNull',
-  'ZodUndefined',
-  'ZodNever',
+  'string',
+  'boolean',
+  'bigint',
+  'symbol',
+  'date',
+  'enum',
+  'object',
+  'array',
+  'tuple',
+  'record',
+  'map',
+  'set',
+  'file',
+  'null',
+  'undefined',
+  'void',
+  'never',
+  'nan',
+  'template_literal',
 ]);
 
-const unwrap = (schema: Schema): Schema => {
-  let current = schema;
-  while (WRAPPERS.has(current._def?.typeName ?? '')) {
-    const inner =
-      current._def?.innerType ??
-      current._def?.schema ??
-      current._def?.type ??
-      current._def?.out;
-    if (!inner) break;
-    current = inner;
+const unwrap = (schema: Schema): SchemaDef => {
+  let { def } = schema._zod;
+  for (;;) {
+    // Optional, nullable, default and the like have an inner type. A pipe
+    // stores what comes out of it.
+    const inner = def.innerType ?? (def.type === 'pipe' ? def.out : undefined);
+    if (!inner) return def;
+    def = inner._zod.def;
   }
-  return current;
 };
-
-const acceptsUndeclared = ({ _def }: Schema) =>
-  _def?.unknownKeys === 'passthrough' ||
-  (_def?.catchall?._def?.typeName ?? 'ZodNever') !== 'ZodNever';
 
 const refuse = (message: string): never => {
   throw new StandardError(StandardErrorCode.INVALID_ADJUSTMENT, message);
+};
+
+// The limits of z.int32() and z.uint32().
+const FORMAT_RANGES: Record<string, [number, number]> = {
+  int32: [-2147483648, 2147483647],
+  uint32: [0, 4294967295],
+};
+
+const toChecks = ({ check, format = '', value, inclusive }: CheckDef) => {
+  const checks: Check[] = [];
+  if (check === 'greater_than') {
+    checks.push({ kind: 'min', value: Number(value), inclusive });
+  } else if (check === 'less_than') {
+    checks.push({ kind: 'max', value: Number(value), inclusive });
+  } else if (check === 'number_format') {
+    if (format.includes('int')) checks.push({ kind: 'int' });
+    const range = FORMAT_RANGES[format];
+    if (range) {
+      checks.push(
+        { kind: 'min', value: range[0], inclusive: true },
+        { kind: 'max', value: range[1], inclusive: true },
+      );
+    }
+  }
+  return checks;
 };
 
 /**
@@ -84,18 +102,18 @@ const refuse = (message: string): never => {
  * type this doesn't know may hold any number.
  */
 const numberKinds = (schema: Schema): Check[][] => {
-  const {
-    typeName = '',
-    checks = [],
-    options,
-    value,
-  } = unwrap(schema)._def ?? {};
-  if (NOT_NUMBERS.has(typeName)) return [];
-  if (typeName === 'ZodNumber') return [checks];
-  if (typeName === 'ZodUnion' && options) return options.flatMap(numberKinds);
-  if (typeName === 'ZodLiteral') {
-    if (typeof value !== 'number') return [];
-    return [[{ kind: 'equal', value }]];
+  const def = unwrap(schema);
+  const { type = '', checks = [], options, values } = def;
+  if (NOT_NUMBERS.has(type)) return [];
+  if (type === 'number') {
+    // `z.int()` is a check itself; `z.number().int()` holds one.
+    return [[def, ...checks.map(({ _zod }) => _zod.def)].flatMap(toChecks)];
+  }
+  if (type === 'union' && options) return options.flatMap(numberKinds);
+  if (type === 'literal' && values) {
+    return values
+      .filter((value) => typeof value === 'number')
+      .map((value) => [{ kind: 'equal', value }]);
   }
   return [[]];
 };
@@ -115,6 +133,18 @@ const toDecimal = (value: number): { digits: bigint; exponent: number } => {
 };
 
 const powerOfTen = (exponent: number) => BigInt(`1${'0'.repeat(exponent)}`);
+
+/** `a + b` as DynamoDB adds them: in decimals, so 0.1 + 0.2 is 0.3. */
+export const addDecimals = (a: number, b: number): number => {
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return a + b;
+  const x = toDecimal(a);
+  const y = toDecimal(b);
+  const exponent = Math.min(x.exponent, y.exponent);
+  const digits =
+    x.digits * powerOfTen(x.exponent - exponent) +
+    y.digits * powerOfTen(y.exponent - exponent);
+  return Number(`${digits}e${exponent}`);
+};
 
 /**
  * `limit - delta` as a DynamoDB number, worked out in decimals: DynamoDB adds
@@ -152,8 +182,8 @@ type Limit = {
   operator: '<' | '<=' | '>' | '>=' | '=';
   /** What to compare the value stored before the adjustment with. */
   threshold: string;
-  /** Whether the adjustment alone, of a missing field, is within it. */
-  takesDelta: boolean;
+  /** Whether the adjustment of a missing field is within it. */
+  takesMissing: boolean;
 };
 
 /**
@@ -163,6 +193,7 @@ type Limit = {
 const limitOf = (
   { kind, value = 0, inclusive }: Check,
   delta: number,
+  start: number,
   always: boolean,
 ): Limit[] => {
   const isMin = kind === 'min' && (always || delta < 0);
@@ -171,16 +202,17 @@ const limitOf = (
   if (!isMin && !isMax && !isEqual) return [];
   const threshold = thresholdOf(value, delta, isMin);
   if (threshold === undefined) return [];
+  const first = addDecimals(start, delta);
   if (isEqual) {
-    return [{ operator: '=', threshold, takesDelta: delta === value }];
+    return [{ operator: '=', threshold, takesMissing: first === value }];
   }
   return [
     {
       operator: `${isMin ? '>' : '<'}${inclusive ? '=' : ''}`,
       threshold,
-      takesDelta:
-        (isMin ? delta > value : delta < value) ||
-        (!!inclusive && delta === value),
+      takesMissing:
+        (isMin ? first > value : first < value) ||
+        (!!inclusive && first === value),
     },
   ];
 };
@@ -202,14 +234,9 @@ const MAX_LIMITS_LENGTH = 3000;
  */
 export const adjustmentLimits = (
   entityType: EntityType,
-  config: { baseSchema?: unknown; createSchema?: unknown } | undefined,
+  entity: AnyEntity,
   adjustments: Record<string, number>,
 ): ConditionExpression | undefined => {
-  const schemas = [config?.baseSchema, config?.createSchema].filter(
-    (schema): schema is Schema => !!(schema as Schema | undefined)?.shape,
-  );
-  if (!schemas.length) return undefined;
-
   const conditions: string[] = [];
   const names: Record<string, string> = { '#data': 'data' };
   const values: Record<string, AttributeValue> = {};
@@ -220,16 +247,11 @@ export const adjustmentLimits = (
   };
 
   for (const [index, [field, delta]] of Object.entries(adjustments).entries()) {
-    const declaring = schemas.find(
-      ({ shape }) =>
-        shape && Object.prototype.hasOwnProperty.call(shape, field),
-    );
-    if (!declaring?.shape) {
-      if (schemas.some(acceptsUndeclared)) continue;
+    if (!Object.prototype.hasOwnProperty.call(entity.fields, field)) {
       return refuse(`'${field}' is not a field of '${entityType}'`);
     }
 
-    const kinds = numberKinds(declaring.shape[field]);
+    const kinds = numberKinds(entity.fields[field]);
     if (!kinds.length) {
       return refuse(`'${field}' of '${entityType}' is not a number`);
     }
@@ -241,8 +263,9 @@ export const adjustmentLimits = (
       return refuse(`'${field}' of '${entityType}' takes whole numbers`);
     }
 
+    const start = adjustStart(entity, field);
     const limits = fitting.map((checks) =>
-      checks.flatMap((check) => limitOf(check, delta, kinds.length > 1)),
+      checks.flatMap((check) => limitOf(check, delta, start, kinds.length > 1)),
     );
     // A kind without a limit takes any result.
     if (limits.some((limit) => !limit.length)) continue;
@@ -251,8 +274,9 @@ export const adjustmentLimits = (
     names[`#limit${index}`] = field;
     // The result fits the field when it fits any one kind of number.
     const fits: string[] = [];
-    // A missing field counts as 0, as the adjustment itself reads it.
-    if (limits.some((limit) => limit.every(({ takesDelta }) => takesDelta))) {
+    if (
+      limits.some((limit) => limit.every(({ takesMissing }) => takesMissing))
+    ) {
       fits.push(`attribute_not_exists(${ref})`);
     }
     const exact: string[] = [];

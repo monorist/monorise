@@ -1,57 +1,89 @@
-import type { Entity as EntityType, createEntityConfig } from '@monorise/base';
-// import { EntityConfig } from '#/lambda-layer/monorise';
+import type { Entity as EntityType } from '@monorise/base';
+import {
+  type EntityConfigs,
+  entityConfigOf,
+  linksIn,
+  relationsOf,
+} from '../helpers/entity-config';
 import {
   type publishEvent as publishEventType,
   throwFirstFailure,
 } from '../helpers/event';
-import { EVENT } from '../types/event';
+import type { WriteAccess } from '../services/write-body';
+import { EVENT, type EventDetail } from '../types/event';
 import type { Entity } from './Entity';
 
-type PublishEventProps<T extends EntityType> = {
-  entity: Entity<T>;
-  mutualPayload: Record<string, any>;
+export type PendingEvent = {
+  event: EventDetail;
+  payload: Record<string, unknown>;
 };
 
 export class EventUtils {
   constructor(
-    public EntityConfig: Record<
-      EntityType,
-      ReturnType<typeof createEntityConfig>
-    >,
+    public EntityConfig: EntityConfigs,
     private publishEvent: typeof publishEventType,
   ) {}
 
-  // Always when create entity, this must be called following, to make sure mutual data processor will be called
-  publishCreateMutualsEvent = async <T extends EntityType>({
-    entity,
-    mutualPayload,
-  }: PublishEventProps<T>) => {
-    const publishEventPromises = [];
-    for (const [fieldKey, config] of Object.entries(
-      this.EntityConfig[entity.entityType].mutual?.mutualFields || {},
-    )) {
-      const toMutualIds = config.toMutualIds;
-      const mutualPayloadByFieldKey = mutualPayload[fieldKey];
-      if (!mutualPayloadByFieldKey) continue;
-
-      publishEventPromises.push(
-        this.publishEvent({
-          event: EVENT.CORE.ENTITY_MUTUAL_TO_CREATE,
+  /**
+   * The events that make an entity's mutuals match the mutual fields a body sent:
+   * one for each mutual field the body names. On an update the processor takes an
+   * event's IDs as the whole set of mutuals, so a mutual field left out has none.
+   */
+  relationEvents(
+    write: 'create' | 'update',
+    entity: { entityType: EntityType; entityId: string; updatedAt?: string },
+    relations: Record<string, unknown>,
+    access: WriteAccess = 'server',
+  ): PendingEvent[] {
+    const publishedAt = entity.updatedAt || new Date().toISOString();
+    return Object.entries(
+      relationsOf(entityConfigOf(this.EntityConfig, entity.entityType)),
+    ).flatMap(([field, { target }]) => {
+      const value = relations[field];
+      if (value === undefined || (write === 'create' && value === null)) {
+        return [];
+      }
+      const { ids, sent } = linksIn(value);
+      return [
+        {
+          event:
+            write === 'create'
+              ? EVENT.CORE.ENTITY_MUTUAL_TO_CREATE
+              : EVENT.CORE.ENTITY_MUTUAL_TO_UPDATE,
           payload: {
             byEntityType: entity.entityType,
             byEntityId: entity.entityId,
-            entityType: config.entityType,
-            field: fieldKey,
-            mutualIds: toMutualIds
-              ? toMutualIds(mutualPayloadByFieldKey)
-              : mutualPayloadByFieldKey,
-            customContext: toMutualIds ? mutualPayloadByFieldKey : {},
-            publishedAt: entity.updatedAt || new Date().toISOString(),
+            entityType: target,
+            field,
+            mutualIds: ids,
+            sent,
+            ...(access === 'client' && { access }),
+            publishedAt,
           },
-        }),
-      );
-    }
-    // Every send finishes before a failed one is thrown.
-    throwFirstFailure(await Promise.allSettled(publishEventPromises));
+        },
+      ];
+    });
+  }
+
+  /** Sends them all, then throws the first failure, if any. */
+  publishRelationEvents = async <T extends EntityType>(
+    write: 'create' | 'update',
+    entity: Entity<T>,
+    relations: Record<string, unknown>,
+    access?: WriteAccess,
+  ) => {
+    const events = this.relationEvents(
+      write,
+      {
+        entityType: entity.entityType,
+        entityId: entity.entityId as string,
+        updatedAt: entity.updatedAt,
+      },
+      relations,
+      access,
+    );
+    throwFirstFailure(
+      await Promise.allSettled(events.map((event) => this.publishEvent(event))),
+    );
   };
 }

@@ -16,15 +16,17 @@
   "scripts": {
     "build": "tsup",
     "dev": "tsup --watch",
+    "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "peerDependencies": {
-    "zod": "^3.25.67"
+    "zod": "^4.6.7"
   },
-  "files": [
-    "dist"
-  ]
+  "files": ["dist"],
+  "devDependencies": {
+    "vitest": "^3.1.1"
+  }
 }

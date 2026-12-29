@@ -5,10 +5,12 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import {
   type Entity as EntityType,
-  createEntityConfig,
-  createMutualConfig,
+  defineEntity,
+  defineMutual,
+  mutual,
 } from '../../../base';
 import { setupCommonRoutes } from '../../controllers/setupRoutes';
+import type { EntityConfigs } from '../../helpers/entity-config';
 import {
   createDynamoDbClient,
   createTestTable,
@@ -33,29 +35,28 @@ const BOX = 'box' as unknown as EntityType;
 const schema = z.object({ title: z.string() }).partial();
 const container = new DependencyContainer({
   EntityConfig: {
-    item: createEntityConfig({
-      name: 'item',
+    item: defineEntity('item', {
       displayName: 'Item',
-      baseSchema: schema,
-    }),
-    box: createEntityConfig({
-      name: 'box',
-      displayName: 'Box',
-      baseSchema: schema,
-      mutual: {
-        mutualSchema: z.object({ itemIds: z.string().array() }).partial(),
-        mutualFields: {
-          itemIds: {
-            entityType: ITEM,
-            mutual: createMutualConfig({
-              entities: [BOX, ITEM],
-              mutualDataSchema: z.object({}),
-            }),
-          },
-        },
+      fields: {
+        title: z.string().optional(),
       },
     }),
-  } as unknown as Record<EntityType, ReturnType<typeof createEntityConfig>>,
+    box: defineEntity('box', {
+      displayName: 'Box',
+      fields: {
+        title: z.string().optional(),
+      },
+      mutuals: {
+        itemIds: mutual(
+          defineMutual({
+            name: 'box-item',
+            between: ['box', 'item'],
+            data: z.object({}),
+          }),
+        ),
+      },
+    }),
+  } as unknown as EntityConfigs,
   AllowedEntityTypes: [ITEM, BOX],
   EmailAuthEnabledEntities: [],
   tableName: TABLE_NAME,

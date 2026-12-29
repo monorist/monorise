@@ -1,10 +1,10 @@
 import { Hono } from 'hono';
 import { describe, expect, it, vi } from 'vitest';
-import { z as z3 } from 'zod';
+import { z as z3 } from 'zod/v3';
 import { z as z4 } from 'zod/v4';
 import * as mini from 'zod/v4-mini';
 import * as core from 'zod/v4/core';
-import { createEntityConfig } from '../../../base';
+import { defineEntity } from '../../../base';
 import { flattenZodError } from '../../errors/zod-error';
 import { TransactionService } from '../../services/transaction.service';
 import { AdjustEntityController } from '../entity/adjust-entity.controller';
@@ -28,15 +28,6 @@ const refusedBy = {
   }).error,
 };
 
-const config = {
-  item: createEntityConfig({
-    name: 'item',
-    displayName: 'Item',
-    baseSchema: z3.object({ age: z3.number() }).partial(),
-    mutual: { mutualSchema: z3.object({}), mutualFields: {} },
-  } as never),
-} as never;
-
 // Each route, with what it calls failing with `error`.
 const routes = {
   'create entity': (error: unknown) =>
@@ -52,11 +43,9 @@ const routes = {
       adjustEntity: vi.fn().mockRejectedValue(error),
     } as never),
   'upsert entity': (error: unknown) =>
-    new UpsertEntityController(
-      config,
-      { upsertEntity: vi.fn().mockRejectedValue(error) } as never,
-      vi.fn(),
-    ),
+    new UpsertEntityController({
+      upsertEntity: vi.fn().mockRejectedValue(error),
+    } as never),
   'create mutual': (error: unknown) =>
     new CreateMutualController({
       createMutual: vi.fn().mockRejectedValue(error),
@@ -133,7 +122,7 @@ it('takes a refused field of any name', () => {
 it("names a transaction's operation in any zod error", async () => {
   const error = refusedBy['zod/v4-mini'];
   const service = new TransactionService(
-    config,
+    { item: defineEntity('item', { displayName: 'Item', fields: {} }) } as never,
     [],
     {} as never,
     {} as never,
