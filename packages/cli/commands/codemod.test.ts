@@ -15,7 +15,7 @@ export default createEntityConfig({
 });
 `;
 
-test('codemod leaves files with uncommitted changes alone unless forced', async () => {
+test('codemod leaves files git could not restore alone unless forced', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'monorise-codemod-'));
   const file = path.join(root, 'user.ts');
   const git = (...args: string[]) =>
@@ -29,6 +29,11 @@ test('codemod leaves files with uncommitted changes alone unless forced', async 
     );
   try {
     fs.writeFileSync(file, config);
+    await assert.rejects(
+      runCodemodCommand([], root),
+      /aren't committed/,
+      'outside a repository',
+    );
     git('init');
     await assert.rejects(runCodemodCommand([], root), /user\.ts/);
     assert.equal(fs.readFileSync(file, 'utf8'), config);

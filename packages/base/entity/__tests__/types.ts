@@ -122,7 +122,11 @@ export const refused = () => [
   // @ts-expect-error not a role
   relation(projectMember, { data: { role: 'boss' } }),
   relation(projectMember, {
-    data: ({ current }) => ({ role: current?.role ?? 'editor' }),
+    data: ({ current }) => {
+      // @ts-expect-error a stored link can lack a field with a default
+      const role: string | undefined = current && current.role.trim();
+      return { role: current?.role ?? 'editor' };
+    },
   }),
 ];
 

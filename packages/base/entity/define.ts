@@ -130,8 +130,11 @@ export type LinkDataFn<D extends z.ZodObject = z.ZodObject> = (link: {
   id: string;
   /** Every ID the relation has after the write. */
   ids: string[];
-  /** The stored link data, for a link the write keeps. */
-  current?: z.output<D>;
+  /**
+   * The link data as stored, for a link the write keeps. Defaults aren't
+   * filled in, so a field that has one can be missing.
+   */
+  current?: z.input<D>;
   /** The data the body sent with this ID, if any. */
   sent?: LinkInput<D>;
   /** What a tree's processors passed on, if one made this write. */

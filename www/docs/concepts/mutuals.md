@@ -130,7 +130,7 @@ relations: {
 |---|---|
 | `id` | The linked entity's ID |
 | `ids` | Every ID the relation has after the write |
-| `current` | The stored link data, for a link the write keeps |
+| `current` | The link data as stored, for a link the write keeps. A field with a default can be missing on an older link |
 | `sent` | The data the body sent with this ID |
 | `context` | What a [tree's](/concepts/trees) processors passed on, if one made this write |
 

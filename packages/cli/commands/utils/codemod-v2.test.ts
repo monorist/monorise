@@ -167,7 +167,9 @@ test('monorise codemod converts a project once, and skips node_modules', async (
       fs.writeFileSync(path.join(root, file), ORDER);
     }
 
-    const { changed, todos } = await runCodemodCommand([], root);
+    const { changed, todos } = await runCodemodCommand([], root, {
+      force: true,
+    });
     assert.deepEqual(changed, [files[0]]);
     assert.deepEqual(Object.keys(todos), [files[0]]);
     assert.equal(fs.readFileSync(path.join(root, files[1]), 'utf8'), ORDER);

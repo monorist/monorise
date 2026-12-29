@@ -10,6 +10,10 @@ v2 replaces `createEntityConfig` and `createMutualConfig` with [`defineEntity`](
 | Who can write a field | API key policies alone | Also [`immutable` and `serverOnly`](/concepts/entities#who-can-write-a-field) |
 | Misspelt fields | Dropped without a word | Refused with a 400 |
 
+::: warning If you use `?asEntity=` or `options.asEntity`
+Check that each pair you pass it for has a `defineLink` with that `asEntity`. Add the missing ones as part of the upgrade. A change to a link's data is only checked against the entity its `defineLink` names, and that goes for links you made before. Without one, changes to those links aren't checked, and are still copied to their entities.
+:::
+
 ## 1. Convert the configs
 
 Commit your work first, since the command edits files in place. Then, with v2 and `zod@^4.6.7` installed:
@@ -29,7 +33,7 @@ Give it the folder that holds your entity and mutual configs. It converts what i
 
 A link without a `name` gets one from its two entities, such as `order-product`. If you use [analytics](/concepts/analytics), that starts a dataset for it.
 
-It rewrites files in place, so it stops if one of them has uncommitted changes. `--force` converts them anyway.
+It rewrites files in place, so it stops unless each of them is committed to git. `--force` converts them anyway.
 
 It also lists places where Zod 4 behaves differently and TypeScript may not notice, such as a `z.record()` with an enum as its key. To check your apps and services too, run it once more over the whole project: `npx monorise codemod .`
 
@@ -79,7 +83,7 @@ See [Zod's migration guide](https://zod.dev/v4/changelog) for the rest.
 - A rule holds for calls from your own code as well as for API requests.
 - An adjustment of a field that isn't stored starts from its `.default()`, not always from 0.
 - Link data sent with a relation is checked with the request. So is a new link without the data its link requires. Data that a relation's `data` function returns is checked when the link is written, in the background.
-- `?asEntity=`, or `options.asEntity` in your own code, can only repeat the `asEntity` in the pair's `defineLink`. If you store links as entities without one, define it before you upgrade: it's also what changes to those links are checked by.
+- `?asEntity=`, or `options.asEntity` in your own code, can only repeat the `asEntity` in the pair's `defineLink`.
 - `maxObjectUpdateLevel` can't be used on a link stored as an entity that has rules.
 - The proxy shows your rules a relationship `update` for link data sent with a relation in an update.
 

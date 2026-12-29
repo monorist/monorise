@@ -8,6 +8,7 @@ import { CreateMutualController } from '../../mutual/create-mutual.controller';
 import { CreateEntityController } from '../create-entity.controller';
 import { DeleteEntityController } from '../delete-entity.controller';
 import { UpdateEntityController } from '../update-entity.controller';
+import { UpsertEntityController } from '../upsert-entity.controller';
 
 // Both a taken unique value and a lost race answer 409, as a transaction's
 // conflicts already do.
@@ -23,6 +24,10 @@ const app = (service: Record<string, unknown>) => {
   hono.patch(
     '/entity/:entityType/:entityId',
     new UpdateEntityController(service as never).controller,
+  );
+  hono.put(
+    '/entity/:entityType/:entityId',
+    new UpsertEntityController(service as never).controller,
   );
   hono.delete(
     '/entity/:entityType/:entityId',
@@ -62,6 +67,20 @@ describe('conflict status', () => {
     }
   });
 
+  it.each([
+    StandardErrorCode.UNIQUE_VALUE_EXISTS,
+    StandardErrorCode.TRANSACTION_CONFLICT,
+    StandardErrorCode.CONDITIONAL_CHECK_FAILED,
+  ])('answers 409 for %s on an upsert', async (code) => {
+    const res = await send(
+      app({ upsertEntity: failingWith(code) }),
+      'PUT',
+      '/entity/user/u1',
+    );
+    expect(res.status).toBe(409);
+    expect((await res.json()).code).toBe(code);
+  });
+
   it('answers 409 for a delete that lost a race freeing a unique value', async () => {
     const res = await send(
       app({
@@ -79,7 +98,9 @@ describe('conflict status', () => {
 
   it('answers 409 for a relationship write that lost a race', async () => {
     const res = await send(
-      app({ createMutual: failingWith(StandardErrorCode.TRANSACTION_CONFLICT) }),
+      app({
+        createMutual: failingWith(StandardErrorCode.TRANSACTION_CONFLICT),
+      }),
       'POST',
       '/mutual/user/u1/team/t1',
     );

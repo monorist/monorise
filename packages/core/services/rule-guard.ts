@@ -12,6 +12,7 @@ import {
 import * as z from 'zod';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
 import { forLog } from '../helpers/debug';
+import { storedRange } from '../helpers/stored-number';
 import { addDecimals } from './adjustment-schema';
 
 type Data = Record<string, unknown>;
@@ -40,26 +41,6 @@ const asStored = (value: unknown): AttributeValue | undefined =>
 
 const isSame = (a: unknown, b: unknown) =>
   isDeepStrictEqual(asStored(a), asStored(b));
-
-/**
- * The numbers next to one, between which every stored number that reads back
- * as it lies. DynamoDB adds in decimals, so an adjusted field can hold more
- * digits than the number it's read as, a whole one included, and would never
- * equal it. No other whole number lies between them.
- */
-const neighbours = (
-  value: unknown,
-): [AttributeValue, AttributeValue] | undefined => {
-  // Nothing but 0 reads back as 0.
-  if (typeof value !== 'number' || value === 0) return undefined;
-  const beside = (step: 1 | -1) => {
-    const bits = new BigInt64Array(new Float64Array([value]).buffer);
-    bits[0] += BigInt(step);
-    return new Float64Array(bits.buffer)[0];
-  };
-  const [low, high] = [beside(-1), beside(1)].sort((a, b) => a - b);
-  return [{ N: String(low) }, { N: String(high) }];
-};
 
 /** Throws a ZodError when a new entity's data breaks a rule. */
 export const assertCreateRules = (entity: AnyEntity, data: Data): void => {
@@ -163,11 +144,17 @@ export const planGuardedChange = (
           conditions.push(`attribute_not_exists(#data.#guard${index})`);
           continue;
         }
-        const range = neighbours(stored[field]);
+        const range =
+          typeof stored[field] === 'number'
+            ? storedRange(stored[field])
+            : undefined;
         if (range) {
-          [guarded[`:guard${index}`], guarded[`:guard${index}to`]] = range;
+          const { low, high } = range;
+          guarded[`:guard${index}`] = { N: low.N };
+          guarded[`:guard${index}to`] = { N: high.N };
           conditions.push(
-            `#data.#guard${index} > :guard${index} AND #data.#guard${index} < :guard${index}to`,
+            `#data.#guard${index} ${low.inclusive ? '>=' : '>'} :guard${index}`,
+            `#data.#guard${index} ${high.inclusive ? '<=' : '<'} :guard${index}to`,
           );
           continue;
         }

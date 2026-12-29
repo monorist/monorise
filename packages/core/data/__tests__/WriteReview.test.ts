@@ -370,6 +370,19 @@ describe('a kept link', () => {
     expect(failures).toEqual({ batchItemFailures: [] });
     const { Item } = await db.getItem({ TableName: TABLE, Key: key });
     expect(Item?.mutualData.M).toEqual({ role: { S: 'a' } });
+    // One it drops is removed, so the relation was found.
+    await send('PUT', '/entity/guild/g8', { title: 'g' });
+    await container.mutualService.createMutual({
+      ...linkOf('s3', 'guild', 'g8'),
+      mutualPayload: { role: 'a' },
+    });
+    await guildEvent({ field: 'guilds', mutualIds: ['g9'] });
+    expect(
+      await container.mutualService.readLinkData(T('student'), 's3')(
+        'guild',
+        'g8',
+      ),
+    ).toBeUndefined();
 
     await guildEvent({
       field: 'guildIds',

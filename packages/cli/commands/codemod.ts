@@ -25,28 +25,27 @@ const sourceFiles = (target: string): string[] => {
     .sort();
 };
 
-/** Of `files`, those with changes git doesn't have. None outside a repository. */
-const uncommitted = (files: string[]): string[] =>
+/** Of `files`, those git couldn't restore: changed, ignored or not in it. */
+const unrecoverable = (files: string[]): string[] =>
   files.filter((file) => {
+    const git = (...args: string[]) =>
+      execFileSync('git', [...args, '--', path.basename(file)], {
+        cwd: path.dirname(file),
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).trim();
     try {
-      return execFileSync(
-        'git',
-        ['status', '--porcelain', '--', path.basename(file)],
-        {
-          cwd: path.dirname(file),
-          encoding: 'utf8',
-          stdio: ['ignore', 'pipe', 'ignore'],
-        },
-      ).trim();
+      return !git('ls-files') || !!git('status', '--porcelain');
     } catch {
-      return false;
+      // No git, or not a repository.
+      return true;
     }
   });
 
 /**
  * Rewrites every entity and mutual config under `targets` to the 2.0 model,
  * in place. Returns what's left to do by hand, by file. Writes nothing when a
- * file it would rewrite has uncommitted changes, unless `force`.
+ * file it would rewrite isn't committed to git as it is, unless `force`.
  */
 export async function runCodemodCommand(
   targets: string[],
@@ -88,10 +87,10 @@ export async function runCodemodCommand(
     if (notes.length) zodNotes[name] = notes;
   }
 
-  const unsaved = force ? [] : uncommitted([...converted.keys()]);
+  const unsaved = force ? [] : unrecoverable([...converted.keys()]);
   if (unsaved.length) {
     throw new Error(
-      `These files have uncommitted changes, and nothing was converted. Commit them first, or pass --force:\n${unsaved.map((file) => `  ${path.relative(root, file)}`).join('\n')}`,
+      `Nothing was converted, as these files aren't committed to git as they are. Commit them first, or pass --force:\n${unsaved.map((file) => `  ${path.relative(root, file)}`).join('\n')}`,
     );
   }
   for (const [file, code] of converted) fs.writeFileSync(file, code);
