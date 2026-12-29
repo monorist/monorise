@@ -13,7 +13,9 @@ export function zod4Notes(source: string, fileName = 'file.ts'): string[] {
     fileName.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
   );
   const zodNames = new Set<string>();
-  let readsConfigs = false;
+  // Schemas taken from configs, by their names before and after 2.0.
+  let readsConfigs =
+    /\b(?:FormSchema|finalSchema|baseSchema|createSchema)\b/.test(source);
   const consts = new Map<string, ts.Expression>();
   const collect = (node: ts.Node): void => {
     if (

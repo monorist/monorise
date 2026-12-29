@@ -1,7 +1,7 @@
 import type { Entity } from '@monorise/base';
 import { createMiddleware } from 'hono/factory';
 import httpStatus from 'http-status';
-import { z } from 'zod';
+import * as z from 'zod';
 import type { Mutual, MutualRepository } from '../../data/Mutual';
 import { invalidQuery, limitParam } from '../limit-param';
 

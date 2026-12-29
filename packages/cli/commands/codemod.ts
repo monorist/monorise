@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -24,13 +25,33 @@ const sourceFiles = (target: string): string[] => {
     .sort();
 };
 
+/** Of `files`, those with changes git doesn't have. None outside a repository. */
+const uncommitted = (files: string[]): string[] =>
+  files.filter((file) => {
+    try {
+      return execFileSync(
+        'git',
+        ['status', '--porcelain', '--', path.basename(file)],
+        {
+          cwd: path.dirname(file),
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'ignore'],
+        },
+      ).trim();
+    } catch {
+      return false;
+    }
+  });
+
 /**
  * Rewrites every entity and mutual config under `targets` to the 2.0 model,
- * in place. Returns what's left to do by hand, by file.
+ * in place. Returns what's left to do by hand, by file. Writes nothing when a
+ * file it would rewrite has uncommitted changes, unless `force`.
  */
 export async function runCodemodCommand(
   targets: string[],
   root = process.cwd(),
+  { force = false } = {},
 ): Promise<{
   changed: string[];
   todos: Record<string, string[]>;
@@ -40,7 +61,7 @@ export async function runCodemodCommand(
   // Loads the TypeScript compiler, which no other command needs.
   const { codemodV2 } = await import('./utils/codemod-v2');
   const { zod4Notes } = await import('./utils/zod4-notes');
-  const changed: string[] = [];
+  const converted = new Map<string, string>();
   const todos: Record<string, string[]> = {};
   const zodNotes: Record<string, string[]> = {};
 
@@ -59,14 +80,24 @@ export async function runCodemodCommand(
     }
     const result = codemodV2(source, file);
     if (result.changed) {
-      fs.writeFileSync(file, result.code);
-      changed.push(name);
+      converted.set(file, result.code);
     }
     if (result.todos.length) todos[name] = result.todos;
     // Of the converted file, whose lines these are.
     const notes = zod4Notes(result.code, file);
     if (notes.length) zodNotes[name] = notes;
   }
+
+  const unsaved = force ? [] : uncommitted([...converted.keys()]);
+  if (unsaved.length) {
+    throw new Error(
+      `These files have uncommitted changes, and nothing was converted. Commit them first, or pass --force:\n${unsaved.map((file) => `  ${path.relative(root, file)}`).join('\n')}`,
+    );
+  }
+  for (const [file, code] of converted) fs.writeFileSync(file, code);
+  const changed = [...converted.keys()].map((file) =>
+    path.relative(root, file),
+  );
 
   console.log(`Converted ${changed.length} file(s).`);
   for (const [file, left] of Object.entries(todos)) {

@@ -83,6 +83,12 @@ tags: {
 },
 ```
 
+### Where tag functions run
+
+Core runs them after each write. React also runs them in the browser, often, to update its lists before the index does, so keep them quick and free of side effects.
+
+A tag function can be `async` when it has to look something up. React can't use its result, so its lists change on their next read. It still calls the function once to find out that it's async, so don't rely on anything in it that only the server has.
+
 ## Querying tags (API)
 
 ```

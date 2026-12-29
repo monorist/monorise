@@ -18,7 +18,7 @@
     "typecheck": "npm run typecheck --workspaces --if-present",
     "docs:dev": "npm -w @monorise/www run docs:dev",
     "docs:build": "npm -w @monorise/www run docs:build",
-    "version": "npm run changeset -- version"
+    "version": "npm run changeset -- version && node scripts/drop-old-peers.mjs"
   },
   "files": [
     "dist"
@@ -36,6 +36,7 @@
     "@tsconfig/node20": "^20.1.4",
     "@types/aws-lambda": "8.10.160",
     "@types/node": "^22.13.9",
+    "semver": "^7.8.6",
     "tsup": "^8.5.1",
     "turbo": "^2.4.4",
     "typescript": "^5.1.6"

@@ -30,5 +30,12 @@ test('zod4Notes reads files that take schemas from the configs, and no others', 
     zod4Notes(`import { Schemas as S } from '#/monorise';\n${pick}`).length,
     1,
   );
+  for (const from of ['FormSchema[E.A]', 'config.finalSchema']) {
+    assert.equal(
+      zod4Notes(`const form = ${from}\n  .pick({ name: true })\n  .required();`)
+        .length,
+      1,
+    );
+  }
   assert.deepEqual(zod4Notes(`import { S } from './form';\n${pick}`), []);
 });

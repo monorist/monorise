@@ -782,14 +782,18 @@ const initCoreActions = (
     pendingTagCreates.set(entityType, pending);
   };
 
+  const asyncTags = new WeakSet<AnyEntity['tags'][string]>();
   // An entity's entries of one tag, worked out here. None for a tag function
-  // that's async: its lists catch up on their next read.
+  // that's async: its lists catch up on their next read. It's called once to
+  // find that out, and not again.
   const localTags = (
     tagsOf: AnyEntity['tags'][string],
     entity: CreatedEntity<Entity>,
   ): TagEntry[] | undefined => {
+    if (asyncTags.has(tagsOf)) return undefined;
     const entries = tagsOf(entity);
     if (Array.isArray(entries)) return entries;
+    asyncTags.add(tagsOf);
     entries.catch(() => {});
     return undefined;
   };

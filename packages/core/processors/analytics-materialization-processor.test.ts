@@ -59,4 +59,33 @@ describe('analytics materialization SQL', () => {
     expect(statements[1]).toContain("'$.byEntityType'");
     expect(statements[1]).toContain("'$.entityType'");
   });
+
+  test('keeps the tables of a link and an entity with one name apart', () => {
+    const locations = (['entity', 'mutual'] as const).map((kind) =>
+      datasetSql(
+        {
+          kind,
+          name: 'enrollment',
+          idColumn: 'enrollment_id',
+          endpoints: [],
+          currentTable: `enrollment_${kind}`,
+          historyTable: `enrollment_${kind}_changes`,
+          columns: [],
+        },
+        'monorise_analytics',
+        'analytics-bucket',
+      ).flatMap((sql) => sql.match(/LOCATION '[^']+'/)?.[0] ?? []),
+    );
+
+    expect(locations).toEqual([
+      [
+        "LOCATION 's3://analytics-bucket/curated/history/entities/enrollment/'",
+        "LOCATION 's3://analytics-bucket/current/entities/enrollment/'",
+      ],
+      [
+        "LOCATION 's3://analytics-bucket/curated/history/mutuals/enrollment/'",
+        "LOCATION 's3://analytics-bucket/current/mutuals/enrollment/'",
+      ],
+    ]);
+  });
 });

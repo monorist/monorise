@@ -4,7 +4,7 @@ import {
   type Relation,
   linkSchemas,
 } from '@monorise/base';
-import { z } from 'zod';
+import * as z from 'zod';
 import {
   type EntityConfigs,
   entityConfigOf,

@@ -27,7 +27,10 @@ const placement = defineLink({
   }),
 });
 
-const setup = (relationData?: Record<string, unknown>) => {
+const setup = (
+  relationData?: Record<string, unknown>,
+  lane = async () => [{ group: 'a' }],
+) => {
   const { monoriseStore: store } = initMonoriseStore();
   initConfigActions(store).setConfig({
     task: defineEntity('task', {
@@ -35,7 +38,7 @@ const setup = (relationData?: Record<string, unknown>) => {
       relations: {
         boardIds: relation(placement, { data: relationData } as never),
       },
-      tags: { lane: async () => [{ group: 'a' }] },
+      tags: { lane },
     }),
     board: defineEntity('board', { fields: {} }),
   } as never);
@@ -84,7 +87,8 @@ it.each([
 });
 
 it('shows an edit in the lists of an async tag that hold the entity', async () => {
-  const { store, actions, entityService } = setup();
+  const lane = vi.fn(async () => [{ group: 'a' }]);
+  const { store, actions, entityService } = setup(undefined, lane);
   const record = (name: string, updatedAt: string) => ({
     entityType: TASK,
     entityId: 't1',
@@ -112,4 +116,7 @@ it('shows an edit in the lists of an async tag that hold the entity', async () =
     name: 'After',
   });
   expect(tag['task/lane/group:b'].dataMap.size).toBe(0);
+
+  await actions.editEntity(TASK, 't1', { name: 'Again' } as never);
+  expect(lane.mock.calls.length).toBeLessThanOrEqual(1);
 });

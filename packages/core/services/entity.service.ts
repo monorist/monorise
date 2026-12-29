@@ -5,7 +5,7 @@ import type {
   Entity as EntityType,
   NamedCondition,
 } from '@monorise/base';
-import { z } from 'zod';
+import * as z from 'zod';
 import type { Entity, EntityRepository } from '../data/Entity';
 import type { EventUtils } from '../data/EventUtils';
 import type { MutualRepository } from '../data/Mutual';

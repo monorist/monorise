@@ -28,6 +28,8 @@ const pick = (values: Values, fields: readonly PropertyKey[]) =>
  *
  * A rule that throws refuses the write too: whether it holds is unknown.
  * `onThrow` gets the error, to log it.
+ *
+ * @internal For Core.
  */
 export function checkRules(
   entity: AnyEntity,
@@ -90,6 +92,8 @@ export type ChangePlan = {
 /**
  * @description Which rules a change to an entity touches, and which stored
  * fields checking them takes. A change that touches no rule needs no read.
+ *
+ * @internal For Core.
  */
 export function planChange(
   entity: AnyEntity,

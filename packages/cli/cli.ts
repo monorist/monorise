@@ -1,14 +1,15 @@
 #!/usr/bin/env node
 
 import 'tsx';
+import { execSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { execSync, spawn } from 'node:child_process';
-import chokidar from 'chokidar';
 import { fileURLToPath } from 'node:url';
-import { generateFiles, type GeneratedFrom } from './commands/utils/generate';
+import chokidar from 'chokidar';
 import { runCodemodCommand } from './commands/codemod';
 import { runDevtoolCommand } from './commands/devtool';
+import { ownPackage } from './commands/utils/detect-package';
+import { type GeneratedFrom, generateFiles } from './commands/utils/generate';
 import { ROOT_TSCONFIG_TEMPLATE } from './templates/root-tsconfig';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -166,7 +167,7 @@ async function runInitCommand(rootPath?: string) {
   );
   try {
     execCommand(
-      'npm install monorise hono zod clsx class-variance-authority radix-ui lucide-react tailwind-merge react-hook-form @hookform/resolvers',
+      `npm install ${ownPackage(__dirname)} hono zod clsx class-variance-authority radix-ui lucide-react tailwind-merge react-hook-form @hookform/resolvers`,
       projectRoot,
     );
   } catch (error) {
@@ -468,9 +469,7 @@ async function runInitCommand(rootPath?: string) {
   console.log(
     `  • See the User <-> Team relationship → monorise/mutuals/team-membership.ts`,
   );
-  console.log(
-    `    (the link between them, used by both entity configs)`,
-  );
+  console.log(`    (the link between them, used by both entity configs)`);
   console.log(`\n🚀 Next steps:`);
   console.log(`  cd ${projectName}`);
   console.log(`  npx sst dev`);
@@ -598,9 +597,12 @@ async function main() {
         args
           .slice(1)
           .filter(
-            (arg, i, rest) => ![arg, rest[i - 1]].includes('--config-root'),
+            (arg, i, rest) =>
+              arg !== '--force' &&
+              ![arg, rest[i - 1]].includes('--config-root'),
           ),
         rootPath,
+        { force: args.includes('--force') },
       );
     } else if (command === 'init') {
       // init is greenfield-only — it always creates a fresh directory named via
@@ -612,7 +614,7 @@ async function main() {
           '  monorise dev [--config-root <path>]\n' +
           '  monorise build [--config-root <path>]\n' +
           '  monorise devtool [--stage <stage>] [--api-url <url>] [--api-key <key>] [--port <port>] [--no-open] [--config-root <path>]\n' +
-          '  monorise codemod [<file or directory>...]\n' +
+          '  monorise codemod [<file or directory>...] [--force]\n' +
           '  monorise init [--name <project-name>]',
       );
       process.exit(1);

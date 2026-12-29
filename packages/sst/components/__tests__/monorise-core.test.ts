@@ -83,6 +83,19 @@ describe('MonoriseCore event delivery', () => {
     }
   });
 
+  it('still routes tree events under the name they had before', () => {
+    new MonoriseCore('core');
+
+    const tree = busCalls('subscribeQueue').find(
+      ({ args: [name] }) => name === 'core-tree-queue-rule',
+    );
+    expect(tree?.args[2].pattern.detailType).toEqual([
+      'entity-mutual-processed',
+      'tree-relationship-sync',
+      'prejoin-relationship-sync',
+    ]);
+  });
+
   it("refuses an eventDelivery other than 'queue' or 'direct'", () => {
     expect(
       () => new MonoriseCore('core', { eventDelivery: 'Direct' as any }),

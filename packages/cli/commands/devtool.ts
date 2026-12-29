@@ -1,10 +1,9 @@
-import type { AnyEntity } from '@monorise/base';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import type { AnyEntity } from '@monorise/base';
 import { type DevtoolEntity, entityMetadata } from './devtool/metadata';
-import { listConfigFiles } from './utils/config-files';
 import {
   DEFAULT_DEVTOOL_PORT,
   type DevtoolConnections,
@@ -16,6 +15,7 @@ import {
   discoverSstStages,
   resolveSstStage,
 } from './devtool/sst';
+import { listConfigFiles } from './utils/config-files';
 
 type MonoriseProjectConfig = {
   configDir: string;
@@ -76,6 +76,7 @@ async function loadProject(rootPath?: string): Promise<{
 
   for (const file of configFiles) {
     const module = await importModule(path.join(configDir, file));
+    if (module.default?.kind === 'link') continue;
     if (!module.default?.name) {
       throw new Error(
         `${path.relative(root, path.join(configDir, file))} must default export an entity config.`,

@@ -1,4 +1,4 @@
-import { defineEntity } from '@monorise/base';
+import { defineEntity } from 'monorise/base';
 import * as z from 'zod';
 
 const config = defineEntity('user', {

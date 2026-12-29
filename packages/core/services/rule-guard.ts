@@ -9,7 +9,7 @@ import {
   fillDefaults,
   planChange,
 } from '@monorise/base';
-import { z } from 'zod';
+import * as z from 'zod';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
 import { forLog } from '../helpers/debug';
 import { addDecimals } from './adjustment-schema';

@@ -1,6 +1,6 @@
 import type { Entity } from '@monorise/base';
 import { createMiddleware } from 'hono/factory';
-import { z } from 'zod';
+import * as z from 'zod';
 import type { EntityRepository } from '../../data/Entity';
 import type { SearchRepository } from '../../data/Search';
 import { invalidQuery, limitParam } from '../limit-param';

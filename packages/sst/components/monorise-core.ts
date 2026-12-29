@@ -387,6 +387,9 @@ export class MonoriseCore {
         detailType: [
           EVENT.CORE.ENTITY_MUTUAL_PROCESSED.DetailType,
           EVENT.CORE.TREE_RELATIONSHIP_SYNC.DetailType,
+          // What functions from before the rename still send during a deploy.
+          // Can go in the next release.
+          'prejoin-relationship-sync',
         ],
       },
     });

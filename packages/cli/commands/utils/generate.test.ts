@@ -197,6 +197,49 @@ test('generateConfigFile names both files when two configs in different director
   }
 });
 
+test('generateConfigFile skips link files, and imports only the types it uses', async () => {
+  const { root, configDir, outDir } = makeFixtureDirs();
+
+  try {
+    writeEntity(configDir, 'course.ts', 'course');
+    const typesOf = async () =>
+      /import type \{ (.+) \}/.exec(
+        fs.readFileSync(
+          await generateConfigFile(configDir, outDir, root),
+          'utf8',
+        ),
+      )?.[1];
+    assert.equal(await typesOf(), 'EntityCreate, EntityData, EntityUpdate');
+
+    fs.writeFileSync(
+      path.join(configDir, 'taking.ts'),
+      `import { defineLink } from 'monorise/base';
+      export default defineLink({ name: 'taking', between: ['student', 'course'] });
+      `,
+    );
+    fs.writeFileSync(
+      path.join(configDir, 'student.ts'),
+      `import { defineEntity, relation } from 'monorise/base';
+      import taking from './taking';
+      export default defineEntity('student', {
+        displayName: 'Student',
+        fields: {},
+        relations: { courseIds: relation(taking) },
+      });
+      `,
+    );
+    assert.equal(
+      await typesOf(),
+      'EntityCreate, EntityData, EntityUpdate, RelationData',
+    );
+    const written = fs.readFileSync(path.join(outDir, 'config.ts'), 'utf8');
+    assert.match(written, /STUDENT = 'student'/);
+    assert.doesNotMatch(written, /TAKING/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('generateConfigFile explains that a shared module in a subdirectory is loaded as an entity config', async () => {
   const { root, configDir, outDir } = makeFixtureDirs();
 
@@ -209,7 +252,7 @@ test('generateConfigFile explains that a shared module in a subdirectory is load
 
     await assert.rejects(
       () => generateConfigFile(configDir, outDir, root),
-      /payment\/schemas\.ts must default export an entity config\. .*keep shared modules outside configDir/,
+      /payment\/schemas\.ts must default export an entity config or a link\. .*keep shared modules outside configDir/,
     );
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

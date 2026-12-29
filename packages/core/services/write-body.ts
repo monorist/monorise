@@ -4,7 +4,7 @@ import {
   deriveSchemas,
   fillDefaults,
 } from '@monorise/base';
-import { z } from 'zod';
+import * as z from 'zod';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
 import {
   type EntityConfigs,

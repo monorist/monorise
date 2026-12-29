@@ -1,11 +1,11 @@
-import type { AnyEntity } from '@monorise/base';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import type { AnyEntity } from '@monorise/base';
 import { register } from 'tsx/esm/api';
 import {
-  writeAnalyticsManifest,
   type AnalyticsConfig,
+  writeAnalyticsManifest,
 } from './analytics-manifest';
 import {
   apiKeyPoliciesHandleParts,
@@ -18,9 +18,9 @@ import { apiKeyTypeDeclarations, linkDataDeclarations } from './api-key-types';
 import { listConfigFiles } from './config-files';
 import { detectCombinedPackage } from './detect-package';
 import {
+  loadProjectBase,
   searchDefaultsDeclaration,
   writeSearchManifest,
-  loadProjectBase,
 } from './search-manifest';
 
 // The one generator for monorise's .monorise files: the shipped CLI
@@ -155,10 +155,12 @@ export default {};
       throw err;
     });
     const config = module.default;
+    // Read through the relations that use it.
+    if (config?.kind === 'link') continue;
 
     if (typeof config?.name !== 'string') {
       throw new Error(
-        `${file} must default export an entity config. Every .ts file in configDir and its subdirectories, except index.ts, is loaded as one, so keep shared modules outside configDir.`,
+        `${file} must default export an entity config or a link. Every .ts file in configDir and its subdirectories, except index.ts, is loaded as one, so keep shared modules outside configDir.`,
       );
     }
 
@@ -255,13 +257,23 @@ ${apiKeyTypeDeclarations(apiKeyTypeEntities)}
 ${linkDataDeclarations(apiKeyTypeEntities, configVariable)}
 }`;
 
+  // Without entities or relations some go unused, which `noUnusedLocals` refuses.
+  const usedTypes = (body: string) =>
+    ['EntityCreate', 'EntityData', 'EntityUpdate', 'RelationData'].filter(
+      (type) => body.includes(`${type}<`),
+    );
+
   // Augment the correct module based on which package is installed
   const moduleAugmentations = augmentationBlock(baseModule);
 
+  const typeNames = usedTypes(moduleAugmentations);
+  const typeImport = typeNames.length
+    ? `import type { ${typeNames.join(', ')} } from '${baseModule}';\n`
+    : '';
+
   const configOutputContent = `
 import { deriveSchemas } from '${baseModule}';
-import type { EntityCreate, EntityData, EntityUpdate, RelationData } from '${baseModule}';
-${imports.join('\n')}
+${typeImport}${imports.join('\n')}
 
 export enum Entity {
   ${enumEntries.join(',\n  ')}

@@ -63,7 +63,8 @@ const withChecksOf = (wrapper: z.ZodType, inner: z.ZodType): z.ZodType => {
  * A field's validator without its defaults, at any depth of wrappers: zod
  * fills a default in even under `.optional()`, which on an update would write
  * it over the stored value. Defaults inside an object field's value stay:
- * an update replaces that value whole.
+ * an update replaces that value whole. A `.catch()` goes too, so an update
+ * refuses a bad value instead of writing the fallback over a good one.
  */
 const withoutDefaults = (schema: z.ZodType): z.ZodType => {
   if (
@@ -99,12 +100,13 @@ const withoutDefaults = (schema: z.ZodType): z.ZodType => {
 };
 
 /**
- * What a field gets when a body leaves it out: its default, or nothing. A
- * coerced field, which would turn a missing value into text, gets nothing.
+ * What a field, as the one in `body`, gets when a body leaves it out: its
+ * default, or nothing. A coerced field, which would turn a missing value into
+ * text, gets nothing.
  */
-export const valueWhenMissing = (field: z.ZodType): unknown => {
+const valueWhenMissing = (body: z.ZodObject<{ field: z.ZodType }>): unknown => {
   try {
-    return z.object({ field }).safeParse({}).data?.field;
+    return body.safeParse({}).data?.field;
   } catch {
     // An async check, which can't run here.
     return undefined;
@@ -162,8 +164,11 @@ const relationSchema = (
   operation: 'create' | 'update',
 ): z.ZodType => {
   const { link } = relation;
-  const item =
-    link?.data || link?.asEntity ? linkItem(link.data) : z.string().min(1);
+  // With `asEntity`, that entity's config checks the data, which isn't known
+  // here. A link without either has no data to send.
+  const item = linkItem(
+    link?.data ?? (link?.asEntity ? undefined : z.object({})),
+  );
 
   let schema: z.ZodType;
   if (relation.one) {
@@ -228,25 +233,10 @@ export function deriveSchemas<E extends AnyEntity>(
   return schemas as unknown as EntitySchemas<E>;
 }
 
-/**
- * @description The keys a client may send for a write: what `'*'` grants in an
- * API key policy, and what a proxy rule can check a body against.
- */
-export function fieldsFor(
-  entity: AnyEntity,
-  operation: 'create' | 'update',
-): { fields: string[]; relations: string[] } {
-  const refused = new Set<PropertyKey>([
-    ...entity.serverOnly,
-    ...(operation === 'update' ? entity.immutable : []),
-  ]);
-  return {
-    fields: Object.keys(entity.fields).filter((name) => !refused.has(name)),
-    relations: Object.keys(entity.relations),
-  };
-}
-
-const defaulted = new WeakMap<object, [string, z.ZodType][]>();
+const defaulted = new WeakMap<
+  object,
+  [string, z.ZodObject<{ field: z.ZodType }>][]
+>();
 
 /**
  * @description Fills in the defaults of fields stored data lacks, as an entity
@@ -261,16 +251,19 @@ export function fillDefaults<T extends Record<string, unknown>>(
 ): T {
   let fields = defaulted.get(entity);
   if (!fields) {
-    fields = Object.entries(entity.fields as Fields).filter(
-      ([, schema]) => valueWhenMissing(schema) !== undefined,
-    );
+    fields = Object.entries(entity.fields as Fields)
+      .map(([name, field]): [string, z.ZodObject<{ field: z.ZodType }>] => [
+        name,
+        z.object({ field }),
+      ])
+      .filter(([, body]) => valueWhenMissing(body) !== undefined);
     defaulted.set(entity, fields);
   }
 
   const missing: Record<string, unknown> = {};
-  for (const [name, schema] of fields) {
+  for (const [name, body] of fields) {
     if (data[name] !== undefined) continue;
-    const value = valueWhenMissing(schema);
+    const value = valueWhenMissing(body);
     if (value !== undefined) missing[name] = value;
   }
   return Object.keys(missing).length ? { ...data, ...missing } : data;

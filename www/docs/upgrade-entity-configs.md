@@ -29,6 +29,8 @@ Give it the folder that holds your entity and mutual configs. It converts what i
 
 A link without a `name` gets one from its two entities, such as `order-product`. If you use [analytics](/concepts/analytics), that starts a dataset for it.
 
+It rewrites files in place, so it stops if one of them has uncommitted changes. `--force` converts them anyway.
+
 It also lists places where Zod 4 behaves differently and TypeScript may not notice, such as a `z.record()` with an enum as its key. To check your apps and services too, run it once more over the whole project: `npx monorise codemod .`
 
 Run your formatter afterwards, then:
@@ -50,6 +52,8 @@ The build names any config that isn't valid.
 | `config.tags.find((tag) => tag.name === 'status').processor` | `config.tags.status` |
 | `EntitySchemaMap[Entity.USER]` for a body to create | `EntityCreateMap[Entity.USER]`. The first is what a read returns, which has no relations |
 | `config.updateConditions as { publish: … }` | `config.updateConditions as unknown as { publish: … }`. Its type no longer lists the names |
+| `resolveEffectiveMutualSchema(mutualSchema, createMutualSchema)` | `deriveSchemas(config).create` or `.update`, which include the relations |
+| The types `MutualConfigInput` and `ApiKeyPolicyEntityConfig` | `Link` and `AnyEntity` |
 | `enrollments: [{ courseId, role }]` with `toMutualIds` | `courseIds: [{ id, data: { role } }]` |
 
 Zod 4 has changes of its own. The ones you're most likely to meet:
@@ -69,6 +73,7 @@ See [Zod's migration guide](https://zod.dev/v4/changelog) for the rest.
 **Writes**
 
 - An unknown field in a create, an update, an upsert or link data answers `400`.
+- An update refuses a value a field's `.catch()` would replace, instead of writing the fallback over what's stored. A create still takes the fallback.
 - An update can't empty a `required` `one` relation, or send fewer links than `min`.
 - An upsert over an existing entity needs only what an update does. One that creates the entity needs what a create does.
 - A rule holds for calls from your own code as well as for API requests.

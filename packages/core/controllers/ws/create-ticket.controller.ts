@@ -2,7 +2,7 @@ import { relationsOf } from '../../helpers/entity-config';
 import { createMiddleware } from 'hono/factory';
 import httpStatus from 'http-status';
 import { ulid } from 'ulid';
-import { z } from 'zod';
+import * as z from 'zod';
 import { policyLookup } from '../../helpers/connection-policy';
 import type { DependencyContainer } from '../../services/DependencyContainer';
 import { TICKET_TTL_SECONDS } from '../../services/websocket.service';

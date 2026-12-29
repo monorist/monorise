@@ -13,7 +13,7 @@ history/entities/<entity>/event_date=YYYY-MM-DD[/event_hour=HH]/
 history/mutuals/<mutual>/event_date=YYYY-MM-DD[/event_hour=HH]/
 ```
 
-A daily job compacts raw history to typed Parquet-backed Apache Iceberg tables at `curated/history/<kind>/<dataset>/` and merges the latest records into current-state tables at `current/<dataset>/`. `REMOVE` events delete records from current-state tables.
+A daily job compacts raw history to typed Parquet-backed Apache Iceberg tables at `curated/history/<kind>/<dataset>/` and merges the latest records into current-state tables at `current/<kind>/<dataset>/`. A current-state table made by an earlier version stays at `current/<dataset>/`. `REMOVE` events delete records from current-state tables.
 
 The curated Parquet files can be consumed by external analytics tools. [Snowpipe supports Parquet](https://docs.snowflake.com/en/user-guide/data-load-snowpipe-intro), but do not ingest the mutable Iceberg paths directly: compaction rewrites their files. Snowpipe auto-ingest also needs an S3 event notification; because Monorise manages this bucket notification for backfill, replicate the required data to a separate bucket or use an SNS fan-out integration owned outside Monorise.
 

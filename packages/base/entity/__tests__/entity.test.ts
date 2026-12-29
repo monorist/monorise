@@ -5,7 +5,6 @@ import {
   defineEntity,
   defineLink,
   deriveSchemas,
-  fieldsFor,
   fillDefaults,
   linkDataSchema,
   planChange,
@@ -85,7 +84,13 @@ describe('create', () => {
         members: [{ id: 'u2', data: { rol: 'x' } }],
       }),
     ).toHaveLength(1);
-    expect(problems(create, { ...body, team: { id: 't1' } })).toHaveLength(1);
+    // A link with no data of its own takes an ID in either form.
+    for (const team of ['t1', { id: 't1' }, { id: 't1', data: {} }]) {
+      expect(problems(create, { ...body, team })).toEqual([]);
+    }
+    expect(
+      problems(create, { ...body, team: { id: 't1', data: { role: 'x' } } }),
+    ).toHaveLength(1);
   });
 });
 
@@ -264,14 +269,6 @@ it('withRules adds the rules a form has every field of', () => {
   ).toHaveLength(1);
   const one = withRules(project, stored.pick({ endDate: true }));
   expect(problems(one, { endDate: '2026-01-01' })).toEqual([]);
-});
-
-it('fieldsFor lists what a client may write', () => {
-  expect(fieldsFor(project, 'create')).toEqual({
-    fields: ['name', 'code', 'status', 'startDate', 'endDate', 'revision'],
-    relations: ['team', 'members'],
-  });
-  expect(fieldsFor(project, 'update').fields).not.toContain('code');
 });
 
 it('fillDefaults adds only the defaults that are missing', () => {
@@ -512,4 +509,13 @@ describe('configs with unusual schemas', () => {
       validateEntities({ thing: only(z.string().trim().pipe(z.email())) }),
     ).toEqual([]);
   });
+});
+
+it('an update refuses a value that a create would replace with its .catch()', () => {
+  const { create, update } = deriveSchemas(
+    defineEntity('note', { fields: { size: z.number().catch(1) } }),
+  );
+  expect(create.parse({ size: 'big' } as never)).toEqual({ size: 1 });
+  expect(update.safeParse({ size: 'big' } as never).success).toBe(false);
+  expect(update.parse({})).toEqual({});
 });
