@@ -457,6 +457,7 @@ describe('an entity created again under the id of a removed one', () => {
     const create = () =>
       container.entityRepository.createEntity(MEMBER, data as never, id);
     const unique = key(`UNIQUE#username#${data.username}`, 'member');
+    const list = key('LIST#member', pkOf(id));
     await create();
     const removed = await get(mainKey(id));
     await container.entityRepository.deleteEntity(MEMBER, id);
@@ -470,6 +471,9 @@ describe('an entity created again under the id of a removed one', () => {
           return deleteItem(input as never);
         }
         hasMet = true;
+        // Its list row is deleted at the same time, and refuses the create
+        // until it's gone.
+        await vi.waitFor(async () => expect(await get(list)).toBeUndefined());
         await create();
         throw new TransactionConflictException({
           message: 'Transaction is ongoing for the item',
