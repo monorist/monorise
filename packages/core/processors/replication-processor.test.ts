@@ -1,4 +1,7 @@
-import { TransactionConflictException } from '@aws-sdk/client-dynamodb';
+import {
+  ConditionalCheckFailedException,
+  TransactionConflictException,
+} from '@aws-sdk/client-dynamodb';
 import { resolveSearchConfig } from '@monorise/base';
 import { describe, expect, it, vi } from 'vitest';
 import { EntityRepository } from '../data/Entity';
@@ -289,25 +292,34 @@ describe('replication processor — batches', () => {
       expect(keysOf(updateItem)).toEqual(['post#p1', 'post#p1']);
     });
 
-    it('deletes the relationship and its rows in the same run', async () => {
-      const met = new Set<string>();
-      const deleteItem = vi.fn(async (input: { Key: any }) => {
-        const pk = input.Key.PK.S;
-        if (/^(MUTUAL|post)#/.test(pk) && !met.has(pk)) {
-          met.add(pk);
-          throw conflict();
-        }
-        return {};
-      });
-      const getItem = vi.fn().mockResolvedValue({
-        Item: { R1PK: { S: 'user#u1' }, R2PK: { S: 'MUTUAL#m1' } },
-      });
-      const result = await run({ query, getItem, deleteItem }, [removed]);
+    it('leaves a copy that took something newer meanwhile', async () => {
+      const updateItem = vi
+        .fn()
+        .mockRejectedValueOnce(conflict())
+        .mockImplementation(async (input: { Key: any }) => {
+          if (input.Key.PK.S !== 'post#p1') return {};
+          throw new ConditionalCheckFailedException({
+            message: 'The conditional request failed',
+            $metadata: {},
+          });
+        });
+      const result = await run({ query, updateItem }, [modified('u1', '1')]);
 
       expect(result.batchItemFailures).toEqual([]);
-      const deleted = keysOf(deleteItem);
-      expect(deleted.filter((pk) => pk === 'MUTUAL#m1')).toHaveLength(2);
-      expect(deleted.filter((pk) => pk === 'post#p1')).toHaveLength(2);
+      expect(keysOf(updateItem)).toEqual(['post#p1', 'post#p1']);
+    });
+
+    // The transaction can be creating the entity again, which only the
+    // record's own retry checks for.
+    it("doesn't try a delete again in the same run", async () => {
+      const deleteItem = vi.fn(async (input: { Key: any }) => {
+        if (input.Key.PK.S === 'post#p1') throw conflict();
+        return {};
+      });
+      const result = await run({ query, deleteItem }, [removed]);
+
+      expect(result.batchItemFailures).toEqual([{ itemIdentifier: '1' }]);
+      expect(keysOf(deleteItem)).toEqual(['post#p1']);
     });
 
     it('reports the record, and logs why, when it goes on', async () => {

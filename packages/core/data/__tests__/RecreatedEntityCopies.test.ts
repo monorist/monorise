@@ -1,4 +1,7 @@
-import type { AttributeValue } from '@aws-sdk/client-dynamodb';
+import {
+  type AttributeValue,
+  TransactionConflictException,
+} from '@aws-sdk/client-dynamodb';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { defineEntity } from '../../../base';
@@ -444,5 +447,56 @@ describe('an entity created again under the id of a removed one', () => {
     expect(
       (await get(key(pkOf('m11'), 'product#p11')))?.byEntityCreatedAt?.S,
     ).toBe(createdAt);
+  });
+
+  // A delete can meet the transaction that creates the entity again, after
+  // the clean-up looked for one.
+  it('keeps the rows of an entity being created again during the clean-up', async () => {
+    const id = 'm-race';
+    const data = { name: 'Eve', username: 'eve-race' };
+    const create = () =>
+      container.entityRepository.createEntity(MEMBER, data as never, id);
+    const unique = key(`UNIQUE#username#${data.username}`, 'member');
+    await create();
+    const removed = await get(mainKey(id));
+    await container.entityRepository.deleteEntity(MEMBER, id);
+
+    const deleteItem = client.deleteItem.bind(client);
+    let hasMet = false;
+    const spy = vi
+      .spyOn(client, 'deleteItem')
+      .mockImplementation((async (input: { Key: Row }) => {
+        if (hasMet || input.Key.PK.S !== unique.PK.S) {
+          return deleteItem(input as never);
+        }
+        hasMet = true;
+        await create();
+        throw new TransactionConflictException({
+          message: 'Transaction is ongoing for the item',
+          $metadata: {},
+        });
+      }) as never);
+    try {
+      const Records = [
+        {
+          eventName: 'REMOVE',
+          dynamodb: {
+            Keys: mainKey(id),
+            OldImage: removed,
+            SequenceNumber: '1',
+          },
+        },
+      ];
+      const first = await replicationHandler(container)({ Records } as never);
+      expect(hasMet).toBe(true);
+      expect(first.batchItemFailures).toEqual([{ itemIdentifier: '1' }]);
+      expect(await get(unique)).toBeDefined();
+    } finally {
+      spy.mockRestore();
+    }
+
+    // The record's retry finds the new entity.
+    await replicate('REMOVE', id, removed);
+    expect((await get(unique))?.R1PK).toEqual({ S: pkOf(id) });
   });
 });

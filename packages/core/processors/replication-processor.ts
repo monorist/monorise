@@ -482,12 +482,10 @@ export const handler =
             [...new Set(mutualPks)]
               .filter((pk) => pk?.startsWith('MUTUAL#'))
               .map((pk) =>
-                retryOnConflict(() =>
-                  dynamodbClient.deleteItem({
-                    TableName,
-                    Key: { PK: { S: pk as string }, SK: { S: '#METADATA#' } },
-                  }),
-                ),
+                dynamodbClient.deleteItem({
+                  TableName,
+                  Key: { PK: { S: pk as string }, SK: { S: '#METADATA#' } },
+                }),
               ),
           );
 
@@ -497,32 +495,33 @@ export const handler =
           // entity under the id, not a row of its: a link (it has R2PK) as
           // in isRecreatedLink, a copy unless its createdAt is the entity's.
           // A comparison with a missing value is false, so such a row goes.
+          // A delete that meets a transaction isn't tried again here: that can
+          // be the entity being created again, after `since` was read. The
+          // record fails, and its retry reads `since` again.
           const replicaDeletes = itemsToDelete.map((item) =>
-            retryOnConflict(() =>
-              dynamodbClient.deleteItem({
-                TableName,
-                Key: {
-                  PK: item.PK,
-                  SK: item.SK,
-                },
-                ConditionExpression:
-                  since === undefined
-                    ? '#RPK = :RPK'
-                    : `#RPK = :RPK AND NOT (${RECREATED_ROW})`,
-                ExpressionAttributeNames: {
-                  '#RPK': targetRPK,
-                  ...(since !== undefined && {
-                    '#R2PK': 'R2PK',
-                    '#createdAt': 'createdAt',
-                    '#entityCreatedAt': 'entityCreatedAt',
-                  }),
-                },
-                ExpressionAttributeValues: {
-                  ':RPK': removedKeys.PK,
-                  ...(since !== undefined && { ':since': { S: since } }),
-                },
-              }),
-            ),
+            dynamodbClient.deleteItem({
+              TableName,
+              Key: {
+                PK: item.PK,
+                SK: item.SK,
+              },
+              ConditionExpression:
+                since === undefined
+                  ? '#RPK = :RPK'
+                  : `#RPK = :RPK AND NOT (${RECREATED_ROW})`,
+              ExpressionAttributeNames: {
+                '#RPK': targetRPK,
+                ...(since !== undefined && {
+                  '#R2PK': 'R2PK',
+                  '#createdAt': 'createdAt',
+                  '#entityCreatedAt': 'entityCreatedAt',
+                }),
+              },
+              ExpressionAttributeValues: {
+                ':RPK': removedKeys.PK,
+                ...(since !== undefined && { ':since': { S: since } }),
+              },
+            }),
           );
           const deleteResults = await Promise.allSettled(replicaDeletes);
           errorContext.deleteResults = deleteResults;
