@@ -1,4 +1,4 @@
-import { defineEntity, relation } from 'monorise/base';
+import { defineEntity, mutual } from 'monorise/base';
 import * as z from 'zod';
 
 const config = defineEntity('message', {
@@ -9,8 +9,8 @@ const config = defineEntity('message', {
     authorId: z.string(),
     authorName: z.string(),
   },
-  relations: {
-    channelIds: relation('channel'),
+  mutuals: {
+    channelIds: mutual('channel'),
   },
 });
 

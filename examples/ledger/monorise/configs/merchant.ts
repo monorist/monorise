@@ -1,4 +1,4 @@
-import { defineEntity, relation } from 'monorise/base';
+import { defineEntity, mutual } from 'monorise/base';
 import * as z from 'zod';
 
 const config = defineEntity('merchant', {
@@ -9,8 +9,8 @@ const config = defineEntity('merchant', {
     contactEmail: z.string().email(),
   },
   search: ['name'],
-  relations: {
-    transactionIds: relation('transaction'),
+  mutuals: {
+    transactionIds: mutual('transaction'),
   },
   tags: {
     category: (entity) => [{ group: entity.data.category }],

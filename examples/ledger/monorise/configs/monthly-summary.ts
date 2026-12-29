@@ -1,4 +1,4 @@
-import { defineEntity, relation } from 'monorise/base';
+import { defineEntity, mutual } from 'monorise/base';
 import * as z from 'zod';
 
 const config = defineEntity('monthly-summary', {
@@ -12,8 +12,8 @@ const config = defineEntity('monthly-summary', {
     netTotal: z.number().default(0),
     count: z.number().default(0),
   },
-  relations: {
-    merchantIds: relation('merchant'),
+  mutuals: {
+    merchantIds: mutual('merchant'),
   },
   tags: {
     month: (entity) => [{ sortValue: entity.createdAt }],
