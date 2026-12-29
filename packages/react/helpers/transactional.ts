@@ -1,4 +1,4 @@
-import type { DraftEntity, Entity, EntityPatch } from '@monorise/base';
+import type { DraftEntity, DraftEntityUpdate, Entity } from '@monorise/base';
 import {
   createMutationCallRequestKey,
   getEntityRequestKey,
@@ -26,7 +26,7 @@ export type TransactionUpdateEntity<T extends Entity = Entity> = {
   operation: 'updateEntity';
   entityType: T;
   entityId: string;
-  payload: EntityPatch<T>;
+  payload: DraftEntityUpdate<T>;
   condition?: NamedCondition;
 };
 
@@ -227,16 +227,16 @@ export const transactional = {
   updateEntity: <T extends Entity>(
     entityType: T,
     entityId: string,
-    payload: EntityPatch<T> & { $condition?: NamedCondition },
+    payload: DraftEntityUpdate<T> & { $condition?: NamedCondition },
   ): TransactionUpdateEntity<T> => {
-    const { $condition, ...rest } = payload as EntityPatch<T> & {
+    const { $condition, ...rest } = payload as DraftEntityUpdate<T> & {
       $condition?: NamedCondition;
     };
     return {
       operation: 'updateEntity',
       entityType,
       entityId,
-      payload: rest as EntityPatch<T>,
+      payload: rest as DraftEntityUpdate<T>,
       ...($condition !== undefined && { condition: $condition }),
     };
   },

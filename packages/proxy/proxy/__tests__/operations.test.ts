@@ -369,7 +369,7 @@ describe('parseOperations: relationship fields', () => {
       }).slice(1),
     ).toEqual([
       {
-        kind: 'relationship',
+        kind: 'mutual',
         action: 'create',
         byEntityType: 'learner',
         byEntityId: undefined,
@@ -377,7 +377,7 @@ describe('parseOperations: relationship fields', () => {
         entityId: 'c1',
       },
       {
-        kind: 'relationship',
+        kind: 'mutual',
         action: 'create',
         byEntityType: 'learner',
         byEntityId: undefined,
@@ -392,7 +392,7 @@ describe('parseOperations: relationship fields', () => {
       operations('PATCH', '/entity/learner/l1', { cohortIds: [] }).slice(1),
     ).toEqual([
       {
-        kind: 'relationship',
+        kind: 'mutual',
         action: 'delete',
         byEntityType: 'learner',
         byEntityId: 'l1',
@@ -404,18 +404,18 @@ describe('parseOperations: relationship fields', () => {
   it('describes an upsert relationship field once, as an update would', () => {
     const relationships = operations('PUT', '/entity/learner/l1', {
       courseIds: ['c1'],
-    }).filter((operation) => operation.kind === 'relationship');
+    }).filter((operation) => operation.kind === 'mutual');
 
     expect(
       relationships.map(
-        (operation) => operation.kind === 'relationship' && operation.action,
+        (operation) => operation.kind === 'mutual' && operation.action,
       ),
     ).toEqual(['create', 'delete']);
   });
 
   it("carries the data sent with an ID, as the relationship's payload", () => {
     const create = {
-      kind: 'relationship',
+      kind: 'mutual',
       action: 'create',
       byEntityType: 'learner',
       entityType: 'course',
@@ -453,11 +453,11 @@ describe('parseOperations: relationship fields', () => {
           courseIds: ['c1', { id: 'c2', data: { role: 'lead' } }],
         }).filter(
           (operation) =>
-            operation.kind === 'relationship' && operation.action === 'update',
+            operation.kind === 'mutual' && operation.action === 'update',
         ),
       ).toEqual([
         {
-          kind: 'relationship',
+          kind: 'mutual',
           action: 'update',
           byEntityType: 'learner',
           byEntityId: 'l1',
@@ -498,7 +498,7 @@ describe('parseOperations: relationships', () => {
   ])('%s %s is a relationship %s', (method, url, action) => {
     expect(operations(method, url, { role: 'student' })).toEqual([
       {
-        kind: 'relationship',
+        kind: 'mutual',
         action,
         byEntityType: 'learner',
         byEntityId: 'l1',
@@ -516,7 +516,7 @@ describe('parseOperations: relationships', () => {
       operations('GET', '/mutual/learner/l1/course/c1?latest=true'),
     ).toEqual([
       {
-        kind: 'relationship',
+        kind: 'mutual',
         action: 'read',
         byEntityType: 'learner',
         byEntityId: 'l1',
@@ -527,7 +527,7 @@ describe('parseOperations: relationships', () => {
     ]);
     expect(operations('GET', '/mutual/learner/l1/course?latest=true')).toEqual([
       {
-        kind: 'relationship',
+        kind: 'mutual',
         action: 'read',
         byEntityType: 'learner',
         byEntityId: 'l1',
@@ -553,7 +553,7 @@ describe('parseOperations: relationships', () => {
   it('describes a listing of related entities as a read without entityId', () => {
     expect(operations('GET', '/mutual/learner/l1/course')).toEqual([
       {
-        kind: 'relationship',
+        kind: 'mutual',
         action: 'read',
         byEntityType: 'learner',
         byEntityId: 'l1',
@@ -571,20 +571,20 @@ describe('parseOperations: relationships', () => {
       ),
     ).toEqual([
       {
-        kind: 'relationship',
+        kind: 'mutual',
         action: 'read',
         byEntityType: 'learner',
         byEntityId: 'l1',
         entityType: 'course',
       },
       {
-        kind: 'relationship',
+        kind: 'mutual',
         action: 'read',
         byEntityType: 'course',
         entityType: 'module',
       },
       {
-        kind: 'relationship',
+        kind: 'mutual',
         action: 'read',
         byEntityType: 'module',
         entityType: 'video',
@@ -650,7 +650,7 @@ describe('parseOperations: list pages', () => {
 
   it("carries a relationship listing's limit and lastKey", () => {
     expect(list('/mutual/learner/l1/course?limit=5&lastKey=k2')).toEqual({
-      kind: 'relationship',
+      kind: 'mutual',
       action: 'read',
       byEntityType: 'learner',
       byEntityId: 'l1',
@@ -867,7 +867,7 @@ describe('parseOperations: asEntity', () => {
       operations('POST', '/mutual/learner/l1/group/g1', { role: 'lead' }),
     ).toEqual([
       {
-        kind: 'relationship',
+        kind: 'mutual',
         action: 'create',
         byEntityType: 'learner',
         byEntityId: 'l1',
@@ -917,7 +917,7 @@ describe('parseOperations: asEntity', () => {
         (operation) =>
           `${operation.kind}:${'action' in operation ? operation.action : ''}`,
       ),
-    ).toEqual(['entity:create', 'relationship:create', 'entity:create']);
+    ).toEqual(['entity:create', 'mutual:create', 'entity:create']);
     expect(
       operations('POST', '/transaction', {
         operations: [
@@ -941,7 +941,7 @@ describe('parseOperations: asEntity', () => {
 describe('parseOperations: what an asEntity create also writes', () => {
   it("describes the new entity's own relationship fields, sent in mutualData", () => {
     const badge = {
-      kind: 'relationship',
+      kind: 'mutual',
       action: 'create',
       byEntityType: 'membership',
       entityType: 'badge',
@@ -1078,7 +1078,7 @@ describe('parseOperations: transactions', () => {
         operationIndex: 0,
       },
       {
-        kind: 'relationship',
+        kind: 'mutual',
         action: 'create',
         byEntityType: 'learner',
         byEntityId: undefined,
@@ -1110,7 +1110,7 @@ describe('parseOperations: transactions', () => {
         operationIndex: 3,
       },
       {
-        kind: 'relationship',
+        kind: 'mutual',
         action: 'create',
         byEntityType: 'learner',
         byEntityId: 'l1',
@@ -1120,7 +1120,7 @@ describe('parseOperations: transactions', () => {
         operationIndex: 4,
       },
       {
-        kind: 'relationship',
+        kind: 'mutual',
         action: 'delete',
         byEntityType: 'learner',
         byEntityId: 'l1',

@@ -15,7 +15,7 @@ interface GenerateTicketOptions {
   subscriberId?: string;
   /**
    * The API key policy that says what the connection may see: events leave out
-   * the fields, entity types and relationships it can't read. Without one, every
+   * the fields, entity types and mutuals it can't read. Without one, every
    * field is sent.
    */
   policy?: string;
@@ -26,7 +26,7 @@ interface GenerateTicketOptions {
   grants?: {
     /** Entity types it may follow with `useEntitySocket`. */
     entityTypes?: Entity[];
-    /** Relationship lists it may follow with `useMutualSocket`. */
+    /** Mutual lists it may follow with `useMutualSocket`. */
     mutuals?: {
       byEntityType: Entity;
       byEntityId: string;
@@ -187,8 +187,8 @@ export type {
   EntityOperation,
   ProxyEntityConfig,
   ProxyOperation,
-  RelationshipAction,
-  RelationshipOperation,
+  MutualAction,
+  MutualOperation,
   RouteOperation,
 } from './proxy/operations';
 export {
@@ -196,7 +196,7 @@ export {
   type EntityRules,
   type ProxyRule,
   type ProxyRules,
-  type RelationshipRules,
+  type MutualRules,
   type RouteRules,
   type RuleContext,
   type RuleResult,

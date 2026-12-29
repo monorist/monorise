@@ -25,8 +25,8 @@ export type EntityAction =
   | 'adjust'
   | 'delete';
 
-/** Relationships have a single `read`: their listings are bounded by `byEntityId`. */
-export type RelationshipAction = 'read' | 'create' | 'update' | 'delete';
+/** Mutuals have a single `read`: their listings are bounded by `byEntityId`. */
+export type MutualAction = 'read' | 'create' | 'update' | 'delete';
 
 /**
  * An entity's fields and mutual fields, as the generated config types them. Rules
@@ -63,7 +63,7 @@ type MutualDataField<
     : string
   : string;
 
-/** A relationship's `mutualData`, with the field names the generated config declares. */
+/** A mutual's `mutualData`, with the field names the generated config declares. */
 export type MutualDataPayload<
   By extends string = string,
   To extends string = string,
@@ -94,11 +94,11 @@ export type EntityOperation<
   /** The amount an `adjust` adds to each numeric field. */
   adjustments?: 'adjust' extends A ? EntityAdjustments<T> : never;
   /**
-   * The relationship this entity materializes, when creating the relationship
+   * The mutual this entity materializes, when creating the mutual
    * also creates it (`asEntity`).
    */
   asEntityOf?: Pick<
-    RelationshipOperation,
+    MutualOperation,
     'byEntityType' | 'byEntityId' | 'entityType' | 'entityId'
   >;
   /**
@@ -143,30 +143,30 @@ export type EntityOperation<
   operationIndex?: number;
 };
 
-export type RelationshipOperation<
+export type MutualOperation<
   By extends string = string,
   To extends string = string,
-  A extends RelationshipAction = RelationshipAction,
+  A extends MutualAction = MutualAction,
 > = {
-  kind: 'relationship';
+  kind: 'mutual';
   action: A;
   byEntityType: By;
   /**
-   * Absent for a relationship field on an entity whose ID Core generates, and
+   * Absent for a mutual field on an entity whose ID Core generates, and
    * for every hop of a chain query after the first.
    */
   byEntityId?: string;
   entityType: To;
   /**
-   * Absent when listing, for the relationships an update's new list removes,
-   * and for a relationship field with something in it that isn't an ID.
+   * Absent when listing, for the mutuals an update's new list removes,
+   * and for a mutual field with something in it that isn't an ID.
    */
   entityId?: string;
   payload?: MutualDataPayload<By, To>;
   /**
    * The most a listing returns: Core's `limit`, as the number Core reads.
    * Absent when the client sent none or 0, and then Core returns every
-   * relationship, and on chain queries, which Core reads in full.
+   * mutual, and on chain queries, which Core reads in full.
    */
   limit?: number;
   /**
@@ -192,10 +192,7 @@ export type RouteOperation = {
   params?: Record<string, string>;
 };
 
-export type ProxyOperation =
-  | EntityOperation
-  | RelationshipOperation
-  | RouteOperation;
+export type ProxyOperation = EntityOperation | MutualOperation | RouteOperation;
 
 export type ParseResult =
   | { ok: true; operations: ProxyOperation[] }
@@ -260,7 +257,7 @@ const invalid = (message: string): ParseResult => ({
   message,
 });
 
-// The entity type a relationship materializes (`asEntity`). Its mutual
+// The entity type a mutual materializes (`asEntity`). Its mutual
 // can be declared on either side, as in Core.
 const asEntityType = (
   entityConfig: ProxyEntityConfig | undefined,
@@ -282,50 +279,49 @@ const asEntityType = (
 };
 
 /**
- * A relationship create, followed by a create of the entity it materializes
- * when it has an `asEntity`: the relationship's `mutualData` becomes that
+ * A mutual create, followed by a create of the entity it materializes
+ * when it has an `asEntity`: the mutual's `mutualData` becomes that
  * entity's data. `requestedAsEntity` is one the request names, which wins
  * over the config's. Updates and deletes reach that entity by replication,
  * so only the create is described. Core also writes the new entity's own
- * relationship fields, when the `mutualData` has them.
+ * mutual fields, when the `mutualData` has them.
  */
-const relationshipCreate = (
+const mutualCreate = (
   entityConfig: ProxyEntityConfig | undefined,
-  relationship: RelationshipOperation,
+  mutual: MutualOperation,
   requestedAsEntity?: string,
 ): ProxyOperation[] => {
-  const { byEntityType, byEntityId, entityType, entityId, payload } =
-    relationship;
+  const { byEntityType, byEntityId, entityType, entityId, payload } = mutual;
   const asEntity =
     requestedAsEntity || asEntityType(entityConfig, byEntityType, entityType);
-  if (!asEntity) return [relationship];
+  if (!asEntity) return [mutual];
   return [
-    relationship,
+    mutual,
     {
       kind: 'entity',
       action: 'create',
       entityType: asEntity,
       ...(payload === undefined ? {} : { payload }),
       asEntityOf: { byEntityType, byEntityId, entityType, entityId },
-      ...(relationship.operationIndex === undefined
+      ...(mutual.operationIndex === undefined
         ? {}
-        : { operationIndex: relationship.operationIndex }),
+        : { operationIndex: mutual.operationIndex }),
     },
-    ...relationshipFieldOperations(
+    ...mutualFieldOperations(
       entityConfig,
       asEntity,
       undefined,
       payload,
       'create',
-      relationship.operationIndex,
+      mutual.operationIndex,
     ),
   ];
 };
 
 /**
- * A relationship field in an entity payload writes the relationship from that
- * entity to each listed ID. On create it only adds relationships. On update
- * the new list replaces the old one, so it can also remove relationships the
+ * A mutual field in an entity payload writes the mutual from that
+ * entity to each listed ID. On create it only adds mutuals. On update
+ * the new list replaces the old one, so it can also remove mutuals the
  * request doesn't name: one `delete` without an `entityId` stands for those.
  *
  * An item is an ID, or `{ id, data }` with the mutual's data. On update that also
@@ -333,7 +329,7 @@ const relationshipCreate = (
  * too: the proxy can't tell which it will be. One `create`
  * without an `entityId` stands for anything in the value that is neither.
  */
-const relationshipFieldOperations = (
+const mutualFieldOperations = (
   entityConfig: ProxyEntityConfig | undefined,
   entityType: string,
   entityId: string | undefined,
@@ -353,13 +349,13 @@ const relationshipFieldOperations = (
     if (!hasOwn(mutualFields, field)) continue;
     const { target, mutual } = mutualFields[field];
     const base = {
-      kind: 'relationship' as const,
+      kind: 'mutual' as const,
       byEntityType: entityType,
       byEntityId: entityId,
       entityType: target,
       ...(operationIndex === undefined ? {} : { operationIndex }),
     };
-    // Core writes no relationships for null.
+    // Core writes no mutuals for null.
     const items = Array.isArray(value) ? value : value === null ? [] : [value];
     const links = items.flatMap((item) => {
       if (isId(item)) return [{ entityId: item }];
@@ -376,7 +372,7 @@ const relationshipFieldOperations = (
       ...(links.length < items.length ? [{}] : []),
     ]) {
       operations.push(
-        ...relationshipCreate(
+        ...mutualCreate(
           entityConfig,
           { ...base, action: 'create', ...sent },
           mutual?.asEntity,
@@ -417,12 +413,12 @@ const entityWrite = (
         ...index,
       }),
     ),
-    ...relationshipFieldOperations(
+    ...mutualFieldOperations(
       entityConfig,
       entityType,
       entityId,
       payload,
-      // An upsert can update, so its relationship fields count as an update's.
+      // An upsert can update, so its mutual fields count as an update's.
       actions.includes('update') ? 'update' : 'create',
       operationIndex,
     ),
@@ -507,8 +503,8 @@ const transactionOperations = (
             `Operation ${operationIndex} needs byEntityType and byEntityId`,
           );
         }
-        const relationship: RelationshipOperation = {
-          kind: 'relationship',
+        const mutual: MutualOperation = {
+          kind: 'mutual',
           action:
             entry.operation === 'createMutual'
               ? 'create'
@@ -524,9 +520,9 @@ const transactionOperations = (
         };
         // A transaction's createMutual uses only the config's asEntity.
         operations.push(
-          ...(relationship.action === 'create'
-            ? relationshipCreate(entityConfig, relationship)
-            : [relationship]),
+          ...(mutual.action === 'create'
+            ? mutualCreate(entityConfig, mutual)
+            : [mutual]),
         );
         break;
       }
@@ -594,7 +590,7 @@ const describeRequest = ({
     );
   // The page a listing reads. `Number`, as Core reads `limit`: a value that
   // isn't a number comes through as NaN, which fails any comparison. Core
-  // caps nothing at 0 (a relationship listing then returns every match), so
+  // caps nothing at 0 (a mutual listing then returns every match), so
   // 0, like an empty or missing limit, is absent.
   const page = (): { limit?: number; lastKey?: string } => {
     const limit = Number(searchParams.get('limit') ?? '');
@@ -717,13 +713,13 @@ const describeRequest = ({
 
   if (root === 'mutual') {
     const [byEntityType, byEntityId, entityType, entityId] = rest;
-    // As the relationship controllers read it.
+    // As the mutual controllers read it.
     const latest =
       verb === 'GET' && searchParams.get('latest') === 'true'
         ? { latest: true }
         : {};
     if (rest.length === 3 && verb === 'GET') {
-      // A chain query reads every relationship along the chain. Only the
+      // A chain query reads every mutual along the chain. Only the
       // first hop's byEntityId is known before Core runs the query.
       const chain = searchParams.get('chainEntityQuery');
       const chainTypes = chain ? chain.split(',') : [];
@@ -736,8 +732,8 @@ const describeRequest = ({
       return {
         ok: true,
         operations: types.slice(1).map(
-          (to, hop): RelationshipOperation => ({
-            kind: 'relationship',
+          (to, hop): MutualOperation => ({
+            kind: 'mutual',
             action: 'read',
             byEntityType: types[hop],
             ...(hop === 0 ? { byEntityId } : {}),
@@ -750,7 +746,7 @@ const describeRequest = ({
       };
     }
     if (rest.length === 4) {
-      const action: RelationshipAction | undefined =
+      const action: MutualAction | undefined =
         verb === 'GET'
           ? 'read'
           : verb === 'POST'
@@ -761,8 +757,8 @@ const describeRequest = ({
                 ? 'delete'
                 : undefined;
       if (action) {
-        const relationship: RelationshipOperation = {
-          kind: 'relationship',
+        const mutual: MutualOperation = {
+          kind: 'mutual',
           action,
           byEntityType,
           byEntityId,
@@ -778,12 +774,12 @@ const describeRequest = ({
           operations:
             action === 'create'
               ? // CreateMutualController passes ?asEntity= to the service.
-                relationshipCreate(
+                mutualCreate(
                   entityConfig,
-                  relationship,
+                  mutual,
                   searchParams.get('asEntity') ?? undefined,
                 )
-              : [relationship],
+              : [mutual],
         };
       }
     }

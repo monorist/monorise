@@ -1,6 +1,6 @@
 import type {
   DraftEntity,
-  EntityPatch,
+  DraftEntityUpdate,
   EntitySchemaMap,
   Entity as EntityType,
   NamedCondition,
@@ -13,7 +13,7 @@ export type ServerDraft<T extends EntityType> = T extends EntityType
   ? DraftEntity<T> & Partial<EntitySchemaMap[T]>
   : never;
 export type ServerPatch<T extends EntityType> = T extends EntityType
-  ? EntityPatch<T> & Partial<EntitySchemaMap[T]>
+  ? DraftEntityUpdate<T> & Partial<EntitySchemaMap[T]>
   : never;
 
 export type TransactionCreateEntity<T extends EntityType = EntityType> = {

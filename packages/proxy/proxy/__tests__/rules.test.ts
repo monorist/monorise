@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type {
   EntityOperation,
+  MutualOperation,
   ProxyOperation,
-  RelationshipOperation,
   RouteOperation,
 } from '../operations';
 import {
@@ -22,11 +22,11 @@ const entity = (
 ): EntityOperation => ({ kind: 'entity', action, entityType, ...extra });
 
 const relationship = (
-  action: RelationshipOperation['action'],
+  action: MutualOperation['action'],
   byEntityType = 'learner',
   entityType = 'course',
-): RelationshipOperation => ({
-  kind: 'relationship',
+): MutualOperation => ({
+  kind: 'mutual',
   action,
   byEntityType,
   byEntityId: 'l1',

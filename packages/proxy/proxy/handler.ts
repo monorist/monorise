@@ -24,7 +24,7 @@ export type ProxyCaller<Session = unknown> = {
 type AuthenticateResult<Session> = Session | null | undefined | Response;
 
 type SharedOptions<Session> = {
-  /** The generated config, which says which payload fields are relationships. */
+  /** The generated config, which says which payload fields are mutuals. */
   config: { EntityConfig: ProxyEntityConfig };
   /**
    * Reads the session. `undefined` or `null` is an anonymous visitor; a

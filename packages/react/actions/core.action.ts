@@ -2,8 +2,8 @@ import type {
   AnyEntity,
   CreatedEntity,
   DraftEntity,
+  DraftEntityUpdate,
   Entity,
-  EntityPatch,
   EntitySchemaMap,
   MutualField,
   MutualItem,
@@ -1640,7 +1640,7 @@ const initCoreActions = (
   const editEntity = async <T extends Entity>(
     entityType: T,
     id: string,
-    entity: EntityPatch<T> & { $condition?: NamedCondition },
+    entity: DraftEntityUpdate<T> & { $condition?: NamedCondition },
     opts: CommonOptions = {},
   ) => {
     const entityService = makeEntityService(entityType);
@@ -3052,7 +3052,7 @@ const initCoreActions = (
     );
     const mutate = useCallback(
       (
-        entity: EntityPatch<T> & { $condition?: NamedCondition },
+        entity: DraftEntityUpdate<T> & { $condition?: NamedCondition },
         mutateOpts: CommonOptions = {},
       ) =>
         editEntity(

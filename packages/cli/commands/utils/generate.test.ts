@@ -368,7 +368,7 @@ test('generateFiles, as the CLI runs it, builds a mutual shared by both sides an
     fs.writeFileSync(
       usage,
       `
-      import type { CreatedEntity, DraftEntity, EntityMutualMap, EntityPatch } from '${base}';
+      import type { CreatedEntity, DraftEntity, EntityMutualMap, DraftEntityUpdate } from '${base}';
       import { mutual } from '${base}';
       import { Entity, Schemas } from './.monorise/config';
       type Same<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
@@ -376,7 +376,7 @@ test('generateFiles, as the CLI runs it, builds a mutual shared by both sides an
       is<Same<CreatedEntity<Entity.STUDENT>['data'], { name: string; secret?: string | undefined }>>();
       is<Same<EntityMutualMap[Entity.COURSE][Entity.STUDENT], { role: string }>>();
       const draft: DraftEntity<Entity.STUDENT> = { courseIds: [{ id: 'a', data: { role: 'x' } }] };
-      const patch: EntityPatch<Entity.STUDENT> = { name: 'y' };
+      const patch: DraftEntityUpdate<Entity.STUDENT> = { name: 'y' };
       // @ts-expect-error a serverOnly field
       const hidden: DraftEntity<Entity.STUDENT> = { secret: 'x' };
       mutual('course');

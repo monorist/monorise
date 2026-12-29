@@ -44,7 +44,7 @@ type Session = { userId: string; learnerId?: string };
 
 // A shared rule fits under any entity, action or relationship.
 const isMine: ProxyRule<Session> = (op, { session }) =>
-  (op.kind === 'relationship' ? op.byEntityId : op.kind === 'entity' ? op.entityId : undefined) ===
+  (op.kind === 'mutual' ? op.byEntityId : op.kind === 'entity' ? op.entityId : undefined) ===
   session?.userId;
 
 const rules: ProxyRules<Session> = {

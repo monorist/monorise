@@ -551,7 +551,7 @@ describe('createProxyHandler: refusals', () => {
           mutuals: {
             course: {
               read: (operation) =>
-                operation.kind === 'relationship' &&
+                operation.kind === 'mutual' &&
                 (operation.limit ?? Number.POSITIVE_INFINITY) <= 50,
             },
           },

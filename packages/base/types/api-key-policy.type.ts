@@ -1,4 +1,4 @@
-import type { DraftEntity, Entity, EntityPatch } from './monorise.type';
+import type { DraftEntity, DraftEntityUpdate, Entity } from './monorise.type';
 import type { EntitySchemaMap } from './monorise.type';
 
 /**
@@ -30,7 +30,7 @@ type EntityField<T extends Entity> = T extends keyof EntitySchemaMap
 type CreateField<T extends Entity> = EntityField<T> &
   Extract<keyof DraftEntity<T>, string>;
 type UpdateField<T extends Entity> = EntityField<T> &
-  Extract<keyof EntityPatch<T>, string>;
+  Extract<keyof DraftEntityUpdate<T>, string>;
 
 /**
  * @description Each entity type's tag names. The CLI augments this from the

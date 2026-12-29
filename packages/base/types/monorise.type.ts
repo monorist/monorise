@@ -69,7 +69,7 @@ export type DraftEntity<T extends Entity = Entity> =
       : never;
 
 /** What a client sends to update an entity: only what changes. */
-export type EntityPatch<T extends Entity = Entity> =
+export type DraftEntityUpdate<T extends Entity = Entity> =
   T extends keyof EntityUpdateMap
     ? EntityUpdateMap[T]
     : Partial<DraftEntity<T>>;

@@ -85,7 +85,7 @@ See [Zod's migration guide](https://zod.dev/v4/changelog) for the rest.
 - Mutual data sent with a mutual field is checked with the request. So is a new mutual that lacks data it requires. Data that a mutual field's `data` function returns is checked when the mutual is written, in the background.
 - `?asEntity=`, or `options.asEntity` in your own code, can only repeat the `asEntity` in the pair's `defineMutual`.
 - `maxObjectUpdateLevel` can't be used on a mutual stored as an entity that has rules.
-- The proxy shows your rules a relationship `update` for mutual data sent with a mutual field in an update.
+- The proxy shows your rules a mutual `update` for mutual data sent with a mutual field in an update.
 
 **Events**
 
@@ -132,6 +132,8 @@ order.ttl?.({ data, … });           // was ttl.processor
 ### From an earlier 2.0 pre-release
 
 Let the relationship and tree queues, and their dead-letter queues, empty before you deploy. The events in them have the old shape. Coming from 1.x there's nothing to do.
+
+In proxy rules, `kind: 'relationship'` is now `kind: 'mutual'`, and `RelationshipOperation`, `RelationshipAction` and `RelationshipRules` are `MutualOperation`, `MutualAction` and `MutualRules`. TypeScript reports the old ones. In a rule it doesn't check, look for `'relationship'` yourself: a comparison with it no longer matches, so the rule could allow or refuse the wrong requests.
 
 ## 4. Lock down fields
 

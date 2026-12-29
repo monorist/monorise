@@ -8,16 +8,16 @@ import type { SearchConfig, SearchSettings } from '../types/monorise.type';
 import { validateSearchSettings } from '../utils/search';
 
 /**
- * @description Every entity's name. The CLI augments it from the configs, so
+ * @description Every entity type. The CLI augments it from the configs, so
  * a mutual to an entity that doesn't exist fails to compile.
  */
 // biome-ignore lint/suspicious/noEmptyInterface: augmented by the generated config
-export interface EntityNames {}
+export interface EntityTypes {}
 
-/** An entity's name; any string until the CLI augments `EntityNames`. */
-export type EntityName = keyof EntityNames extends never
+/** An entity's type, which is its `name`; any string until the CLI augments `EntityTypes`. */
+export type EntityType = keyof EntityTypes extends never
   ? string
-  : keyof EntityNames | `${Extract<keyof EntityNames, string>}`;
+  : keyof EntityTypes | `${Extract<keyof EntityTypes, string>}`;
 
 export type Fields = Record<string, z.ZodType>;
 /** The stored values of `fields`, with defaults applied. */
@@ -85,9 +85,9 @@ export interface MutualDefinition<
  * ```
  */
 export function defineMutual<
-  const E extends readonly [EntityName, EntityName],
+  const E extends readonly [EntityType, EntityType],
   D extends z.ZodObject = NoData,
-  const A extends EntityName | undefined = undefined,
+  const A extends EntityType | undefined = undefined,
 >(def: {
   /** Lower-kebab-case and unique. Also the mutual's analytics dataset name. */
   name: string;
@@ -190,7 +190,7 @@ type RelationOptions<
  * ```
  */
 export function mutual<
-  const T extends EntityName,
+  const T extends EntityType,
   const One extends boolean = false,
   const Req extends boolean = false,
 >(
@@ -298,10 +298,10 @@ export type TagFn<F extends Fields = Fields> = (
 export type Tree = {
   /** The key of the mutual field the tree fills. */
   mutualField: string;
-  targetEntityType: EntityName;
+  targetEntityType: EntityType;
   entityPaths: {
     skipCache?: boolean;
-    entityType: EntityName;
+    entityType: EntityType;
     // biome-ignore lint/suspicious/noExplicitAny: items of any relationship
     processor?: (items: any[], context: Record<string, any>) => any;
   }[];
@@ -331,7 +331,7 @@ export interface EntityDefinition<
     F,
     Record<string, ConditionArgsSchema>
   >;
-  subscribes: readonly EntityName[];
+  subscribes: readonly EntityType[];
   trees: readonly Tree[];
 }
 
@@ -427,7 +427,7 @@ export function defineEntity<
     /** Named conditions for adjustments. With any, each must name one. */
     adjustmentConditions?: AdjustmentConditions<F, AA>;
     /** Entity types whose changes make this entity's trees run again. */
-    subscribes?: readonly EntityName[];
+    subscribes?: readonly EntityType[];
     /** Mutual fields filled from entities further away, by way of those between. */
     trees?: readonly Tree[];
   },

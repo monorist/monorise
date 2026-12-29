@@ -238,7 +238,7 @@ declare module '${moduleName}' {
 
   ${typeEntries.join('\n  ')}
 
-  export interface EntityNames {
+  export interface EntityTypes {
     ${nameEntries.join('\n    ')}
   }
 
