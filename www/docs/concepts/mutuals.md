@@ -65,6 +65,8 @@ Creating a project with `memberIds: ['u1', 'u2']` links it to both users. The fi
 
 An update that sends the field replaces the list: mutuals not in it are removed. One that leaves it out changes no mutuals.
 
+**A mutual field's options hold for its own field.** `one`, `required`, `min` and `max` are checked when an entity is written with that field. They aren't checked when a mutual is made or removed from the other entity's side, through the `/mutual` routes, or by a transaction's relationship operations. To hold callers to a limit, see [how the proxy checks mutual fields](/proxy#operations).
+
 ### Mutuals with data
 
 When the relationship has data, define the mutual once with `defineMutual`, and use it from either entity, or both:
@@ -101,8 +103,6 @@ export default defineEntity('course', {
 The mutual's data is then checked wherever it's written, and typed wherever it's read. A new mutual gets its defaults. Unknown keys are refused.
 
 **Two entities have one mutual.** An entity can't have two mutual fields to the same type, such as `ownerIds` and `memberIds` both linking to `user`, because each list would remove the other's mutuals. Use one mutual field and tell its kinds apart by the mutual's data, such as a `role`. `monorise build` also fails when two configs link the same pair in different ways.
-
-**A mutual field's options hold for its own field.** `one`, `required`, `min` and `max` are checked when an entity is written with that field. They aren't checked when a mutual is made or removed from the other entity's side, through the `/mutual` routes, or by a transaction's relationship operations. Check there yourself if it matters.
 
 ### Sending data with a mutual
 

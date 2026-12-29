@@ -46,6 +46,14 @@ const declaresName = (file: ts.SourceFile, name: string) => {
   return isFound;
 };
 
+type Limits = { min: number; max?: number };
+type ListLimits = Limits & {
+  /** What else it did, which a mutual field can't. */
+  lost: string[];
+  /** Whether that's everything it did. */
+  isWhole: boolean;
+};
+
 /** Whether a validator takes a missing value. */
 type Presence = 'required' | 'optional' | 'default' | 'unknown';
 
@@ -382,10 +390,27 @@ export function codemodV2(
     return isKept && isAnyId(on);
   };
 
+  const ownMessage = (message: ts.Node) =>
+    `had its own error message, ${oneLine(message.getText())}, which it can't have`;
+
+  /** The error messages an ID's validator has of its own. */
+  const messagesOf = (node: ts.Expression): string[] => {
+    const value = validatorOf(node);
+    const call = callee(value);
+    if (!call) return [];
+    const { method, on } = call;
+    const args = (value as ts.CallExpression).arguments;
+    const message = isZod(on) || method === 'nonempty' ? args[0] : args[1];
+    return [
+      ...(isZod(on) ? [] : messagesOf(on)),
+      ...(message && !['describe', 'brand'].includes(method)
+        ? [ownMessage(message)]
+        : []),
+    ];
+  };
+
   /** What an array validator says of its length, and what a mutual field can't. */
-  const listOf = (
-    node: ts.Expression,
-  ): { min: number; max?: number; lost: string[] } | undefined => {
+  const listOf = (node: ts.Expression): ListLimits | undefined => {
     const value = validatorOf(node);
     const call = callee(value);
     if (!call) return undefined;
@@ -393,13 +418,15 @@ export function codemodV2(
     const [arg] = (value as ts.CallExpression).arguments;
     if (method === 'array') {
       const item = isZod(on) ? arg : on;
+      const message = (value as ts.CallExpression).arguments[isZod(on) ? 1 : 0];
       const lost =
         item && isAnyId(item)
-          ? []
+          ? messagesOf(item)
           : [
               `checked its items as ${item ? oneLine(item.getText()) : 'unknown'}. It now takes any ID: check them in your proxy or your own route`,
             ];
-      return { min: 0, lost };
+      if (message) lost.push(ownMessage(message));
+      return { min: 0, lost, isWhole: true };
     }
     const noNull =
       'took null, which it now refuses: leave it out to change nothing, or send [] for none';
@@ -419,15 +446,22 @@ export function codemodV2(
       method === 'nonempty' ? 0 : 1
     ];
     if (message && ['nonempty', 'min', 'max', 'length'].includes(method)) {
-      inner.lost.push(
-        `had its own error message, ${oneLine(message.getText())}, which it can't have`,
-      );
+      inner.lost.push(ownMessage(message));
     }
     if (method === 'nonempty') return { ...inner, min: 1 };
     if (['min', 'max', 'length'].includes(method)) {
       const size = arg && resolve(arg);
-      if (!size || !ts.isNumericLiteral(size)) return undefined;
-      const n = Number(size.text);
+      const n =
+        size && ts.isNumericLiteral(size) ? Number(size.text) : undefined;
+      // Not a number that can be read, or one mutual() refuses.
+      if (n === undefined || !Number.isInteger(n)) {
+        return {
+          ...inner,
+          min: method === 'max' ? inner.min : 0,
+          max: method === 'min' ? inner.max : undefined,
+          isWhole: false,
+        };
+      }
       return {
         ...inner,
         min: method === 'max' ? inner.min : n,
@@ -449,8 +483,19 @@ export function codemodV2(
             ],
           };
     }
-    return ['optional', 'describe', 'readonly', 'brand'].includes(method)
-      ? inner
+    if (['optional', 'describe', 'readonly', 'brand'].includes(method)) {
+      return inner;
+    }
+    // These add to the list's own limits, which still held.
+    return [
+      'refine',
+      'superRefine',
+      'check',
+      'transform',
+      'pipe',
+      'catch',
+    ].includes(method)
+      ? { ...inner, isWhole: false }
       : undefined;
   };
 
@@ -593,6 +638,13 @@ export function codemodV2(
 
   const lines = (parts: string[]) => parts.map((part) => `${part}\n`).join('');
 
+  const limitsOf = (limits?: Limits) => [
+    ...(limits?.min ? [`min: ${limits.min}`] : []),
+    ...(limits?.max !== undefined ? [`max: ${limits.max}`] : []),
+  ];
+  const describe = (limits?: Limits) =>
+    limitsOf(limits).join(', ') || 'no limits';
+
   const relationOf = (
     field: string,
     config: ts.Expression,
@@ -619,16 +671,30 @@ export function codemodV2(
       notes.push(...marked(schema.notes));
       const node = parse(schema.code);
       const presence = presenceOf(node);
-      const list = listOf(node);
       if (presence === 'required') options.push('required: true');
-      const limitsOf = (limits?: { min: number; max?: number }) =>
-        [
-          limits?.min ? `min: ${limits.min}` : undefined,
-          limits?.max !== undefined ? `max: ${limits.max}` : undefined,
-        ].filter((limit) => limit !== undefined);
-      const limits = limitsOf(list);
-      options.push(...limits);
 
+      const list = listOf(node);
+      const both = schemas.create && schemas.update;
+      const updateNode = both && parse(both.code);
+      const onUpdate = updateNode && listOf(updateNode);
+      // Each limit a create or an update had, the stricter where both had it.
+      const maxes = [list?.max, onUpdate?.max].filter((n) => n !== undefined);
+      const strictest = {
+        min: Math.max(list?.min ?? 0, onUpdate?.min ?? 0),
+        max: maxes.length ? Math.min(...maxes) : undefined,
+      };
+      const canHold = ({ min, max }: Limits) => max === undefined || min <= max;
+      const kept = [strictest, list].find((l) => l && canHold(l));
+      options.push(...limitsOf(kept));
+
+      if (list && !canHold(list)) {
+        notes.push(
+          mark(
+            config,
+            `mutual field '${field}' had ${describe(list)}, which no list meets: set the limits it needs`,
+          ),
+        );
+      }
       if (schemas.create && !schemas.update) {
         notes.push(
           mark(
@@ -636,32 +702,35 @@ export function codemodV2(
             `an update ignored '${field}', which only createMutualSchema had. It now takes it, with the same limits: refuse it in your proxy if clients shouldn't change it`,
           ),
         );
-      } else if (schemas.create && schemas.update) {
-        // One this can't read has no limits here, and is shown whole.
-        const updateNode = parse(schemas.update.code);
-        const onUpdate = listOf(updateNode);
-        const was = onUpdate
-          ? limitsOf(onUpdate).join(', ') || 'no limits'
-          : oneLine(schemas.update.code);
-        if (!onUpdate || was !== (limits.join(', ') || 'no limits')) {
-          notes.push(
-            mark(
-              config,
-              `mutual field '${field}' had ${was} on an update. The limits of a create now hold for both`,
-            ),
-          );
-        }
-      }
-      for (const lost of list?.lost ?? []) {
-        notes.push(mark(config, `mutual field '${field}' ${lost}`));
-      }
-      if (presence === 'unknown' || !list) {
+      } else if (updateNode && describe(onUpdate) !== describe(list)) {
         notes.push(
           mark(
             config,
-            `check mutual field '${field}' against its old validator, ${oneLine(schema.code)}. mutual() has 'one', 'required', 'min' and 'max'; check anything else in your proxy or your own route`,
+            `mutual field '${field}' had ${describe(list)} on a create and ${describe(onUpdate)} on an update. It now has ${describe(kept)} on both`,
           ),
         );
+      }
+      for (const lost of new Set([
+        ...(list?.lost ?? []),
+        ...(onUpdate?.lost ?? []),
+      ])) {
+        notes.push(mark(config, `mutual field '${field}' ${lost}`));
+      }
+      const check = (code: string) =>
+        notes.push(
+          mark(
+            config,
+            `check mutual field '${field}' against its old validator, ${oneLine(code)}. mutual() has 'one', 'required', 'min' and 'max'; check anything else in your proxy or your own route`,
+          ),
+        );
+      if (presence === 'unknown' || !list?.isWhole) check(schema.code);
+      if (
+        both &&
+        updateNode &&
+        !onUpdate?.isWhole &&
+        coreOf(updateNode) !== coreOf(node)
+      ) {
+        check(both.code);
       }
     } else {
       notes.push(

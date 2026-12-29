@@ -32,7 +32,7 @@ Give it the folder that holds your entity and mutual configs. It converts what i
   - A `.refine()`, `.superRefine()` or `.transform()` on the list. A [rule](/concepts/entities#rules) can't replace it, as rules see only `fields`.
   - A `.default()` with IDs in it, and `null` for a list.
   - A custom error message.
-- **A mutual field that `mutualSchema` and `createMutualSchema` validated differently.** One set of options now holds for creates and updates.
+- **A mutual field that `mutualSchema` and `createMutualSchema` validated differently.** One set of options now holds for creates and updates. The command keeps the stricter limits.
 - **A field that `baseSchema` and `createSchema` validated differently.** The first held for updates and the second for creates. One validator now holds for both, and the command keeps the one from `createSchema`. If stored values wouldn't pass it, loosen it.
 - **A `.default()` inside `.partial()`.** Zod 3 never applied it and Zod 4 does. Remove the default to keep the old behaviour.
 - **An `authMethod`.** See [Emails that must stay unique](#emails-that-must-stay-unique).

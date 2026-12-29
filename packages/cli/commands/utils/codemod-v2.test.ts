@@ -287,7 +287,7 @@ test("codemodV2 keeps a mutual field's limits, or says it can't", () => {
     relationWith(
       `mutualSchema: z.object({ ids: ${ids} }).partial(), createMutualSchema: z.object({ ids: ${ids}.min(1) })`,
     ).todos,
-    /had no limits on an update/,
+    /no limits on an update\. It now has min: 1 on both/,
   );
   assert.match(
     relationWith('mutualSchema: z.object({}), createMutualSchema: shared')
@@ -316,12 +316,39 @@ test("codemodV2 marks what a mutual field's validator checked and mutual() can't
   assert.match(todos(`${list}.superRefine(check)`), /against its old valid/);
   assert.match(todos(`${list}.max(LIMIT)`), /against its old validator/);
 
-  for (const check of [".max(1, 'one')", ".nonempty('one')"]) {
-    assert.match(todos(`${list}${check}`), /its own error message, 'one'/);
+  for (const validator of [
+    `${list}.max(1, 'one')`,
+    `${list}.nonempty('one')`,
+    "z.array(z.string(), 'one')",
+    "z.string().array('one')",
+    "z.array(z.string('one'))",
+    "z.array(z.string().min(1, 'one'))",
+  ]) {
+    assert.match(todos(validator), /its own error message, 'one'/);
   }
   assert.match(todos(`${list}.nullable()`), /took null/);
   assert.match(todos(`${list}.default(['a'])`), /had the default \['a'\]/);
   assert.equal(todos(`${list}.default([])`), '');
+});
+
+test('codemodV2 writes only limits mutual() takes, and keeps those it can read', () => {
+  const list = 'z.array(z.string())';
+  for (const [checks, options] of [
+    ['.max(1.5)', ''],
+    ['.max(1).min(2)', ''],
+    ['.length(3).max(2)', ''],
+    ['.min(1).max(LIMIT)', ', min: 1'],
+    ['.max(1).refine(check)', ', max: 1'],
+    ['.max(2).optional().catch([])', ', max: 2'],
+  ]) {
+    const { code, todos } = relationWith(
+      `mutualSchema: z.object({ ids: ${list}${checks} })`,
+    );
+    const required = checks.includes('catch') ? '' : ', required: true';
+    const expected = `{ ${`${required}${options}`.slice(2)} }`;
+    assert.ok(code.includes(`mutual('item', ${expected})`), code);
+    assert.match(todos, /which no list meets|against its old validator/);
+  }
 });
 
 test('codemodV2 marks a mutual field that updates limited in another way', () => {
@@ -332,14 +359,25 @@ test('codemodV2 marks a mutual field that updates limited in another way', () =>
     );
 
   const capped = both(`ids: ${list}.max(1)`, `ids: ${list}`);
-  assert.match(capped.todos, /had max: 1 on an update/);
+  assert.match(
+    capped.todos,
+    /no limits on a create and max: 1 on an update\. It now has max: 1 on both/,
+  );
+  assert.match(capped.code, /\{ required: true, max: 1 \}/);
+  assert.match(
+    both(`ids: ${list}.length(1)`, `ids: ${list}.min(1)`).code,
+    /\{ required: true, min: 1, max: 1 \}/,
+  );
+  const clash = both(`ids: ${list}.max(1)`, `ids: ${list}.min(2)`);
+  assert.match(clash.code, /\{ required: true, min: 2 \}/);
+  assert.match(clash.todos, /max: 1 on an update\. It now has min: 2 on both/);
   assert.match(
     both(`ids: ${list}`, `ids: ${list}.min(1)`).todos,
-    /had no limits on an update/,
+    /no limits on an update\. It now has min: 1 on both/,
   );
   assert.match(
     both(`ids: ${list}.refine(check)`, `ids: ${list}`).todos,
-    /had z\.array\(z\.string\(\)\)\.refine\(check\) on an update/,
+    /old validator, z\.array\(z\.string\(\)\)\.refine\(check\)/,
   );
   assert.equal(
     both(`ids: ${list}.max(1).optional()`, `ids: ${list}.max(1)`).todos,
