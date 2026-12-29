@@ -401,7 +401,7 @@ const {
 
 Reading a relationship on its own, with [`useMutual`](#usemutual) or `getMutual`, in the browser or on the [server](#server-rendering), doesn't add it to the list: it's kept beside it. Writes such as `createMutual`, `editMutual` and `upsertLocalMutual`, and live updates, still put the relationship in the list, even one beyond the pages read.
 
-To include writes this client hasn't seen, pass [`latest: true`](#useentity) to `useMutuals`, `useMutual` or `getMutual`. The links are then the latest. The entity data in each is still a copy, which can lag the entity by a moment.
+To include writes this client hasn't seen, pass [`latest: true`](#useentity) to `useMutuals`, `useMutual` or `getMutual`. The mutuals are then the latest. The entity data in each is still a copy, which can lag the entity by a moment.
 
 A read straight after a change can lag it. So for 30 seconds, a relationship this client added keeps showing, and one it removed stays out, even when a refetch doesn't reflect the change yet. This covers `createMutual`, `deleteMutual`, a transaction's mutual operations, `createEntity` with a relationship field, `deleteEntity`, and the local mutual actions. Once the server's list shows the change, a later refetch follows the server again.
 
@@ -428,7 +428,7 @@ Each `mutual` object contains:
 Timestamps on a mutual:
 
 - `dataUpdatedAt` is the version of `data`: the related entity's `updatedAt` when its data was copied. Compare it with an entity's `updatedAt` to tell which copy is newer. A relationship written before Core stored it doesn't have it until its copy is next written.
-- `updatedAt` follows `data`. A change to the related entity sets it to that entity's `updatedAt`. Creating the relationship sets it to the time the link was made, which is usually later than the entity's last change. So it isn't always the entity's version: use `dataUpdatedAt` for that.
+- `updatedAt` follows `data`. A change to the related entity sets it to that entity's `updatedAt`. Creating the relationship sets it to the time it was made, which is usually later than the entity's last change. So it isn't always the entity's version: use `dataUpdatedAt` for that.
 - `mutualUpdatedAt` is the version of `mutualData`. Changing the relationship sets it, and leaves `updatedAt` and `dataUpdatedAt` as they are.
 
 ### `useMutual`
@@ -789,7 +789,7 @@ await coreService.transaction([
 | `adjustEntity` | Atomic numeric increment/decrement (with condition support) |
 | `deleteEntity` | Delete an entity |
 | `createMutual` | Link two entities, with the data checked against the mutual's `data` |
-| `updateMutual` | Patch a link's mutual data, validated the same way as the standalone `editMutual` |
+| `updateMutual` | Patch a mutual's data, validated the same way as the standalone `editMutual` |
 | `deleteMutual` | Unlink two entities |
 
 **Conditions**: `adjustEntity` and `updateEntity` support the `condition` field, referencing `adjustmentConditions` or `updateConditions` defined in the entity config. `tx.updateEntity` takes it as `$condition` in the payload, and `tx.adjustEntity` in its options, since every key among the amounts is a number. Either takes the name, or `{ name, args }` for a condition that declares args:
@@ -812,13 +812,13 @@ await executeTransaction([
 ]);
 ```
 
-If the condition fails, the link is kept and the counter is untouched. A transactional mutual runs the same validation and writes the same records as the standalone call, including an `asEntity` projection, whose `afterCreateEntityHook` runs once the transaction commits.
+If the condition fails, the mutual is kept and the counter is untouched. A transactional mutual runs the same validation and writes the same records as the standalone call, including an `asEntity` projection, whose `afterCreateEntityHook` runs once the transaction commits.
 
 A mutual entry in the result carries the same fields the standalone call returns. For `updateMutual` that is the stored `mutualData`, read back after the commit. When the same transaction also updated or adjusted the link's target entity, the entry's `data` is that entity's committed data, whatever the operation order.
 
 **Cache**: `executeTransaction` updates the store exactly as the standalone `createMutual`, `editMutual` and `deleteMutual` do:
 
-- both sides of the link (`useMutuals(by, entity, byId)` and `useMutuals(entity, by, entityId)`), and so `useMutual` for the pair, which reads the same list;
+- both sides of the mutual (`useMutuals(by, entity, byId)` and `useMutuals(entity, by, entityId)`), and so `useMutual` for the pair, which reads the same list;
 - a list that was never fetched is created but not marked fetched, so its first `useMutuals` mount still loads it;
 - lists keyed with a chain query are not touched, as with the standalone calls;
 - if an `updateMutual`'s post-commit read failed, its entry carries no stored values and the cache is left as it was;

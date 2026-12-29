@@ -266,29 +266,68 @@ describe('replication processor — batches', () => {
     expect(keysOf(updateItem)).toContain('copy-of-user#u3');
   });
 
-  // A copy that a transaction is writing at that moment rejects the update.
+  // A row that a transaction is writing at that moment rejects the write.
   // Unlike a failed condition, it's still stale, so it has to be retried.
-  it('reports a copy held by a transaction, and updates it on the retry', async () => {
+  describe('when a transaction is writing a row', () => {
+    const conflict = () =>
+      new TransactionConflictException({
+        message: 'Transaction is ongoing for the item',
+        $metadata: {},
+      });
     const query = vi.fn().mockResolvedValue({
       Items: [{ PK: { S: 'post#p1' }, SK: { S: 'user#u1' } }],
     });
-    const updateItem = vi
-      .fn()
-      .mockRejectedValueOnce(
-        new TransactionConflictException({
-          message: 'Transaction is ongoing for the item',
-          $metadata: {},
+
+    it('updates the copy in the same run', async () => {
+      const updateItem = vi
+        .fn()
+        .mockRejectedValueOnce(conflict())
+        .mockResolvedValue({});
+      const result = await run({ query, updateItem }, [modified('u1', '1')]);
+
+      expect(result.batchItemFailures).toEqual([]);
+      expect(keysOf(updateItem)).toEqual(['post#p1', 'post#p1']);
+    });
+
+    it('deletes the relationship and its rows in the same run', async () => {
+      const met = new Set<string>();
+      const deleteItem = vi.fn(async (input: { Key: any }) => {
+        const pk = input.Key.PK.S;
+        if (/^(MUTUAL|post)#/.test(pk) && !met.has(pk)) {
+          met.add(pk);
+          throw conflict();
+        }
+        return {};
+      });
+      const getItem = vi.fn().mockResolvedValue({
+        Item: { R1PK: { S: 'user#u1' }, R2PK: { S: 'MUTUAL#m1' } },
+      });
+      const result = await run({ query, getItem, deleteItem }, [removed]);
+
+      expect(result.batchItemFailures).toEqual([]);
+      const deleted = keysOf(deleteItem);
+      expect(deleted.filter((pk) => pk === 'MUTUAL#m1')).toHaveLength(2);
+      expect(deleted.filter((pk) => pk === 'post#p1')).toHaveLength(2);
+    });
+
+    it('reports the record, and logs why, when it goes on', async () => {
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const updateItem = vi.fn().mockRejectedValue(conflict());
+      const result = await run({ query, updateItem }, [modified('u1', '1')]);
+
+      expect(result.batchItemFailures).toEqual([{ itemIdentifier: '1' }]);
+      const tries = keysOf(updateItem).filter((pk) => pk === 'post#p1');
+      expect(tries).toHaveLength(3);
+      expect(logged).toHaveBeenCalledWith(
+        '====REPLICATION_ERROR',
+        expect.objectContaining({
+          lastError: expect.objectContaining({
+            name: 'TransactionConflictException',
+          }),
         }),
-      )
-      .mockResolvedValue({});
-    const records = [modified('u1', '1')];
-
-    const first = await run({ query, updateItem }, records);
-    expect(first.batchItemFailures).toEqual([{ itemIdentifier: '1' }]);
-
-    const retry = await run({ query, updateItem }, records);
-    expect(retry.batchItemFailures).toEqual([]);
-    expect(keysOf(updateItem)).toEqual(['post#p1', 'post#p1']);
+      );
+      logged.mockRestore();
+    });
   });
 
   // Each record holds its item's full state, so of several changes to one

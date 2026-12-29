@@ -384,7 +384,7 @@ export default createEntityConfig({
 `,
     'order.ts',
   );
-  assert.match(code, /import \{ defineEntity, mutual as mutualField \}/);
-  assert.match(code, /ids: mutualField\(mutual\)/);
+  assert.match(code, /import \{ defineEntity, mutual as mutualOf \}/);
+  assert.match(code, /ids: mutualOf\(mutual\)/);
   assert.match(code, /import mutual from '\.\/order-item';/);
 });

@@ -260,7 +260,7 @@ Each mutual object returned by hooks contains:
   byEntityType: Entity;     // the source entity's type
   mutualId: string;         // unique mutual record ID
   data: EntitySchemaMap[T]; // the related entity's data (strongly typed)
-  mutualData: MutualData;     // the mutual's data (strongly typed)
+  mutualData: MutualData;   // the mutual's data (strongly typed)
   createdAt: string;
   updatedAt: string;
   mutualUpdatedAt: string;
@@ -278,7 +278,7 @@ By default, finding mutuals means scanning and filtering edges from one side (`G
 
 `asEntity` solves this by materializing the mutual relationship itself as a real, independently-queryable `Entity` whenever it's created — whether imperatively via `MutualService.createMutual` or by a mutual field that uses it. Once it's an entity, it can declare its own [`tags`](/concepts/tags) for indexed group/sort-value lookups, exactly like any other entity.
 
-Set `asEntity` on the link to the name of the entity type to store it as:
+Set `asEntity` in the pair's `defineMutual` to the name of the entity type to store it as:
 
 ```ts
 // monorise/configs/enrollment.ts

@@ -16,8 +16,9 @@ import {
 } from '../configs/service.config';
 import { withReplicationIndex } from '../data/utils/with-replication-index';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
-import type { DependencyContainer } from '../services/DependencyContainer';
 import { forLog, jsonForLog } from '../helpers/debug';
+import { retryOnConflict } from '../helpers/retry-on-conflict';
+import type { DependencyContainer } from '../services/DependencyContainer';
 import { searchRowsToReplicate, syncSearchIndex } from './search-index-sync';
 
 /** Every item of the index that the query matches, from all of its pages. */
@@ -200,6 +201,25 @@ const recreatedAt = async (
 const RECREATED_ROW =
   '(attribute_exists(#R2PK) AND attribute_exists(#entityCreatedAt) AND #entityCreatedAt = :since) OR (attribute_exists(#R2PK) AND attribute_not_exists(#entityCreatedAt) AND #createdAt >= :since) OR (attribute_not_exists(#R2PK) AND #createdAt = :since)';
 
+/**
+ * Throws when a write of these failed. One whose condition didn't hold hasn't:
+ * the row is newer, gone or another item's.
+ */
+const assertWritten = (results: PromiseSettledResult<unknown>[]) => {
+  const failed = results.find(
+    (result): result is PromiseRejectedResult =>
+      result.status === 'rejected' &&
+      !(result.reason instanceof ConditionalCheckFailedException),
+  );
+  if (failed) {
+    throw new StandardError(
+      StandardErrorCode.REPLICATION_ERROR,
+      'Replication error',
+      failed.reason,
+    );
+  }
+};
+
 const itemKey = ({ dynamodb }: DynamoDBStreamEvent) => {
   const { PK, SK } = dynamodb?.Keys ?? dynamodb?.NewImage ?? {};
   return JSON.stringify([PK?.S, SK?.S]);
@@ -352,25 +372,17 @@ export const handler =
               }),
             };
 
-            return dynamodbClient.updateItem(updateParams);
+            // A transaction can be writing the same row, such as one that
+            // removes a relationship.
+            return retryOnConflict(() =>
+              dynamodbClient.updateItem(updateParams),
+            );
           });
 
           const results = await Promise.allSettled(updatePromises);
           errorContext.results = results;
-
-          if (
-            results.some(
-              (result) =>
-                result.status === 'rejected' &&
-                !(result.reason instanceof ConditionalCheckFailedException),
-            )
-          ) {
-            // errorContext is logged below.
-            throw new StandardError(
-              StandardErrorCode.REPLICATION_ERROR,
-              'Replication error',
-            );
-          }
+          // errorContext is logged below.
+          assertWritten(results);
         }
 
         if (record.eventName === 'REMOVE') {
@@ -470,10 +482,12 @@ export const handler =
             [...new Set(mutualPks)]
               .filter((pk) => pk?.startsWith('MUTUAL#'))
               .map((pk) =>
-                dynamodbClient.deleteItem({
-                  TableName,
-                  Key: { PK: { S: pk as string }, SK: { S: '#METADATA#' } },
-                }),
+                retryOnConflict(() =>
+                  dynamodbClient.deleteItem({
+                    TableName,
+                    Key: { PK: { S: pk as string }, SK: { S: '#METADATA#' } },
+                  }),
+                ),
               ),
           );
 
@@ -484,46 +498,36 @@ export const handler =
           // in isRecreatedLink, a copy unless its createdAt is the entity's.
           // A comparison with a missing value is false, so such a row goes.
           const replicaDeletes = itemsToDelete.map((item) =>
-            dynamodbClient.deleteItem({
-              TableName,
-              Key: {
-                PK: item.PK,
-                SK: item.SK,
-              },
-              ConditionExpression:
-                since === undefined
-                  ? '#RPK = :RPK'
-                  : `#RPK = :RPK AND NOT (${RECREATED_ROW})`,
-              ExpressionAttributeNames: {
-                '#RPK': targetRPK,
-                ...(since !== undefined && {
-                  '#R2PK': 'R2PK',
-                  '#createdAt': 'createdAt',
-                  '#entityCreatedAt': 'entityCreatedAt',
-                }),
-              },
-              ExpressionAttributeValues: {
-                ':RPK': removedKeys.PK,
-                ...(since !== undefined && { ':since': { S: since } }),
-              },
-            }),
+            retryOnConflict(() =>
+              dynamodbClient.deleteItem({
+                TableName,
+                Key: {
+                  PK: item.PK,
+                  SK: item.SK,
+                },
+                ConditionExpression:
+                  since === undefined
+                    ? '#RPK = :RPK'
+                    : `#RPK = :RPK AND NOT (${RECREATED_ROW})`,
+                ExpressionAttributeNames: {
+                  '#RPK': targetRPK,
+                  ...(since !== undefined && {
+                    '#R2PK': 'R2PK',
+                    '#createdAt': 'createdAt',
+                    '#entityCreatedAt': 'entityCreatedAt',
+                  }),
+                },
+                ExpressionAttributeValues: {
+                  ':RPK': removedKeys.PK,
+                  ...(since !== undefined && { ':since': { S: since } }),
+                },
+              }),
+            ),
           );
           const deleteResults = await Promise.allSettled(replicaDeletes);
           errorContext.deleteResults = deleteResults;
-
-          if (
-            deleteResults.some(
-              (result) =>
-                result.status === 'rejected' &&
-                !(result.reason instanceof ConditionalCheckFailedException),
-            )
-          ) {
-            // errorContext is logged below.
-            throw new StandardError(
-              StandardErrorCode.REPLICATION_ERROR,
-              'Replication error',
-            );
-          }
+          // errorContext is logged below.
+          assertWritten(deleteResults);
         }
       } catch (error) {
         console.error('====REPLICATION_ERROR', forLog(error));

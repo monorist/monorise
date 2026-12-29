@@ -33,6 +33,8 @@ Give it the folder that holds your entity and mutual configs. It converts what i
 
 A mutual without a `name` gets one from its two entities, such as `order-product`. If you use [analytics](/concepts/analytics), that starts a dataset for it.
 
+In a file that already has something named `mutual`, it imports the `mutual` helper as `mutualOf`.
+
 It rewrites files in place, so it stops unless each of them is committed to git. `--force` converts them anyway.
 
 It also lists places where Zod 4 behaves differently and TypeScript may not notice, such as a `z.record()` with an enum as its key. To check your apps and services too, run it once more over the whole project: `npx monorise codemod .`
