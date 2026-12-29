@@ -71,6 +71,7 @@
     "name-bus-and-apis",
     "nested-config-dirs",
     "neutral-create-mutual-schema-example",
+    "one-entity-definition",
     "per-function-entries",
     "proxy-cross-site-writes",
     "proxy-entity-listing-range",
