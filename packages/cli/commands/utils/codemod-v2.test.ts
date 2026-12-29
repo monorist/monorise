@@ -209,7 +209,16 @@ test('codemodV2 marks what a create and an update validated differently', () => 
   const refined = convertOrder(
     'baseSchema: z.object({ a: z.string() }).refine((v) => v.a)',
   );
-  assert.match(refined.todos, /check on the whole object as a rule/);
+  assert.match(refined.todos, /has a \.refine\(\), which is not kept/);
+  const spread = 'const base = z.object({ ...shared }).partial();';
+  assert.match(
+    convertOrder('baseSchema: base', spread).todos,
+    /no check on the whole object to carry over/,
+  );
+  assert.match(
+    convertOrder('baseSchema: shared').todos,
+    /Part is in another file/,
+  );
 });
 
 test('codemodV2 marks nothing for a field a later part replaces', () => {

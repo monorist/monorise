@@ -20,7 +20,7 @@ npx monorise codemod monorise
 
 Give it the folder that holds your entity and mutual configs. It converts what it can, and lists the rest. Each place left is marked `TODO(monorise v2)`. The usual ones are:
 
-- **A `mutualDataProcessor`** becomes the relation's [`data` function](/concepts/mutuals#computing-link-data).
+- **A `mutualDataProcessor`** becomes the relation's [`data` function](/concepts/mutuals#computing-link-data). Its arguments changed: `(ids, current)` with `current.mutualData` is now `({ ids, current })`, where `current` is the link's data itself.
 - **An `effect`** becomes one or more [rules](/concepts/entities#rules).
 - **A list with `.max(1)`** can become a `one` relation, which takes an ID instead of a list. Clients then send it differently.
 - **A field that `baseSchema` and `createSchema` validated differently.** The first held for updates and the second for creates. One validator now holds for both, and the command keeps the one from `createSchema`. If stored values wouldn't pass it, loosen it.
@@ -28,6 +28,8 @@ Give it the folder that holds your entity and mutual configs. It converts what i
 - **An `authMethod`.** See [Emails that must stay unique](#emails-that-must-stay-unique).
 
 A link without a `name` gets one from its two entities, such as `order-product`. If you use [analytics](/concepts/analytics), that starts a dataset for it.
+
+It also lists places where Zod 4 behaves differently and TypeScript may not notice, such as a `z.record()` with an enum as its key. To check your apps and services too, run it once more over the whole project: `npx monorise codemod .`
 
 Run your formatter afterwards, then:
 
@@ -91,6 +93,24 @@ See [Zod's migration guide](https://zod.dev/v4/changelog) for the rest.
 | Two fields linking to the same entity type | One relation, with the difference in the [link's data](/concepts/mutuals#links-with-data) |
 
 Turning `searchableFields` into `search` builds an index on the first deploy. Until it's built, queries on that type scan its entities, with the same results.
+
+### Tests that read configs
+
+`deriveSchemas` and `linkSchemas` from `monorise/base` give the schemas Core checks bodies with:
+
+```ts
+import { deriveSchemas, linkSchemas } from 'monorise/base';
+
+const { create, update, serverCreate, serverUpdate } = deriveSchemas(order);
+expect(create.safeParse({ title: '' }).success).toBe(false);
+expect(linkSchemas(orderItem).create.parse({ quantity: 1 })).toEqual({ quantity: 1 });
+
+order.unique;                       // was uniqueFields
+order.tags.status({ data, … });     // was the tag's processor
+order.ttl?.({ data, … });           // was ttl.processor
+```
+
+`create` and `update` are what clients can send. The `server` ones take `serverOnly` fields too. Unlike `baseSchema`, they refuse unknown fields.
 
 ### Emails that must stay unique
 

@@ -448,6 +448,36 @@ export function codemodV2(
     return undefined;
   };
 
+  /** What a schema that couldn't be read says of checks across its fields. */
+  const wholeObjectChecks = (nodes: (ts.Expression | undefined)[]): string => {
+    const found = new Set<string>();
+    let unseen = false;
+    const follow = (node: ts.Expression): void => {
+      const value = resolve(node);
+      const call = callee(value);
+      if (!call) {
+        unseen = true;
+        return;
+      }
+      if (
+        ['refine', 'superRefine', 'check', 'transform'].includes(call.method)
+      ) {
+        found.add(`.${call.method}()`);
+      }
+      if (isZod(call.on)) return;
+      follow(call.on);
+      const [arg] = (value as ts.CallExpression).arguments;
+      if (call.method === 'merge' && arg) follow(arg);
+    };
+    for (const node of nodes) if (node) follow(node);
+    if (found.size) {
+      return `The whole object has a ${[...found].join(' and a ')}, which is not kept: write it as a rule`;
+    }
+    return unseen
+      ? 'Part is in another file: if it has a check on the whole object, write that as a rule'
+      : 'It has no check on the whole object to carry over';
+  };
+
   const isLiteral = (node: ts.Expression): boolean => {
     const value = strip(node);
     if (ts.isObjectLiteralExpression(value)) {
@@ -564,7 +594,7 @@ export function codemodV2(
         notes.push(
           todo(
             processor,
-            `write relation '${field}' a data function: ({ id, ids, current, sent, context }) => link data`,
+            `write relation '${field}' a data function. It was given (ids, current, …) with the data in current.mutualData. It now gets one object, { id, ids, current, sent, context }, and 'current' is the data itself`,
           ),
         );
       } else if (data.replace(/\s/g, '') !== '{}') {
@@ -644,7 +674,7 @@ export function codemodV2(
       out.push(
         mark(
           baseNode ?? createNode ?? call,
-          "couldn't read these schemas: write a check on the whole object as a rule, and note that a field in both now has its create validator on updates too",
+          `couldn't read every field of these schemas. ${wholeObjectChecks([baseNode, createNode])}${baseNode && createNode ? '. A field in both now has its create validator on updates too' : ''}`,
         ),
         `fields: { ${shapes.join(', ')} },`,
       );
