@@ -43,8 +43,8 @@ const anyData = z.record(z.string(), z.unknown());
 
 /**
  * How the data of the links between two types is checked. `asEntity` is the
- * type the caller asks to store the link as. For two types with a `defineLink`
- * it must be the link's own, or a link could skip the checks its config gives.
+ * type the caller asks to store the link as, which must be the one in the
+ * pair's `defineLink`: later changes to the link are checked by that alone.
  *
  * Two types with no `defineLink` between them take any data, unchecked.
  */
@@ -55,19 +55,18 @@ export const linkRules = (
   asEntity?: EntityType | string,
 ): LinkRules => {
   const link = linkBetween(configs, a, b);
-  if (link && asEntity && asEntity !== link.asEntity) {
+  if (asEntity && asEntity !== link?.asEntity) {
     throw new z.ZodError([
       {
         code: 'custom',
         path: ['asEntity'],
-        message: `The link between '${a}' and '${b}' isn't stored as '${asEntity}'. Set 'asEntity' in its defineLink`,
+        message: `The link between '${a}' and '${b}' isn't stored as '${asEntity}'. Set 'asEntity' in a defineLink between them`,
         input: asEntity,
       },
     ]);
   }
-  const storedAs = link ? link.asEntity : asEntity;
-  if (storedAs) {
-    const entity = requireEntity(configs, storedAs);
+  if (link?.asEntity) {
+    const entity = requireEntity(configs, link.asEntity);
     return {
       asEntity: entity,
       declares: (key) => Object.hasOwn(entity.fields, key),

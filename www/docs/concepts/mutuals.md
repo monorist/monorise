@@ -90,6 +90,8 @@ The link's data is then checked wherever it's written, and typed wherever it's r
 
 **Two entities have one link.** An entity can't have two relations to the same type, such as `ownerIds` and `memberIds` both linking to `user`, because each list would remove the other's links. Use one relation and tell its kinds apart by the link's data, such as a `role`. `monorise build` also fails when two configs link the same pair in different ways.
 
+**A relation's options hold for its own field.** `one`, `required` and `min` are checked when an entity is written with that field. They aren't checked when a link is made or removed from the other entity's side, through the `/mutual` routes, or by a transaction's relationship operations. Check there yourself if it matters.
+
 ### Sending data with a link
 
 An item in a relation can be an ID, or an ID with data for that link:
@@ -281,6 +283,8 @@ export default defineLink({
   asEntity: 'enrollment',
 });
 ```
+
+This is the only place to set it. `?asEntity=` on a request, and `options.asEntity` in your own code, can only repeat the link's.
 
 The entity's `fields` are the link's data, so leave out the link's own `data`: setting both is an error. The entity's [rules](/concepts/entities#rules) hold for the link's data too. A relation that changes a kept link's data is applied in the background, so there a broken rule isn't an error in the response: the change is retried, then sent to the dead-letter queue.
 

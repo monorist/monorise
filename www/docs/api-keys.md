@@ -158,7 +158,7 @@ The same direction grant applies on every path that writes a relationship:
 - transaction mutual operations;
 - relationship fields such as `courseIds` in an entity payload. On create they need create on the direction. On update they need create and delete, because the new list replaces the old one. Data sent with an ID, as `{ id, data }`, needs create on each of its fields, and on update both create and update.
 
-Creating a relationship whose mutual config uses `asEntity` also needs create on that entity type. So does a request that names a type with `?asEntity=`, which only works for two types without a `defineLink`, or to repeat its `asEntity`. If the relationship's `mutualData` sets that entity's own relationship fields, the key needs create on those relationships too. Without the grant the request answers 403, or 404 for a type the policy doesn't list.
+Creating a relationship whose mutual config uses `asEntity` also needs create on that entity type. So does a request that names a type with `?asEntity=`, which can only repeat the `asEntity` of the pair's `defineLink`. If the relationship's `mutualData` sets that entity's own relationship fields, the key needs create on those relationships too. Without the grant the request answers 403, or 404 for a type the policy doesn't list.
 
 ## What a scoped key sees
 

@@ -40,7 +40,10 @@ const award = defineLink({
 const guildLink = defineLink({
   name: 'student-guild',
   between: ['student', 'guild'],
-  data: z.object({ role: z.enum(['a', 'b']) }),
+  data: z.object({
+    role: z.enum(['a', 'b']),
+    tier: z.number().default(3),
+  }),
 });
 const title = { title: z.string().optional() };
 
@@ -288,7 +291,107 @@ describe('link data sent with a relation', () => {
   });
 });
 
+describe('a guarded number', () => {
+  it('can still be changed when it holds more digits than are read', async () => {
+    const path = '/entity/account/exact';
+    await send('PUT', path, { spent: 100, budget: 500, status: 'live' });
+    await send('POST', `${path}/adjust`, { spent: 0.1 + 0.2 });
+    await send('POST', `${path}/adjust`, { spent: -0.3 });
+    const { Item } = await db.getItem({
+      TableName: TABLE,
+      Key: { PK: { S: 'account#exact' }, SK: { S: '#METADATA#' } },
+      ConsistentRead: true,
+    });
+    const stored = Item?.data.M?.spent.N;
+    expect(stored).not.toBe('100');
+    expect(Number(stored)).toBe(100);
+
+    const statuses = [
+      await send('POST', `${path}/adjust`, { spent: 1 }),
+      await send('PATCH', path, { budget: 400 }),
+      await send('PUT', path, { budget: 300 }),
+      await send('POST', '/transaction', {
+        operations: [
+          {
+            operation: 'adjustEntity',
+            entityType: 'account',
+            entityId: 'exact',
+            adjustments: { spent: 1 },
+          },
+        ],
+      }),
+    ].map(({ status }) => status);
+    expect(statuses).toEqual([200, 200, 200, 200]);
+    // And is still checked.
+    expect((await send('POST', `${path}/adjust`, { spent: 300 })).status).toBe(
+      400,
+    );
+  });
+});
+
+describe('a kept link', () => {
+  const guildEvent = (payload: Record<string, unknown>) =>
+    mutualHandler(container)({
+      Records: [
+        {
+          messageId: '0',
+          body: JSON.stringify({
+            detail: {
+              byEntityType: 'student',
+              byEntityId: 's3',
+              entityType: 'guild',
+              publishedAt: new Date(Date.now() + 1000).toISOString(),
+              ...payload,
+            },
+          }),
+        },
+      ],
+    } as never);
+
+  it("isn't given defaults it was stored without, nor lost to a renamed relation", async () => {
+    await send('PUT', '/entity/guild/g9', { title: 'g' });
+    await container.mutualService.createMutual({
+      ...linkOf('s3', 'guild', 'g9'),
+      mutualPayload: { role: 'a' },
+    });
+    const key = { PK: { S: 'student#s3' }, SK: { S: 'guild#g9' } };
+    await db.updateItem({
+      TableName: TABLE,
+      Key: key,
+      UpdateExpression: 'REMOVE mutualData.tier',
+    });
+
+    // As sent before the upgrade: the relation's old name, and `customContext`.
+    const failures = await guildEvent({
+      field: 'guilds',
+      mutualIds: ['g9'],
+      customContext: {},
+    });
+    expect(failures).toEqual({ batchItemFailures: [] });
+    const { Item } = await db.getItem({ TableName: TABLE, Key: key });
+    expect(Item?.mutualData.M).toEqual({ role: { S: 'a' } });
+
+    await guildEvent({
+      field: 'guildIds',
+      mutualIds: ['g9'],
+      sent: { g9: { role: 'b' } },
+      publishedAt: new Date(Date.now() + 2000).toISOString(),
+    });
+    const { Item: changed } = await db.getItem({ TableName: TABLE, Key: key });
+    expect(changed?.mutualData.M).toEqual({ role: { S: 'b' } });
+  });
+});
+
 describe('a link', () => {
+  it("can't be stored as an entity without a link config", async () => {
+    const { status, body } = await send(
+      'POST',
+      '/mutual/club/k1/course/c1?asEntity=enrollment',
+      {},
+    );
+    expect([status, body.code]).toEqual([400, 'API_VALIDATION_ERROR']);
+  });
+
   it("can't be stored as another entity than its config names", async () => {
     const { status, body } = await send(
       'POST',

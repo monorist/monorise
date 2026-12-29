@@ -42,16 +42,23 @@ const isSame = (a: unknown, b: unknown) =>
   isDeepStrictEqual(asStored(a), asStored(b));
 
 /**
- * The numbers around a fraction, which read back as it. DynamoDB adds in
- * decimals, so an adjusted field can hold more digits than the number it's
- * read as, and would never equal it.
+ * The numbers next to one, between which every stored number that reads back
+ * as it lies. DynamoDB adds in decimals, so an adjusted field can hold more
+ * digits than the number it's read as, a whole one included, and would never
+ * equal it. No other whole number lies between them.
  */
-const roundedRange = (
+const neighbours = (
   value: unknown,
 ): [AttributeValue, AttributeValue] | undefined => {
-  if (typeof value !== 'number' || Number.isInteger(value)) return undefined;
-  const step = Math.abs(value) * Number.EPSILON;
-  return [{ N: String(value - step) }, { N: String(value + step) }];
+  // Nothing but 0 reads back as 0.
+  if (typeof value !== 'number' || value === 0) return undefined;
+  const beside = (step: 1 | -1) => {
+    const bits = new BigInt64Array(new Float64Array([value]).buffer);
+    bits[0] += BigInt(step);
+    return new Float64Array(bits.buffer)[0];
+  };
+  const [low, high] = [beside(-1), beside(1)].sort((a, b) => a - b);
+  return [{ N: String(low) }, { N: String(high) }];
 };
 
 /** Throws a ZodError when a new entity's data breaks a rule. */
@@ -156,11 +163,11 @@ export const planGuardedChange = (
           conditions.push(`attribute_not_exists(#data.#guard${index})`);
           continue;
         }
-        const range = roundedRange(stored[field]);
+        const range = neighbours(stored[field]);
         if (range) {
           [guarded[`:guard${index}`], guarded[`:guard${index}to`]] = range;
           conditions.push(
-            `#data.#guard${index} BETWEEN :guard${index} AND :guard${index}to`,
+            `#data.#guard${index} > :guard${index} AND #data.#guard${index} < :guard${index}to`,
           );
           continue;
         }

@@ -299,3 +299,18 @@ describe('adjustments', () => {
     expect(await stored(id)).toMatchObject({ spent: written.length });
   });
 });
+
+it('guards a whole number, however large, against the next one', () => {
+  for (const spent of [1, 100, -7, 2 ** 52 + 1]) {
+    const { ExpressionAttributeValues: values } =
+      planGuardedChange(project, 'update', { budget: 1 }).guard({ spent }) ??
+      {};
+    const [low, high] = Object.values(values ?? {})
+      .map(({ N }) => Number(N))
+      .sort((a, b) => a - b);
+    expect(low).toBeGreaterThanOrEqual(spent - 1);
+    expect(low).toBeLessThan(spent);
+    expect(high).toBeGreaterThan(spent);
+    expect(high).toBeLessThanOrEqual(spent + 1);
+  }
+});

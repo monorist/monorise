@@ -233,6 +233,8 @@ export class MutualRepository extends Repository {
       // Read the latest committed copies, at twice the read capacity: for a
       // read that writes per-link values back, or follows a write.
       consistentRead?: boolean;
+      // The link data as stored, without the defaults of fields it lacks.
+      raw?: boolean;
     } = {},
   ): Promise<{
     items: Mutual<B, T, M>[];
@@ -285,9 +287,12 @@ export class MutualRepository extends Repository {
       });
 
       items = items.concat(
-        resp.Items?.map((item) =>
-          withLinkDefaults(this.EntityConfig, Mutual.fromItem<B, T, M>(item)),
-        ) || [],
+        resp.Items?.map((item) => {
+          const mutual = Mutual.fromItem<B, T, M>(item);
+          return opts.raw
+            ? mutual
+            : withLinkDefaults(this.EntityConfig, mutual);
+        }) || [],
       );
 
       lastKey = toLastKeyResponse(resp.LastEvaluatedKey);
@@ -319,6 +324,7 @@ export class MutualRepository extends Repository {
     opts?: {
       // isFromMetadata to prevent race condition by querying #METADATA#
       isFromMetadata?: boolean;
+      raw?: boolean;
       ProjectionExpression?: string;
       // Read the latest committed copy, e.g. right after a write.
       consistentRead?: boolean;
@@ -393,7 +399,7 @@ export class MutualRepository extends Repository {
       byEntityType: result.byEntityType,
       entityType: result.entityType,
     });
-    return withLinkDefaults(this.EntityConfig, result);
+    return opts?.raw ? result : withLinkDefaults(this.EntityConfig, result);
   }
 
   async checkMutualExist<B extends Entity, T extends Entity>(

@@ -79,9 +79,13 @@ See [Zod's migration guide](https://zod.dev/v4/changelog) for the rest.
 - A rule holds for calls from your own code as well as for API requests.
 - An adjustment of a field that isn't stored starts from its `.default()`, not always from 0.
 - Link data sent with a relation is checked with the request. So is a new link without the data its link requires. Data that a relation's `data` function returns is checked when the link is written, in the background.
-- `?asEntity=`, or `options.asEntity` in your own code, can't name another entity than the `asEntity` in the pair's `defineLink`.
+- `?asEntity=`, or `options.asEntity` in your own code, can only repeat the `asEntity` in the pair's `defineLink`. If you store links as entities without one, define it before you upgrade: it's also what changes to those links are checked by.
 - `maxObjectUpdateLevel` can't be used on a link stored as an entity that has rules.
 - The proxy shows your rules a relationship `update` for link data sent with a relation in an update.
+
+**Events**
+
+- Deploy when few relationship updates are waiting in the queue. One sent before the upgrade still makes and removes its links, but data that a `mutualDataProcessor` took from `toMutualIds` items isn't carried over as `sent`. It arrives as `context`.
 
 **Reads**
 

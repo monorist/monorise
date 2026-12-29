@@ -145,7 +145,7 @@ describe('MutualService.createMutual — asEntity integration', () => {
     expect(createEntityEventCalls(deps.publishEvent)).toHaveLength(0);
   });
 
-  it('imperative call-site asEntity (no defineLink for the pair) creates the entity in the same transaction', async () => {
+  it('refuses a call-site asEntity for a pair without a defineLink', async () => {
     const EntityConfig = buildEntityConfig(mutualWithoutAsEntity);
     EntityConfig[TestEntity.STUDENT] = defineEntity('student', {
       fields: {},
@@ -161,7 +161,7 @@ describe('MutualService.createMutual — asEntity integration', () => {
       deps.entityServiceLifeCycle as any,
     );
 
-    await service.createMutual({
+    const creating = service.createMutual({
       byEntityType: TestEntity.STUDENT as unknown as EntityType,
       byEntityId: 'student-1',
       entityType: TestEntity.COURSE as unknown as EntityType,
@@ -172,18 +172,8 @@ describe('MutualService.createMutual — asEntity integration', () => {
       },
     });
 
-    expect(
-      deps.entityRepository.createEntityTransactItems,
-    ).toHaveBeenCalledTimes(1);
-    expect(deps.ddbUtils.executeTransactWrite).toHaveBeenCalledTimes(1);
-    expect(
-      deps.entityServiceLifeCycle.afterCreateEntityHook,
-    ).toHaveBeenCalledTimes(1);
-    expect(
-      deps.entityServiceLifeCycle.afterCreateEntityHook.mock.calls[0][0]
-        .entityType,
-    ).toBe(TestEntity.ENROLLMENT);
-    expect(createEntityEventCalls(deps.publishEvent)).toHaveLength(0);
+    await expect(creating).rejects.toThrow("isn't stored as 'enrollment'");
+    expect(deps.ddbUtils.executeTransactWrite).not.toHaveBeenCalled();
   });
 
   it('config-level asEntity (no call-site options) resolves from the link and creates the entity in the same transaction', async () => {

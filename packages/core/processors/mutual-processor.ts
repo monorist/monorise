@@ -48,6 +48,11 @@ export type EventDetailBody = {
   access?: 'client';
   /** What a tree's processors passed on. */
   treeContext?: Record<string, unknown>;
+  /**
+   * `treeContext` in an event sent before 2.0's entity configs, which can
+   * still be queued during a deploy. Can go in the next release.
+   */
+  customContext?: Record<string, unknown>;
 };
 
 const processEntities = async (
@@ -137,7 +142,8 @@ export const handler =
           publishedAt,
           sent,
           access,
-          treeContext,
+          customContext,
+          treeContext = customContext,
         } = detail;
         errorContext.body = body;
         // Not an error, but the only trace of a link that was asked for.
@@ -153,9 +159,12 @@ export const handler =
 
         try {
           // Validate if mutual configuration exists
-          const config = relationsOf(
-            entityConfigOf(container.config.EntityConfig, byEntityType),
-          )[field];
+          const { EntityConfig } = container.config;
+          // Or by its target, for an event queued before a deploy that renamed
+          // the relation: an entity has one relation to a type.
+          const config =
+            relationsOf(entityConfigOf(EntityConfig, byEntityType))[field] ??
+            relationTo(EntityConfig, byEntityType, entityType)?.[1];
 
           if (!config) {
             throw new StandardError(
@@ -226,7 +235,7 @@ export const handler =
               byEntityType,
               byEntityId,
               entityType,
-              { consistentRead: true },
+              { consistentRead: true, raw: true },
             ),
           ]);
 
@@ -547,6 +556,7 @@ export const handler =
                 const latest = await mutualRepository
                   .getMutual(byEntityType, byEntityId, entityType, id, {
                     consistentRead: true,
+                    raw: true,
                   })
                   .catch((readErr) => {
                     if (
