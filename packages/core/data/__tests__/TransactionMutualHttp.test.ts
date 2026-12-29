@@ -12,8 +12,8 @@ import { z } from 'zod';
 import {
   type Entity as EntityType,
   defineEntity,
-  defineLink,
-  relation,
+  defineMutual,
+  mutual,
 } from '../../../base';
 import { setupCommonRoutes } from '../../controllers/setupRoutes';
 import type { EntityConfigs } from '../../helpers/entity-config';
@@ -38,7 +38,7 @@ enum TestEntity {
 const GUARDIAN = TestEntity.GUARDIAN as unknown as EntityType;
 const PLAYER = TestEntity.PLAYER as unknown as EntityType;
 
-const guardianPlayerMutual = defineLink({
+const guardianPlayerMutual = defineMutual({
   name: 'guardian-player',
   between: ['guardian', 'player'],
   data: z.object({ role: z.enum(['GUARDIAN', 'SELF']) }),
@@ -50,8 +50,8 @@ const entityConfig = {
     fields: {
       name: z.string().optional(),
     },
-    relations: {
-      playerIds: relation(guardianPlayerMutual),
+    mutuals: {
+      playerIds: mutual(guardianPlayerMutual),
     },
   }),
   [TestEntity.PLAYER]: defineEntity('player', {
@@ -60,8 +60,8 @@ const entityConfig = {
       name: z.string().optional(),
       guardianCount: z.number().optional(),
     },
-    relations: {
-      guardianIds: relation(guardianPlayerMutual),
+    mutuals: {
+      guardianIds: mutual(guardianPlayerMutual),
     },
     adjustmentConditions: {
       join: { guardianCount: { $gte: 1 } },
@@ -386,7 +386,7 @@ describe('POST /transaction — createMutual / updateMutual / deleteMutual', () 
     expect(await guardianCountOf(playerId)).toBe(2);
   });
 
-  it('returns 400 when the payload does not fit the link data', async () => {
+  it('returns 400 when the payload does not fit the mutual data', async () => {
     const guardianId = await createGuardian('Sam');
     const playerId = await createPlayer(0);
 
@@ -503,7 +503,7 @@ describe('POST /transaction — createMutual / updateMutual / deleteMutual', () 
     expect(await guardianCountOf(playerId)).toBe(1);
   });
 
-  it('returns 400 when the updateMutual payload does not fit the link data', async () => {
+  it('returns 400 when the updateMutual payload does not fit the mutual data', async () => {
     const guardianId = await createGuardian('Sam');
     const playerId = await createPlayer(1);
     await link(guardianId, playerId);

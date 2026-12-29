@@ -185,11 +185,11 @@ Use the related-entity picker to:
 - delete a mutual
 
 The mutual editor builds its JSON template and schema reference from the
-link's `data`. Its field names and **ISO now** actions work
+mutual's `data`. Its field names and **ISO now** actions work
 the same way as the entity editor. For example:
 
 ```ts
-const membership = defineLink({
+const membership = defineMutual({
   name: 'membership',
   between: ['user', 'team'],
   data: z.object({

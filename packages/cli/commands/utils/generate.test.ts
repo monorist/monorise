@@ -54,15 +54,15 @@ test('generateConfigFile names every problem between configs', async () => {
     fs.writeFileSync(
       path.join(configDir, 'student.ts'),
       `
-      import { defineEntity, defineLink, relation } from 'monorise/base';
+      import { defineEntity, defineMutual, mutual } from 'monorise/base';
       import * as z from 'zod';
       export default defineEntity('student', {
         displayName: 'Student',
         fields: { joined: z.date() },
-        relations: {
-          teacherIds: relation('teacher'),
-          courseIds: relation(
-            defineLink({ name: 'taking', between: ['student', 'course'], asEntity: 'enrollment' }),
+        mutuals: {
+          teacherIds: mutual('teacher'),
+          courseIds: mutual(
+            defineMutual({ name: 'taking', between: ['student', 'course'], asEntity: 'enrollment' }),
           ),
         },
       });
@@ -75,7 +75,7 @@ test('generateConfigFile names every problem between configs', async () => {
       (error: Error) => {
         assert.match(
           error.message,
-          /relation 'teacherIds': unknown entity 'teacher'/,
+          /mutual field 'teacherIds': unknown entity 'teacher'/,
         );
         assert.match(
           error.message,
@@ -197,7 +197,7 @@ test('generateConfigFile names both files when two configs in different director
   }
 });
 
-test('generateConfigFile skips link files, and imports only the types it uses', async () => {
+test('generateConfigFile skips mutual files, and imports only the types it uses', async () => {
   const { root, configDir, outDir } = makeFixtureDirs();
 
   try {
@@ -213,24 +213,24 @@ test('generateConfigFile skips link files, and imports only the types it uses', 
 
     fs.writeFileSync(
       path.join(configDir, 'taking.ts'),
-      `import { defineLink } from 'monorise/base';
-      export default defineLink({ name: 'taking', between: ['student', 'course'] });
+      `import { defineMutual } from 'monorise/base';
+      export default defineMutual({ name: 'taking', between: ['student', 'course'] });
       `,
     );
     fs.writeFileSync(
       path.join(configDir, 'student.ts'),
-      `import { defineEntity, relation } from 'monorise/base';
+      `import { defineEntity, mutual } from 'monorise/base';
       import taking from './taking';
       export default defineEntity('student', {
         displayName: 'Student',
         fields: {},
-        relations: { courseIds: relation(taking) },
+        mutuals: { courseIds: mutual(taking) },
       });
       `,
     );
     assert.equal(
       await typesOf(),
-      'EntityCreate, EntityData, EntityUpdate, RelationData',
+      'EntityCreate, EntityData, EntityUpdate, MutualFieldData',
     );
     const written = fs.readFileSync(path.join(outDir, 'config.ts'), 'utf8');
     assert.match(written, /STUDENT = 'student'/);
@@ -252,7 +252,7 @@ test('generateConfigFile explains that a shared module in a subdirectory is load
 
     await assert.rejects(
       () => generateConfigFile(configDir, outDir, root),
-      /payment\/schemas\.ts must default export an entity config or a link\. .*keep shared modules outside configDir/,
+      /payment\/schemas\.ts must default export an entity config or a mutual\. .*keep shared modules outside configDir/,
     );
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
@@ -277,9 +277,9 @@ function makeProject(files: Record<string, string>) {
 }
 
 const sideOf = (name: string, target: string, link: string) => `
-  import { defineEntity, defineLink, relation } from 'monorise/base';
+  import { defineEntity, defineMutual, mutual } from 'monorise/base';
   import * as z from 'zod';
-  const link = defineLink({
+  const pair = defineMutual({
     name: '${link}',
     between: ['${name}', '${target}'],
     data: z.object({ role: z.string() }),
@@ -287,11 +287,11 @@ const sideOf = (name: string, target: string, link: string) => `
   export default defineEntity('${name}', {
     displayName: '${name}',
     fields: {},
-    relations: { otherIds: relation(link) },
+    mutuals: { otherIds: mutual(pair) },
   });
 `;
 
-test('generateFiles, as the CLI runs it, refuses two links for one pair', async () => {
+test('generateFiles, as the CLI runs it, refuses two mutuals for one pair', async () => {
   const root = makeProject({
     'student.ts': sideOf('student', 'course', 'enrollment'),
     'catalog/course.ts': sideOf('course', 'student', 'attendance'),
@@ -310,24 +310,24 @@ test('generateFiles, as the CLI runs it, refuses two links for one pair', async 
 test('generateFiles, as the CLI runs it, builds a mutual shared by both sides and augments only the installed base package', async () => {
   const root = makeProject({
     'student.ts': `
-      import { defineEntity, relation } from 'monorise/base';
+      import { defineEntity, mutual } from 'monorise/base';
       import * as z from 'zod';
       import enrollment from '../mutuals/enrollment';
       export default defineEntity('student', {
         displayName: 'Student',
         fields: { name: z.string().default('x'), secret: z.string().optional() },
-        relations: { courseIds: relation(enrollment) },
+        mutuals: { courseIds: mutual(enrollment) },
         serverOnly: ['secret'],
       });
     `,
     'course.ts': `
-      import { defineEntity, relation } from 'monorise/base';
+      import { defineEntity, mutual } from 'monorise/base';
       import * as z from 'zod';
       import enrollment from '../mutuals/enrollment';
       export default defineEntity('course', {
         displayName: 'Course',
         fields: { name: z.string().default('x'), secret: z.string().optional() },
-        relations: { studentIds: relation(enrollment) },
+        mutuals: { studentIds: mutual(enrollment) },
         serverOnly: ['secret'],
       });
     `,
@@ -339,9 +339,9 @@ test('generateFiles, as the CLI runs it, builds a mutual shared by both sides an
     fs.writeFileSync(
       path.join(root, 'mutuals', 'enrollment.ts'),
       `
-      import { defineLink } from 'monorise/base';
+      import { defineMutual } from 'monorise/base';
       import * as z from 'zod';
-      export default defineLink({
+      export default defineMutual({
         name: 'enrollment',
         between: ['student', 'course'],
         data: z.object({ role: z.string() }),
@@ -368,20 +368,20 @@ test('generateFiles, as the CLI runs it, builds a mutual shared by both sides an
     fs.writeFileSync(
       usage,
       `
-      import type { CreatedEntity, DraftEntity, EntityLinkMap, EntityPatch } from '${base}';
-      import { relation } from '${base}';
+      import type { CreatedEntity, DraftEntity, EntityMutualMap, EntityPatch } from '${base}';
+      import { mutual } from '${base}';
       import { Entity, Schemas } from './.monorise/config';
       type Same<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
       const is = <T extends true>() => {};
       is<Same<CreatedEntity<Entity.STUDENT>['data'], { name: string; secret?: string | undefined }>>();
-      is<Same<EntityLinkMap[Entity.COURSE][Entity.STUDENT], { role: string }>>();
+      is<Same<EntityMutualMap[Entity.COURSE][Entity.STUDENT], { role: string }>>();
       const draft: DraftEntity<Entity.STUDENT> = { courseIds: [{ id: 'a', data: { role: 'x' } }] };
       const patch: EntityPatch<Entity.STUDENT> = { name: 'y' };
       // @ts-expect-error a serverOnly field
       const hidden: DraftEntity<Entity.STUDENT> = { secret: 'x' };
-      relation('course');
+      mutual('course');
       // @ts-expect-error not an entity
-      relation('curse');
+      mutual('curse');
       Schemas[Entity.STUDENT].create.parse(draft);
       export { draft, patch, hidden };
       `,

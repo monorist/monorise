@@ -6,11 +6,11 @@ import {
   type EntityServerCreate,
   type EntityServerUpdate,
   type EntityUpdate,
-  type LinkData,
-  type Relation,
+  type MutualDataOf,
+  type MutualField,
   defineEntity,
   deriveSchemas,
-  relation,
+  mutual,
   withRules,
 } from '..';
 import { project, projectMember } from './configs';
@@ -22,7 +22,7 @@ type Equals<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B
   : false;
 const assert = <_T extends true>() => {};
 
-// A read: defaults filled in, no relations.
+// A read: defaults filled in, no mutual fields.
 type Data = EntityData<typeof project>;
 assert<Equals<Data['status'], 'draft' | 'published'>>();
 assert<Equals<Data['startDate'], string | undefined>>();
@@ -30,7 +30,7 @@ assert<Equals<Data['taskCount'], number>>();
 assert<Equals<Extract<keyof Data, 'team' | 'members'>, never>>();
 assert<
   Equals<
-    LinkData<typeof projectMember>,
+    MutualDataOf<typeof projectMember>,
     { role: 'viewer' | 'editor'; note?: string | undefined }
   >
 >();
@@ -43,11 +43,11 @@ export const created: Create[] = [
   { ...body, members: ['u1', { id: 'u2', data: { role: 'editor' } }] },
   // @ts-expect-error team is required
   { name: 'Apollo', code: 'APL' },
-  // @ts-expect-error a required relation can't be null
+  // @ts-expect-error a required mutual field can't be null
   { ...body, team: null },
   // @ts-expect-error taskCount is serverOnly
   { ...body, taskCount: 1 },
-  // @ts-expect-error the link types its data
+  // @ts-expect-error the mutual types its data
   { ...body, members: [{ id: 'u2', data: { role: 'boss' } }] },
 ];
 export const serverCreated: EntityServerCreate<typeof project> = {
@@ -120,10 +120,10 @@ export const refused = () => [
     },
   }),
   // @ts-expect-error not a role
-  relation(projectMember, { data: { role: 'boss' } }),
-  relation(projectMember, {
+  mutual(projectMember, { data: { role: 'boss' } }),
+  mutual(projectMember, {
     data: ({ current }) => {
-      // @ts-expect-error a stored link can lack a field with a default
+      // @ts-expect-error a stored mutual can lack a field with a default
       const role: string | undefined = current && current.role.trim();
       return { role: current?.role ?? 'editor' };
     },
@@ -145,6 +145,6 @@ defineEntity('event-two', {
   },
 });
 
-export const anyRelation: Relation = relation(projectMember, {
+export const anyRelation: MutualField = mutual(projectMember, {
   data: { role: 'editor' },
 });

@@ -788,7 +788,7 @@ await coreService.transaction([
 | `updateEntity` | Partial update (no unique field changes allowed in transactions) |
 | `adjustEntity` | Atomic numeric increment/decrement (with condition support) |
 | `deleteEntity` | Delete an entity |
-| `createMutual` | Link two entities, with mutual data validated against the link's `data` |
+| `createMutual` | Link two entities, with the data checked against the mutual's `data` |
 | `updateMutual` | Patch a link's mutual data, validated the same way as the standalone `editMutual` |
 | `deleteMutual` | Unlink two entities |
 
@@ -849,7 +849,7 @@ For reactive transaction state, use [`useExecuteTransaction`](#mutation-hooks). 
 
 When you call `createEntity`, `editEntity`, or `deleteEntity`, the store automatically propagates changes to related stores:
 
-- **Create**: New entity is added to matching tag stores and mutual stores (based on `relations` in the entity config)
+- **Create**: New entity is added to matching tag stores and mutual stores (based on `mutuals` in the entity config)
 - **Edit**: Updated data propagates to mutual stores (both sides) and tag stores
 - **Delete**: Entity is removed from all mutual and tag stores
 

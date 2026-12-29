@@ -31,7 +31,7 @@ import { createProxyHandler } from 'monorise/proxy';
 
 ## `monorise/base`
 
-The foundation package. Exports `defineEntity`, `defineLink` and `relation`, the `Entity` enum, and the `EntitySchemaMap`, `CreatedEntity` and `DraftEntity` types. All entity configurations are built on Zod schemas.
+The foundation package. Exports `defineEntity`, `defineMutual` and `mutual`, the `Entity` enum, and the `EntitySchemaMap`, `CreatedEntity` and `DraftEntity` types. All entity configurations are built on Zod schemas.
 
 ## `monorise/core`
 

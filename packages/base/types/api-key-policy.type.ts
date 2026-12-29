@@ -25,7 +25,7 @@ export type ApiKeyFieldList<F extends string = string> = '*' | F[];
 type EntityField<T extends Entity> = T extends keyof EntitySchemaMap
   ? Extract<keyof EntitySchemaMap[T], string>
   : string;
-// The fields a client may write: not `serverOnly` ones, nor relations, which
+// The fields a client may write: not `serverOnly` ones, nor mutual fields, which
 // are granted under `mutuals`.
 type CreateField<T extends Entity> = EntityField<T> &
   Extract<keyof DraftEntity<T>, string>;

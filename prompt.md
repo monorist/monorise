@@ -105,7 +105,7 @@ User could use this package to define how an entity looks like and what attribut
 An example of how to use the base package:
 
 ```
-import { defineEntity, relation } from 'monorise/base';
+import { defineEntity, mutual } from 'monorise/base';
 import * as z from 'zod';
 
 export default defineEntity('learner', {
@@ -121,8 +121,8 @@ export default defineEntity('learner', {
   },
   unique: ['email'],
   search: ['email', 'displayName', 'firstName', 'lastName'],
-  relations: {
-    organizations: relation('organization'),
+  mutuals: {
+    organizations: mutual('organization'),
   },
 });
 ```

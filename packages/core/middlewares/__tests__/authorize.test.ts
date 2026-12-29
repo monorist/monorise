@@ -5,8 +5,8 @@ import { z } from 'zod';
 import {
   type Entity as EntityType,
   defineEntity,
-  defineLink,
-  relation,
+  defineMutual,
+  mutual,
 } from '../../../base';
 import { setupCommonRoutes } from '../../controllers/setupRoutes';
 import { DependencyContainer } from '../../services/DependencyContainer';
@@ -33,8 +33,8 @@ const enrollment = defineEntity('enrollment', {
   fields: {
     name: z.string().optional(),
   },
-  relations: {
-    moduleIds: relation('module'),
+  mutuals: {
+    moduleIds: mutual('module'),
   },
 });
 const entityConfig = {
@@ -43,10 +43,10 @@ const entityConfig = {
     fields: {
       name: z.string().optional(),
     },
-    relations: {
-      courseIds: relation('course'),
-      cohortIds: relation(
-        defineLink({
+    mutuals: {
+      courseIds: mutual('course'),
+      cohortIds: mutual(
+        defineMutual({
           name: 'learner-cohort',
           between: ['learner', 'cohort'],
           asEntity: 'enrollment',
@@ -80,7 +80,7 @@ const entityConfig = {
   cohort: defineEntity('cohort', {
     displayName: 'cohort',
     fields: { name: z.string().optional() },
-    relations: { learnerIds: relation('learner') },
+    mutuals: { learnerIds: mutual('learner') },
   }),
   invoice: named('invoice'),
   shipment: named('shipment'),
@@ -761,8 +761,8 @@ describe('relationship directions', () => {
     expect((await post('full-key', body)).status).toBe(200);
   });
 
-  // Either side can declare what the link is stored as. The cohort's own
-  // relation names its target alone.
+  // Either side can declare what the mutual is stored as. The cohort's own
+  // mutual field names its target alone.
   it('requires create on an asEntity type the other side declares', async () => {
     const { body } = await call(
       'enroller-without-enrollment-key',

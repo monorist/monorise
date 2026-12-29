@@ -1,9 +1,9 @@
-import { relationsOf } from '../../helpers/entity-config';
 import { createMiddleware } from 'hono/factory';
 import httpStatus from 'http-status';
 import { ulid } from 'ulid';
 import * as z from 'zod';
 import { policyLookup } from '../../helpers/connection-policy';
+import { relationsOf } from '../../helpers/entity-config';
 import type { DependencyContainer } from '../../services/DependencyContainer';
 import { TICKET_TTL_SECONDS } from '../../services/websocket.service';
 
@@ -89,7 +89,7 @@ export class CreateTicketController {
     // If no feedTypes specified, resolve all reachable entity types from config
     // Traverses the mutual graph transitively: user → channel → message
     //
-    // The walk is UNDIRECTED. `relations` is not guaranteed symmetric -- a
+    // The walk is UNDIRECTED. `mutuals` is not guaranteed symmetric -- a
     // config may declare the edge on only one side -- and following it forward
     // only would miss exactly the case that makes this whole resolution
     // necessary: a type whose edge is declared on the far side is still a type

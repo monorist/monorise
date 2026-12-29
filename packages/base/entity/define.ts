@@ -9,7 +9,7 @@ import { validateSearchSettings } from '../utils/search';
 
 /**
  * @description Every entity's name. The CLI augments it from the configs, so
- * a relation or link to an entity that doesn't exist fails to compile.
+ * a mutual to an entity that doesn't exist fails to compile.
  */
 // biome-ignore lint/suspicious/noEmptyInterface: augmented by the generated config
 export interface EntityNames {}
@@ -45,93 +45,93 @@ const checkName = (kind: string, name: string) => {
   }
 };
 
-// ------------------------------------------------------------------- links
+// ------------------------------------------------------------------- mutuals
 
 type NoData = z.ZodObject<Record<never, never>>;
 /**
- * The data of a link stored as an entity: that entity's, which its config
- * checks. Its fields aren't known where the link is defined.
+ * The data of a mutual stored as an entity: that entity's, which its config
+ * checks. Its fields aren't known where the mutual is defined.
  */
 type EntityLinkData = z.ZodObject<Record<never, never>, z.core.$loose>;
 
 /**
  * @description The relationship between two entity types, when it carries data
- * of its own or is stored as an entity too. There is one link per pair.
+ * of its own or is stored as an entity too. There is one mutual per pair.
  */
-export interface Link<
+export interface MutualDefinition<
   E extends readonly [string, string] = readonly [string, string],
   D extends z.ZodObject = z.ZodObject,
 > {
-  kind: 'link';
+  kind: 'mutual';
   name: string;
   between: E;
-  /** The link's own data, or undefined when `asEntity` gives it. */
+  /** The mutual's own data, or undefined when `asEntity` gives it. */
   data?: D;
   asEntity?: string;
 }
 
 /**
  * @description Defines the relationship between two entity types. Needed only
- * when the link carries data or is stored as an entity: a plain relationship
- * is `relation('user')` in either entity's config.
+ * when the mutual carries data or is stored as an entity: a plain relationship
+ * is `mutual('user')` in either entity's config.
  *
  * @example
  * ```ts
- * export default defineLink({
+ * export default defineMutual({
  *   name: 'project-member',
  *   between: ['project', 'user'],
  *   data: z.object({ role: z.enum(['viewer', 'editor']).default('viewer') }),
  * });
  * ```
  */
-export function defineLink<
+export function defineMutual<
   const E extends readonly [EntityName, EntityName],
   D extends z.ZodObject = NoData,
   const A extends EntityName | undefined = undefined,
 >(def: {
-  /** Lower-kebab-case and unique. Also the link's analytics dataset name. */
+  /** Lower-kebab-case and unique. Also the mutual's analytics dataset name. */
   name: string;
   between: E;
-  /** The link's own data. A new link gets its defaults. */
+  /** The mutual's own data. A new mutual gets its defaults. */
   data?: D;
   /**
-   * Also store each link as an entity of this type, whose data is the link's.
-   * Takes the place of `data`: the entity's fields are the link's data.
+   * Also store each mutual as an entity of this type, whose data is the mutual's.
+   * Takes the place of `data`: the entity's fields are the mutual's data.
    */
   asEntity?: A;
-}): Link<E, A extends string ? EntityLinkData : D> {
-  checkName('link', def.name);
+}): MutualDefinition<E, A extends string ? EntityLinkData : D> {
+  checkName('mutual', def.name);
   if (def.data && def.asEntity) {
     throw new Error(
-      `link '${def.name}': 'data' and 'asEntity' can't both be set. With 'asEntity', the link's data is that entity's fields.`,
+      `mutual '${def.name}': 'data' and 'asEntity' can't both be set. With 'asEntity', the mutual's data is that entity's fields.`,
     );
   }
   if (def.data) {
-    checkKeys(`link '${def.name}'`, def.data.shape);
+    checkKeys(`mutual '${def.name}'`, def.data.shape);
     if (def.data.def.checks?.length) {
       throw new Error(
-        `link '${def.name}': a check across the fields of 'data' would be skipped when only some of them change. Store the link 'asEntity', and give that entity 'rules'.`,
+        `mutual '${def.name}': a check across the fields of 'data' would be skipped when only some of them change. Store the mutual 'asEntity', and give that entity 'rules'.`,
       );
     }
   }
-  return { kind: 'link', ...def } as Link<
+  return { kind: 'mutual', ...def } as MutualDefinition<
     E,
     A extends string ? EntityLinkData : D
   >;
 }
 
-// --------------------------------------------------------------- relations
+// --------------------------------------------------------------- mutual fields
 
 type LinkInput<D extends z.ZodObject> = Partial<z.input<D>>;
 
-/** Computes a link's data. Runs in Core for each link a write makes or keeps. */
-export type LinkDataFn<D extends z.ZodObject = z.ZodObject> = (link: {
+/** Computes a mutual's data. Runs in Core for each mutual a write makes or keeps. */
+export type MutualDataFn<D extends z.ZodObject = z.ZodObject> = (link: {
   /** The linked entity's ID. */
   id: string;
-  /** Every ID the relation has after the write. */
+  /** Every ID the mutual field has after the write. */
   ids: string[];
   /**
-   * The link data as stored, for a link the write keeps. Defaults aren't
+   * The mutual data as stored, for a mutual the write keeps. Defaults aren't
    * filled in, so a field that has one can be missing.
    */
   current?: z.input<D>;
@@ -141,22 +141,22 @@ export type LinkDataFn<D extends z.ZodObject = z.ZodObject> = (link: {
   context?: Record<string, unknown>;
 }) => LinkInput<D>;
 
-export interface Relation<
+export interface MutualField<
   T extends string = string,
   One extends boolean = boolean,
   Req extends boolean = boolean,
   D extends z.ZodObject = z.ZodObject,
 > {
-  kind: 'relation';
+  kind: 'mutualField';
   /** The linked entity's type. */
   target: T;
   one: One;
   required: Req;
   min?: number;
-  link?: Link<readonly [string, string], D>;
-  // A method's parameters are checked bivariantly, so a relation with typed
-  // link data still counts as a Relation.
-  data?: LinkInput<D> | { bivarianceHack: LinkDataFn<D> }['bivarianceHack'];
+  mutual?: MutualDefinition<readonly [string, string], D>;
+  // A method's parameters are checked bivariantly, so a mutual field with typed
+  // mutual data still counts as a MutualField.
+  data?: LinkInput<D> | { bivarianceHack: MutualDataFn<D> }['bivarianceHack'];
 }
 
 type RelationOptions<
@@ -164,71 +164,71 @@ type RelationOptions<
   One extends boolean,
   Req extends boolean,
 > = {
-  /** At most one link: the field takes an ID, or null for none. */
+  /** At most one mutual: the field takes an ID, or null for none. */
   one?: One;
   /**
    * Must be sent on create. An update may leave it out, but can't clear a
    * required `one`.
    */
   required?: Req;
-  /** The fewest links the field takes, on create and update. */
+  /** The fewest mutuals the field takes, on create and update. */
   min?: number;
-  /** Data this field gives its links: constant, or computed for each one. */
-  data?: LinkInput<D> | LinkDataFn<D>;
+  /** Data this field gives its mutuals: constant, or computed for each one. */
+  data?: LinkInput<D> | MutualDataFn<D>;
 };
 
 /**
- * @description A field of an entity's `relations`: which entity it links to,
- * by name, or by the link between the two when the link carries data.
+ * @description A field of an entity's `mutuals`: which entity it links to,
+ * by name, or by the mutual between the two when the mutual carries data.
  *
  * @example
  * ```ts
- * relations: {
- *   team: relation('team', { one: true, required: true }),
- *   members: relation(projectMember),
+ * mutuals: {
+ *   team: mutual('team', { one: true, required: true }),
+ *   members: mutual(projectMember),
  * }
  * ```
  */
-export function relation<
+export function mutual<
   const T extends EntityName,
   const One extends boolean = false,
   const Req extends boolean = false,
 >(
   target: T,
   options?: Omit<RelationOptions<NoData, One, Req>, 'data'>,
-): Relation<T, One, Req, NoData>;
-export function relation<
+): MutualField<T, One, Req, NoData>;
+export function mutual<
   const E extends readonly [string, string],
   D extends z.ZodObject,
   const One extends boolean = false,
   const Req extends boolean = false,
 >(
-  link: Link<E, D>,
+  link: MutualDefinition<E, D>,
   options?: RelationOptions<D, One, Req>,
-): Relation<E[number], One, Req, D>;
-export function relation(
-  targetOrLink: string | Link,
+): MutualField<E[number], One, Req, D>;
+export function mutual(
+  targetOrLink: string | MutualDefinition,
   options: RelationOptions<z.ZodObject, boolean, boolean> = {},
-): Relation {
+): MutualField {
   const link = typeof targetOrLink === 'string' ? undefined : targetOrLink;
   if (link === undefined && typeof targetOrLink !== 'string') {
     throw new Error(
-      'relation: the link is undefined, likely from a circular import between config files',
+      'mutual: the mutual is undefined, likely from a circular import between config files',
     );
   }
   if (options.one && options.min !== undefined) {
-    throw new Error("relation: 'one' and 'min' can't both be set");
+    throw new Error("mutual: 'one' and 'min' can't both be set");
   }
   return {
-    kind: 'relation',
-    // A link's other end is known once defineEntity says which end this is.
+    kind: 'mutualField',
+    // A mutual's other end is known once defineEntity says which end this is.
     target: link ? '' : (targetOrLink as string),
     one: !!options.one,
     required: !!options.required,
     ...(options.min !== undefined && { min: options.min }),
-    ...(link && { link }),
+    ...(link && { mutual: link }),
     ...(options.data !== undefined && { data: options.data }),
-  } as Relation;
+  } as MutualField;
 }
 
 // ------------------------------------------------------------------- rules
@@ -292,12 +292,12 @@ export type TagFn<F extends Fields = Fields> = (
 ) => TagEntry[] | Promise<TagEntry[]>;
 
 /**
- * A relation filled from entities further away: Core walks `entityPaths` from
+ * A mutual field filled from entities further away: Core walks `entityPaths` from
  * this entity, and links it to the `targetEntityType` entities it reaches.
  */
 export type Tree = {
-  /** The key of the relation the tree fills. */
-  relation: string;
+  /** The key of the mutual field the tree fills. */
+  mutualField: string;
   targetEntityType: EntityName;
   entityPaths: {
     skipCache?: boolean;
@@ -312,7 +312,7 @@ export interface EntityDefinition<
   F extends Fields = Fields,
   I extends keyof F = keyof F,
   SO extends keyof F = keyof F,
-  R extends Record<string, Relation> = Record<string, Relation>,
+  R extends Record<string, MutualField> = Record<string, MutualField>,
 > {
   kind: 'entity';
   name: N;
@@ -322,7 +322,7 @@ export interface EntityDefinition<
   serverOnly: readonly SO[];
   unique: readonly (keyof F)[];
   search?: SearchConfig<keyof F>;
-  relations: R;
+  mutuals: R;
   rules: Record<string, Rule<F>>;
   tags: Record<string, TagFn<F>>;
   ttl?: (entity: StoredEntity<F>) => Date | number | undefined;
@@ -357,7 +357,7 @@ export type AnyEntity = EntityDefinition<any, any, any, any, any>;
  *   immutable: ['code'],
  *   serverOnly: ['taskCount'],
  *   unique: ['code'],
- *   relations: { team: relation('team', { one: true, required: true }) },
+ *   mutuals: { team: mutual('team', { one: true, required: true }) },
  *   rules: {
  *     endAfterStart: {
  *       fields: ['startDate', 'endDate'],
@@ -374,7 +374,7 @@ export function defineEntity<
   const F extends Fields,
   const I extends keyof F = never,
   const SO extends keyof F = never,
-  const R extends Record<string, Relation> = Record<never, never>,
+  const R extends Record<string, MutualField> = Record<never, never>,
   const RK extends Record<string, keyof F> = Record<never, never>,
   UA = Record<never, never>,
   AA = Record<never, never>,
@@ -409,7 +409,7 @@ export function defineEntity<
       | readonly (keyof F)[]
       | ({ fields: readonly (keyof F)[] } & SearchSettings);
     /** Fields that link to other entities. A read doesn't return them. */
-    relations?: R;
+    mutuals?: R;
     /**
      * Named rules across fields. They hold for every write, by every caller,
      * and must be fast and depend only on what they're given.
@@ -428,7 +428,7 @@ export function defineEntity<
     adjustmentConditions?: AdjustmentConditions<F, AA>;
     /** Entity types whose changes make this entity's trees run again. */
     subscribes?: readonly EntityName[];
-    /** Relations filled from entities further away, by way of those between. */
+    /** Mutual fields filled from entities further away, by way of those between. */
     trees?: readonly Tree[];
   },
 ): EntityDefinition<N, F, I, SO, R> {
@@ -444,7 +444,7 @@ export function defineEntity<
   };
 
   checkKeys(`entity '${name}'`, def.fields);
-  checkKeys(`entity '${name}'`, def.relations ?? {});
+  checkKeys(`entity '${name}'`, def.mutuals ?? {});
   for (const key of ['entityId', 'createdAt', 'updatedAt']) {
     if (isField(key)) fail(`'${key}' is kept by monorise and can't be a field`);
   }
@@ -467,25 +467,25 @@ export function defineEntity<
 
   const targets = new Map<string, string>();
   const relations = Object.fromEntries(
-    Object.entries(def.relations ?? {}).map(([key, value]) => {
-      if (isField(key)) fail(`'${key}' is both a field and a relation`);
-      const { link } = value;
+    Object.entries(def.mutuals ?? {}).map(([key, value]) => {
+      if (isField(key)) fail(`'${key}' is both a field and a mutual field`);
+      const { mutual: link } = value;
       let { target } = value;
       if (link) {
         const [a, b] = link.between;
         if (a !== name && b !== name) {
           fail(
-            `relation '${key}' uses link '${link.name}', which is between '${a}' and '${b}'`,
+            `mutual field '${key}' uses mutual '${link.name}', which is between '${a}' and '${b}'`,
           );
         }
         target = a === name ? b : a;
       }
       const other = targets.get(target);
       if (other !== undefined) {
-        // Each field's list is all of the pair's links, so one would remove
+        // Each field's list is all of the pair's mutuals, so one would remove
         // the other's.
         fail(
-          `relations '${other}' and '${key}' both link to '${target}'. Two entities have one link; tell its kinds apart by the link's data.`,
+          `mutual fields '${other}' and '${key}' both link to '${target}'. Two entities have one mutual; tell its kinds apart by the mutual's data.`,
         );
       }
       targets.set(target, key);
@@ -509,9 +509,9 @@ export function defineEntity<
     }
   }
 
-  for (const { relation: key } of def.trees ?? []) {
+  for (const { mutualField: key } of def.trees ?? []) {
     if (!hasOwn(relations, key)) {
-      fail(`a tree names unknown relation '${key}'`);
+      fail(`a tree names unknown mutual field '${key}'`);
     }
   }
 
@@ -524,7 +524,7 @@ export function defineEntity<
     serverOnly: def.serverOnly ?? [],
     unique: def.unique ?? [],
     ...(search && { search }),
-    relations,
+    mutuals: relations,
     rules: (def.rules ?? {}) as Record<string, Rule<F>>,
     tags: def.tags ?? {},
     ...(def.ttl && { ttl: def.ttl }),
@@ -547,18 +547,18 @@ export function defineEntity<
 
 // ---------------------------------------------------------- inferred types
 
-/** One link in a body: the linked entity's ID, alone or with the link's data. */
-export type LinkItem<D extends z.ZodObject = z.ZodObject> =
+/** One mutual in a body: the linked entity's ID, alone or with the mutual's data. */
+export type MutualItem<D extends z.ZodObject = z.ZodObject> =
   | string
   | { id: string; data?: LinkInput<D> };
 
-type DataOf<R> = R extends Relation<string, boolean, boolean, infer D>
+type DataOf<R> = R extends MutualField<string, boolean, boolean, infer D>
   ? D
   : never;
 
 type RelationInput<R> = R extends { one: true }
-  ? LinkItem<DataOf<R>> | (R extends { required: true } ? never : null)
-  : LinkItem<DataOf<R>>[];
+  ? MutualItem<DataOf<R>> | (R extends { required: true } ? never : null)
+  : MutualItem<DataOf<R>>[];
 
 type RequiredRelations<R> = {
   [K in keyof R]: R[K] extends { required: true } ? K : never;
@@ -566,23 +566,23 @@ type RequiredRelations<R> = {
 
 type Simplify<T> = { [K in keyof T]: T[K] } & {};
 
-/** An entity's data as a read returns it: the stored fields, not relations. */
+/** An entity's data as a read returns it: the stored fields, not mutual fields. */
 export type EntityData<E extends AnyEntity> = FieldValues<E['fields']>;
 
 type CreateInput<E extends AnyEntity, Hidden extends PropertyKey> = Simplify<
   Omit<z.input<z.ZodObject<E['fields']>>, Hidden> & {
-    [K in RequiredRelations<E['relations']>]: RelationInput<E['relations'][K]>;
+    [K in RequiredRelations<E['mutuals']>]: RelationInput<E['mutuals'][K]>;
   } & {
     [K in Exclude<
-      keyof E['relations'],
-      RequiredRelations<E['relations']>
-    >]?: RelationInput<E['relations'][K]>;
+      keyof E['mutuals'],
+      RequiredRelations<E['mutuals']>
+    >]?: RelationInput<E['mutuals'][K]>;
   }
 >;
 
 type UpdateInput<E extends AnyEntity, Hidden extends PropertyKey> = Simplify<
   Partial<Omit<z.input<z.ZodObject<E['fields']>>, Hidden>> & {
-    [K in keyof E['relations']]?: RelationInput<E['relations'][K]>;
+    [K in keyof E['mutuals']]?: RelationInput<E['mutuals'][K]>;
   }
 >;
 
@@ -603,15 +603,13 @@ export type EntityServerCreate<E extends AnyEntity> = CreateInput<E, never>;
 /** What Core services take: any field, `immutable` and `serverOnly` included. */
 export type EntityServerUpdate<E extends AnyEntity> = UpdateInput<E, never>;
 
-/** The data of a relation's links as a read returns it. */
-export type RelationData<R> = R extends { link?: infer L }
-  ? LinkData<Extract<L, Link>>
+/** The data of a mutual field's mutuals as a read returns it. */
+export type MutualFieldData<R> = R extends { mutual?: infer L }
+  ? MutualDataOf<Extract<L, MutualDefinition>>
   : never;
 
-/** A link's own data as a read returns it. */
-export type LinkData<L extends Link> = L extends Link<
-  readonly [string, string],
-  infer D
->
-  ? z.output<D>
-  : never;
+/** A mutual's own data as a read returns it. */
+export type MutualDataOf<L extends MutualDefinition> =
+  L extends MutualDefinition<readonly [string, string], infer D>
+    ? z.output<D>
+    : never;

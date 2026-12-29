@@ -9,8 +9,8 @@ import {
   type publishEvent as publishEventType,
   throwFirstFailure,
 } from '../helpers/event';
-import { type EventDetail, EVENT } from '../types/event';
 import type { WriteAccess } from '../services/write-body';
+import { EVENT, type EventDetail } from '../types/event';
 import type { Entity } from './Entity';
 
 export type PendingEvent = {
@@ -25,9 +25,9 @@ export class EventUtils {
   ) {}
 
   /**
-   * The events that make an entity's links match the relations a body sent:
-   * one for each relation the body names. On an update the processor takes an
-   * event's IDs as the whole set of links, so a relation left out has none.
+   * The events that make an entity's mutuals match the mutual fields a body sent:
+   * one for each mutual field the body names. On an update the processor takes an
+   * event's IDs as the whole set of mutuals, so a mutual field left out has none.
    */
   relationEvents(
     write: 'create' | 'update',

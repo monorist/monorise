@@ -1,6 +1,6 @@
 import {
   type Entity as EntityType,
-  type Link,
+  type MutualDefinition,
   fillDefaults,
 } from '@monorise/base';
 import {
@@ -36,10 +36,10 @@ export const withDefaults = <
   return entity;
 };
 
-// One object for each link: `fillDefaults` remembers which fields of it have
+// One object for each mutual: `fillDefaults` remembers which fields of it have
 // a default.
-const linkFields = new WeakMap<Link, { fields: unknown }>();
-const fieldsOf = (link: Link) => {
+const linkFields = new WeakMap<MutualDefinition, { fields: unknown }>();
+const fieldsOf = (link: MutualDefinition) => {
   const known = linkFields.get(link);
   if (known) return known;
   const fields = { fields: link.data?.shape ?? {} };
@@ -47,7 +47,7 @@ const fieldsOf = (link: Link) => {
   return fields;
 };
 
-/** Fills in the defaults of a link's data, and of both entities' copies. */
+/** Fills in the defaults of a mutual's data, and of both entities' copies. */
 export const withLinkDefaults = <
   L extends {
     byEntityType: EntityType;

@@ -1,7 +1,7 @@
 import * as z from 'zod';
-import { defineEntity, defineLink, relation } from '..';
+import { defineEntity, defineMutual, mutual } from '..';
 
-export const projectMember = defineLink({
+export const projectMember = defineMutual({
   name: 'project-member',
   between: ['project', 'user'],
   data: z.object({
@@ -25,9 +25,9 @@ export const project = defineEntity('project', {
   serverOnly: ['taskCount'],
   unique: ['code'],
   search: ['name', 'code'],
-  relations: {
-    team: relation('team', { one: true, required: true }),
-    members: relation(projectMember, { min: 1 }),
+  mutuals: {
+    team: mutual('team', { one: true, required: true }),
+    members: mutual(projectMember, { min: 1 }),
   },
   rules: {
     endAfterStart: {

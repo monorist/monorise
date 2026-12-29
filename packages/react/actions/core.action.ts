@@ -2,12 +2,12 @@ import type {
   AnyEntity,
   CreatedEntity,
   DraftEntity,
-  EntityPatch,
-  LinkItem,
-  Relation,
-  TagEntry,
   Entity,
+  EntityPatch,
   EntitySchemaMap,
+  MutualField,
+  MutualItem,
+  TagEntry,
 } from '@monorise/base';
 import { fillDefaults } from '@monorise/base';
 import { produce } from 'immer';
@@ -972,7 +972,7 @@ const initCoreActions = (
     const store = monoriseStore.getState();
     const { dataMap = EMPTY_MAP } = store.entity[entityType] ?? {};
     const entityService = makeEntityService(entityType);
-    let entity = dataMap.get(id);
+    const entity = dataMap.get(id);
     const requestKey = getEntityRequestKey('get', entityType, id);
     const isLoading = checkIsLoading(requestKey);
     const error = getError(requestKey);
@@ -1140,7 +1140,7 @@ const initCoreActions = (
   // immediately appears in an already-fetched
   // `useMutuals(Entity.REFUND, Entity.REFUND_LINE_ITEM, ...)` list, instead of
   // only showing up after that list's next refetch. `payload` is the raw
-  // create payload (its relations live there, not necessarily on the
+  // create payload (its mutual fields live there, not necessarily on the
   // server's returned `data.data`).
   const populateMutualsForCreatedEntity = (
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -1149,18 +1149,20 @@ const initCoreActions = (
     data: CreatedEntity<Entity>,
     payload: Record<string, any>,
   ) => {
-    const relations: Record<string, Relation> =
-      state.config[entityType]?.relations ?? {};
+    const relations: Record<string, MutualField> =
+      state.config[entityType]?.mutuals ?? {};
 
     for (const [field, relation] of Object.entries(relations)) {
-      const { target, link } = relation;
+      const { target, mutual: link } = relation;
       const byEntityType = target as unknown as Entity;
       const sent = payload[field];
       if (!sent) continue;
 
-      for (const item of (Array.isArray(sent) ? sent : [sent]) as LinkItem[]) {
+      for (const item of (Array.isArray(sent)
+        ? sent
+        : [sent]) as MutualItem[]) {
         const byEntityId = typeof item === 'string' ? item : item.id;
-        // As Core stores it: the relation's own data over what was sent, and
+        // As Core stores it: the mutual field's own data over what was sent, and
         // defaults for the rest. What a function computes is only known there.
         const mutualData = fillDefaults(
           {

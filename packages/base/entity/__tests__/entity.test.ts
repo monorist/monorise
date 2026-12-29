@@ -3,12 +3,12 @@ import * as z from 'zod';
 import {
   checkRules,
   defineEntity,
-  defineLink,
+  defineMutual,
   deriveSchemas,
   fillDefaults,
-  linkDataSchema,
+  mutual,
+  mutualDataSchema,
   planChange,
-  relation,
   validateEntities,
   withRules,
 } from '..';
@@ -34,7 +34,7 @@ describe('create', () => {
     });
   });
 
-  it('needs required fields and relations', () => {
+  it('needs required fields and mutual fields', () => {
     expect(problems(create, {}).map(({ path }) => path)).toEqual([
       'name',
       'code',
@@ -75,7 +75,7 @@ describe('create', () => {
     }
   });
 
-  it('takes a link as an ID, or with data when the link has some', () => {
+  it('takes a mutual as an ID, or with data when the mutual has some', () => {
     const members = ['u1', { id: 'u2', data: { role: 'editor' } }];
     expect(create.parse({ ...body, members })).toMatchObject({ members });
     expect(
@@ -84,7 +84,7 @@ describe('create', () => {
         members: [{ id: 'u2', data: { rol: 'x' } }],
       }),
     ).toHaveLength(1);
-    // A link with no data of its own takes an ID in either form.
+    // A mutual with no data of its own takes an ID in either form.
     for (const team of ['t1', { id: 't1' }, { id: 't1', data: {} }]) {
       expect(problems(create, { ...body, team })).toEqual([]);
     }
@@ -146,7 +146,7 @@ describe('update', () => {
     expect(serverUpdate.parse({ taskCount: 2 })).toEqual({ taskCount: 2 });
   });
 
-  it("can't clear a required or min relation", () => {
+  it("can't clear a required or min mutual field", () => {
     expect(problems(update, { team: null })).toHaveLength(1);
     expect(problems(update, { members: [] })).toHaveLength(1);
   });
@@ -155,7 +155,7 @@ describe('update', () => {
     const { update } = deriveSchemas(
       defineEntity('desk', {
         fields: {},
-        relations: { seat: relation('user', { one: true }) },
+        mutuals: { seat: mutual('user', { one: true }) },
       }),
     );
     expect(update.parse({ seat: null })).toEqual({ seat: null });
@@ -313,18 +313,18 @@ describe('defineEntity', () => {
       /maxWords/,
     ],
     [
-      'a relation named as a field',
-      define({ relations: { a: relation('user') } }),
-      /both a field and a relation/,
+      'a mutual field named as a field',
+      define({ mutuals: { a: mutual('user') } }),
+      /both a field and a mutual field/,
     ],
     [
-      'two relations to one entity',
-      define({ relations: { b: relation('user'), c: relation('user') } }),
-      /have one link/,
+      'two mutual fields to one entity',
+      define({ mutuals: { b: mutual('user'), c: mutual('user') } }),
+      /have one mutual/,
     ],
     [
-      "a link that isn't its own",
-      define({ relations: { b: relation(projectMember) } }, 'team'),
+      "a mutual that isn't its own",
+      define({ mutuals: { b: mutual(projectMember) } }, 'team'),
       /between 'project' and 'user'/,
     ],
     [
@@ -343,30 +343,32 @@ describe('defineEntity', () => {
       /not one of its fields/,
     ],
     [
-      'a tree into no relation',
+      'a tree into no mutual field',
       define({
-        trees: [{ relation: 'b', targetEntityType: 'user', entityPaths: [] }],
+        trees: [
+          { mutualField: 'b', targetEntityType: 'user', entityPaths: [] },
+        ],
       }),
-      /unknown relation 'b'/,
+      /unknown mutual field 'b'/,
     ],
   ])('refuses %s', (_name, run, message) => {
     expect(run).toThrow(message);
   });
 
-  it("takes a link's other end as the target, from both sides", () => {
-    expect(project.relations.members.target).toBe('user');
+  it("takes a mutual's other end as the target, from both sides", () => {
+    expect(project.mutuals.members.target).toBe('user');
     const other = defineEntity('user', {
       fields: {},
-      relations: { projects: relation(projectMember) },
+      mutuals: { projects: mutual(projectMember) },
     });
-    expect(other.relations.projects.target).toBe('project');
+    expect(other.mutuals.projects.target).toBe('project');
   });
 });
 
-describe('links', () => {
+describe('mutuals', () => {
   it("can't have both data and asEntity", () => {
     expect(() =>
-      defineLink({
+      defineMutual({
         name: 'a-b',
         between: ['a', 'b'],
         data: text,
@@ -376,22 +378,22 @@ describe('links', () => {
   });
 
   it('take their data from the asEntity entity', () => {
-    const link = defineLink({
+    const link = defineMutual({
       name: 'a-b',
       between: ['a', 'b'],
       asEntity: 'team',
     });
-    expect(linkDataSchema(link, entities).parse({ name: 'x' })).toEqual({
+    expect(mutualDataSchema(link, entities).parse({ name: 'x' })).toEqual({
       name: 'x',
     });
-    expect(() => linkDataSchema(link, {})).toThrow(/unknown entity 'team'/);
-    expect(linkDataSchema(projectMember, entities).parse({})).toEqual({
+    expect(() => mutualDataSchema(link, {})).toThrow(/unknown entity 'team'/);
+    expect(mutualDataSchema(projectMember, entities).parse({})).toEqual({
       role: 'viewer',
     });
   });
 
-  it('explain an undefined link', () => {
-    expect(() => relation(undefined as never)).toThrow(/circular import/);
+  it('explain an undefined mutual', () => {
+    expect(() => mutual(undefined as never)).toThrow(/circular import/);
   });
 });
 
@@ -402,14 +404,14 @@ describe('validateEntities', () => {
 
   it('finds unknown entities', () => {
     expect(validateEntities({ project, user })).toEqual([
-      "entity 'project', relation 'team': unknown entity 'team'",
+      "entity 'project', mutual field 'team': unknown entity 'team'",
     ]);
   });
 
-  it('refuses two different links for one pair', () => {
+  it('refuses two different mutuals for one pair', () => {
     const plain = defineEntity('user', {
       fields: {},
-      relations: { projects: relation('project') },
+      mutuals: { projects: mutual('project') },
     });
     expect(validateEntities({ project, team, user: plain })).toMatchObject([
       expect.stringMatching(/link the same two entities in different ways/),
@@ -466,9 +468,9 @@ describe('configs with unusual schemas', () => {
     ).toThrow('constructor');
   });
 
-  it('refuses a check over the whole of a link’s data', () => {
+  it('refuses a check over the whole of a mutual’s data', () => {
     expect(() =>
-      defineLink({
+      defineMutual({
         name: 'a-b',
         between: ['a', 'b'],
         data: z

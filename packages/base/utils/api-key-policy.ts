@@ -1,5 +1,11 @@
-import type { AnyEntity, Fields, Link, Relation, Rule } from '../entity/define';
-import { linkDataSchema } from '../entity/schemas';
+import type {
+  AnyEntity,
+  Fields,
+  MutualDefinition,
+  MutualField,
+  Rule,
+} from '../entity/define';
+import { mutualDataSchema } from '../entity/schemas';
 import type {
   ApiKeyAccessLevel,
   ApiKeyEntityGrant,
@@ -276,13 +282,13 @@ export const validateApiKeyPolicies = (
   const isEntityType = (name: string) => hasOwn(entityConfigs, name);
 
   const relationsOf = (entityType: string) =>
-    (entityConfigs[entityType]?.relations ?? {}) as Record<string, Relation>;
+    (entityConfigs[entityType]?.mutuals ?? {}) as Record<string, MutualField>;
 
-  // The link of a pair can be named by either side's relation.
-  const linkOf = (a: string, b: string): Link | undefined => {
+  // The mutual of a pair can be named by either side's mutual field.
+  const linkOf = (a: string, b: string): MutualDefinition | undefined => {
     const named = (from: string, to: string) =>
       Object.values(relationsOf(from)).find(({ target }) => target === to)
-        ?.link;
+        ?.mutual;
     return named(a, b) ?? named(b, a);
   };
 
@@ -356,7 +362,7 @@ export const validateApiKeyPolicies = (
     const link = linkOf(byEntityType, entityType);
     const allowed =
       link && (!link.asEntity || isEntityType(link.asEntity))
-        ? new Set(Object.keys(linkDataSchema(link, entityConfigs).shape))
+        ? new Set(Object.keys(mutualDataSchema(link, entityConfigs).shape))
         : undefined;
     for (const key of ['read', 'create', 'update', 'write']) {
       if (grant[key] === undefined) continue;
@@ -396,8 +402,8 @@ export const validateApiKeyPolicies = (
             ? undefined
             : `'${field}' can only be granted in 'create' or 'write'`;
         }
-        if (hasOwn(config.relations, field)) {
-          return `'${field}' is a relation; grant it under 'mutuals' instead`;
+        if (hasOwn(config.mutuals, field)) {
+          return `'${field}' is a mutual field; grant it under 'mutuals' instead`;
         }
         return writeProblem(config, key, field);
       });
@@ -484,7 +490,7 @@ export const validateApiKeyPolicies = (
     )) {
       if (required && !policy.mutual(entityType, target)?.create) {
         errors.push(
-          `${where}: create needs create on ${entityType}→${target}, because relation '${field}' is required`,
+          `${where}: create needs create on ${entityType}→${target}, because mutual field '${field}' is required`,
         );
       }
     }

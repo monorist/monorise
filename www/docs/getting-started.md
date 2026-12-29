@@ -50,7 +50,7 @@ my-app/
 │   ├── user.ts            # Starter User entity — mutual with Team
 │   └── team.ts            # Starter Team entity — mutual with User
 ├── monorise/mutuals/      # Shared mutual relationship configs
-│   └── team-membership.ts # defineLink — used by both sides
+│   └── team-membership.ts # defineMutual — used by both sides
 ├── monorise/api-keys.ts   # API key policies — narrow the default key here
 ├── monorise.config.ts     # Points to configs dir, custom routes, API key policies
 ├── sst.config.ts          # SST v4 + Monorise module configured
@@ -70,7 +70,7 @@ my-app/
 | **Global Loader** | `useInterruptiveLoadStore` → full-screen loading overlay via portal |
 | **Global Initializer** | Calls `Monorise.config()` with your entity config on app mount |
 | **API Proxy** | One route at `/api/core/*` that forwards to monorise with [`createProxyHandler`](/proxy); add sign-in and rules as you go |
-| **Mutual relationship** | `User` <-> `Team` via `defineLink`, showing data both sides share |
+| **Mutual relationship** | `User` <-> `Team` via `defineMutual`, showing data both sides share |
 | **Path Aliases** | `#/monorise` (or `#/monorise/*`) for generated types, `#/*` for app-local imports |
 
 ### 2. Start development
@@ -100,7 +100,7 @@ entity CRUD, tag queries, mutual CRUD, stage discovery, and API-key selection.
 Define your data model with Zod:
 
 ```ts
-import { defineEntity, relation } from 'monorise/base';
+import { defineEntity, mutual } from 'monorise/base';
 import * as z from 'zod';
 import teamMembership from '../mutuals/team-membership';
 
@@ -111,7 +111,7 @@ export default defineEntity('user', {
     email: z.email(),
     firstName: z.string().optional(),
   },
-  relations: { teamIds: relation(teamMembership) },
+  mutuals: { teamIds: mutual(teamMembership) },
   search: ['displayName', 'email'],
   unique: ['email'],
 });
@@ -152,13 +152,13 @@ export default function Home() {
 
 ### Mutual relationship (`monorise/mutuals/team-membership.ts`)
 
-The scaffold also links users to teams. The link has data of its own, the member's role, so it's defined once with [`defineLink`](/concepts/mutuals#links-with-data):
+The scaffold also links users to teams. The mutual has data of its own, the member's role, so it's defined once with [`defineMutual`](/concepts/mutuals#mutuals-with-data):
 
 ```ts
-import { defineLink } from 'monorise/base';
+import { defineMutual } from 'monorise/base';
 import * as z from 'zod';
 
-export default defineLink({
+export default defineMutual({
   name: 'team-membership',
   between: ['user', 'team'],
   data: z.object({
@@ -167,7 +167,7 @@ export default defineLink({
 });
 ```
 
-`user.ts` and `team.ts` both use it in their `relations`, so the role is checked the same way from either side. Configs name each other as strings, such as `'team'`, and don't import from `#/monorise`, which is generated from them. A name that isn't an entity fails the build.
+`user.ts` and `team.ts` both use it in their `mutuals`, so the role is checked the same way from either side. Configs name each other as strings, such as `'team'`, and don't import from `#/monorise`, which is generated from them. A name that isn't an entity fails the build.
 
 ### Build and watch commands
 
@@ -240,7 +240,7 @@ monorise/configs/
     instalment.ts
 ```
 
-The entity is identified by its `name`, not its file path, so two files in different directories can share a file name (`payment/item.ts` and `cart/item.ts`) as long as their entity names differ. Files named `index.ts` and anything whose name starts with `.` are skipped. Every other `.ts` file must default export an entity config or a `defineLink`, so keep shared schemas and helpers outside `configDir`; the build fails on a file that doesn't, and names it.
+The entity is identified by its `name`, not its file path, so two files in different directories can share a file name (`payment/item.ts` and `cart/item.ts`) as long as their entity names differ. Files named `index.ts` and anything whose name starts with `.` are skipped. Every other `.ts` file must default export an entity config or a `defineMutual`, so keep shared schemas and helpers outside `configDir`; the build fails on a file that doesn't, and names it.
 
 ::: warning Upgrading
 Before subdirectories were supported, only the files directly in `configDir` were loaded, so a subdirectory could hold shared modules. Move any such modules outside `configDir` before upgrading.

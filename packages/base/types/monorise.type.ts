@@ -44,7 +44,7 @@ export interface SearchConfig<K extends PropertyKey = string>
 
 /**
  * What each entity takes on a create, by name: its fields apart from the
- * `serverOnly` ones, and its relations. The CLI augments it from the configs.
+ * `serverOnly` ones, and its mutual fields. The CLI augments it from the configs.
  */
 // biome-ignore lint/suspicious/noEmptyInterface: augmented by the generated config
 export interface EntityCreateMap {}
@@ -54,11 +54,11 @@ export interface EntityCreateMap {}
 export interface EntityUpdateMap {}
 
 /**
- * The data of the link from each entity to each other, as a read returns it.
- * The CLI augments it from the configs, for both directions of a link.
+ * The data of the mutual from each entity to each other, as a read returns it.
+ * The CLI augments it from the configs, for both directions of a mutual.
  */
 // biome-ignore lint/suspicious/noEmptyInterface: augmented by the generated config
-export interface EntityLinkMap {}
+export interface EntityMutualMap {}
 
 /** What a client sends to create an entity. */
 export type DraftEntity<T extends Entity = Entity> =

@@ -55,7 +55,7 @@ test('codemodV2 converts an entity config, and marks what it leaves', () => {
   );
   assert.match(result, /title: z\.string\(\),/);
   assert.match(result, /note: z\.string\(\)\.optional\(\)/);
-  assert.match(result, /productIds: relation\(orderItem/);
+  assert.match(result, /productIds: mutual\(orderItem/);
   assert.match(result, /unique: \['title'\]/);
   assert.match(result, /region:/);
   assert.match(result, /TODO\(monorise v2\)/);
@@ -82,7 +82,7 @@ export default createMutualConfig({
     'order-item.ts',
   );
   const result = flat(code);
-  assert.match(result, /defineLink\(\{/);
+  assert.match(result, /defineMutual\(\{/);
   assert.match(result, /name: 'order-item'/);
   assert.match(result, /between: \['order', 'product'\]/);
   assert.match(result, /data: z\.object\(\{ quantity: z\.number\(\) \}\)/);
@@ -257,10 +257,10 @@ const base = z.object({
   );
 });
 
-test("codemodV2 keeps a relation's limits, or says it can't", () => {
+test("codemodV2 keeps a mutual field's limits, or says it can't", () => {
   const ids = 'z.array(z.string().min(1))';
   const plain = relationWith(`mutualSchema: z.object({ ids: ${ids} })`);
-  assert.match(plain.code, /relation\('item', \{ required: true \}\)/);
+  assert.match(plain.code, /mutual\('item', \{ required: true \}\)/);
   assert.equal(plain.todos, '');
 
   const optionalIds = relationWith(
@@ -268,7 +268,7 @@ test("codemodV2 keeps a relation's limits, or says it can't", () => {
     '',
     `const maybe = ${ids}.min(2).optional().describe('x');`,
   );
-  assert.match(optionalIds.code, /relation\('item', \{ min: 2 \}\)/);
+  assert.match(optionalIds.code, /mutual\('item', \{ min: 2 \}\)/);
 
   assert.match(
     relationWith(`mutualSchema: z.object({ ids: ${ids}.length(1) })`).todos,
@@ -283,17 +283,17 @@ test("codemodV2 keeps a relation's limits, or says it can't", () => {
   assert.match(
     relationWith('mutualSchema: z.object({}), createMutualSchema: shared')
       .todos,
-    /couldn't read the validator of relation 'ids'/,
+    /couldn't read the validator of mutual field 'ids'/,
   );
   assert.match(
     relationWith(
       `mutualSchema: z.object({ ids: ${ids}, lastReadAt: z.string() })`,
     ).todos,
-    /'lastReadAt' was in the mutual schema but isn't a relation/,
+    /'lastReadAt' was in the mutual schema but isn't a mutual field/,
   );
 });
 
-test('codemodV2 keeps link data that is worked out on each write a function', () => {
+test('codemodV2 keeps mutual data that is worked out on each write a function', () => {
   const data = (result: string) =>
     relationWith(
       'mutualSchema: z.object({ ids: z.string().array() }).partial()',
@@ -321,8 +321,8 @@ test('codemodV2 reads names only from the entity enum and local objects', () => 
       `mutual: { mutualFields: { ids: { entityType: ${type} } } }`,
       "const NAMES = { orderItem: 'order-item' };",
     );
-  assert.match(target('NAMES.orderItem').code, /relation\('order-item'\)/);
-  assert.match(target('shared.orderItem').todos, /relation 'ids'/);
+  assert.match(target('NAMES.orderItem').code, /mutual\('order-item'\)/);
+  assert.match(target('shared.orderItem').todos, /mutual field 'ids'/);
 });
 
 test('codemodV2 renames only the key of a prejoin', () => {
@@ -333,7 +333,7 @@ test('codemodV2 renames only the key of a prejoin', () => {
   processor: (items) => ({ items, context: { mutualField: 1 } }),
 }];`,
   );
-  assert.match(code, /trees: \[\{ relation: 'ids'/);
+  assert.match(code, /trees: \[\{ mutualField: 'ids'/);
   assert.match(code, /context: \{ mutualField: 1 \}/);
 });
 
@@ -348,7 +348,7 @@ const ticket = entity({
   }),
 });
 export default createMutualConfig({
-  // The one link of the two.
+  // The one mutual of the two.
   entities: ['guest', 'show'],
   asEntity: ticket,
 });
@@ -357,9 +357,9 @@ export default createMutualConfig({
   );
   assert.match(code, /const ticket = defineEntity\('ticket'/);
   assert.match(code, /YYYY-MM/);
-  assert.match(code, /The one link of the two/);
+  assert.match(code, /The one mutual of the two/);
   assert.match(code, /asEntity: 'ticket'/);
-  assert.match(code, /import \{ defineEntity, defineLink \}/);
+  assert.match(code, /import \{ defineEntity, defineMutual \}/);
 });
 
 test('monorise codemod names a path that is not there', async () => {
@@ -367,4 +367,24 @@ test('monorise codemod names a path that is not there', async () => {
     runCodemodCommand(['nowhere'], os.tmpdir()),
     /No such file or folder/,
   );
+});
+
+test('codemodV2 imports the helper under another name when `mutual` is taken', () => {
+  const { code } = codemodV2(
+    `import { createEntityConfig } from 'monorise/base';
+import mutual from './order-item';
+export default createEntityConfig({
+  name: 'order',
+  baseSchema: z.object({}),
+  mutual: {
+    mutualSchema: z.object({ ids: z.array(z.string()).optional() }),
+    mutualFields: { ids: { entityType: 'item', mutual } },
+  },
+});
+`,
+    'order.ts',
+  );
+  assert.match(code, /import \{ defineEntity, mutual as mutualField \}/);
+  assert.match(code, /ids: mutualField\(mutual\)/);
+  assert.match(code, /import mutual from '\.\/order-item';/);
 });

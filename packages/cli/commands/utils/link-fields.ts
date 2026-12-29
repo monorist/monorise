@@ -1,8 +1,8 @@
-import type { AnyEntity, Link } from '@monorise/base';
+import type { AnyEntity, MutualDefinition } from '@monorise/base';
 
-/** The fields of a link's data: its own, or those of the entity it's stored as. */
+/** The fields of a mutual's data: its own, or those of the entity it's stored as. */
 export const linkFields = (
-  link: Link,
+  link: MutualDefinition,
   entities: Record<string, AnyEntity>,
 ): Record<string, unknown> =>
   link.asEntity

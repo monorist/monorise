@@ -37,7 +37,7 @@ export const requireEntity = (
   return entity;
 };
 
-/** Parses a create body into the data to store and its relations. */
+/** Parses a create body into the data to store and its mutual fields. */
 export const parseCreate = (
   entity: AnyEntity,
   body: unknown,
@@ -72,7 +72,7 @@ export const parseCreate = (
   return { data: filled, relations };
 };
 
-/** Parses an update body into the fields to write and its relations. */
+/** Parses an update body into the fields to write and its mutual fields. */
 export const parseUpdate = (
   entity: AnyEntity,
   body: unknown,

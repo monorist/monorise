@@ -84,7 +84,7 @@ const rawTables = (...names: ['entity' | 'mutual', string][]) => {
     .map(({ name, opts }) => [name, opts?.aliases]);
 };
 
-it("keeps a link's raw table when an entity takes its name later", () => {
+it("keeps a mutual's raw table when an entity takes its name later", () => {
   // The alias finds the table as it was named before.
   expect(rawTables(['mutual', 'enrollment'])).toEqual([
     ['core-enrollment-mutual-raw', [{ name: 'core-enrollment-raw' }]],

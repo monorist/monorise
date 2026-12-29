@@ -6,8 +6,8 @@ import { z } from 'zod';
 import {
   type Entity as EntityType,
   defineEntity,
-  defineLink,
-  relation,
+  defineMutual,
+  mutual,
 } from '../../../base';
 import { setupCommonRoutes } from '../../controllers/setupRoutes';
 import type { EntityConfigs } from '../../helpers/entity-config';
@@ -46,9 +46,9 @@ const container = new DependencyContainer({
       fields: {
         title: z.string().optional(),
       },
-      relations: {
-        itemIds: relation(
-          defineLink({
+      mutuals: {
+        itemIds: mutual(
+          defineMutual({
             name: 'box-item',
             between: ['box', 'item'],
             data: z.object({}),

@@ -155,12 +155,12 @@ export default {};
       throw err;
     });
     const config = module.default;
-    // Read through the relations that use it.
-    if (config?.kind === 'link') continue;
+    // Read through the mutual fields that use it.
+    if (config?.kind === 'mutual') continue;
 
     if (typeof config?.name !== 'string') {
       throw new Error(
-        `${file} must default export an entity config or a link. Every .ts file in configDir and its subdirectories, except index.ts, is loaded as one, so keep shared modules outside configDir.`,
+        `${file} must default export an entity config or a mutual. Every .ts file in configDir and its subdirectories, except index.ts, is loaded as one, so keep shared modules outside configDir.`,
       );
     }
 
@@ -215,7 +215,7 @@ export default {};
     apiKeyTypeEntities.push({ name: config.name, enumKey, config });
   }
 
-  // What one config can't tell on its own, such as a relation to an entity
+  // What one config can't tell on its own, such as a mutual field to an entity
   // that doesn't exist.
   if (files.length) {
     const { validateEntities } = await loadProjectBase(projectRoot);
@@ -257,9 +257,9 @@ ${apiKeyTypeDeclarations(apiKeyTypeEntities)}
 ${linkDataDeclarations(apiKeyTypeEntities, configVariable)}
 }`;
 
-  // Without entities or relations some go unused, which `noUnusedLocals` refuses.
+  // Without entities or mutual fields some go unused, which `noUnusedLocals` refuses.
   const usedTypes = (body: string) =>
-    ['EntityCreate', 'EntityData', 'EntityUpdate', 'RelationData'].filter(
+    ['EntityCreate', 'EntityData', 'EntityUpdate', 'MutualFieldData'].filter(
       (type) => body.includes(`${type}<`),
     );
 

@@ -9,7 +9,7 @@ type Session = { type: 'seller' | 'buyer'; shopId?: string; userId: string };
 const config = {
   EntityConfig: {
     learner: {
-      relations: { courseIds: { target: 'course' } },
+      mutuals: { courseIds: { target: 'course' } },
     },
   },
 };
@@ -478,8 +478,8 @@ describe('createProxyHandler: refusals', () => {
       config: {
         EntityConfig: {
           learner: {
-            relations: {
-              groupIds: { target: 'group', link: { asEntity: 'membership' } },
+            mutuals: {
+              groupIds: { target: 'group', mutual: { asEntity: 'membership' } },
             },
           },
         },

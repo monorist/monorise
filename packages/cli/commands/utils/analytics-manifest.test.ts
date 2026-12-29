@@ -5,10 +5,10 @@ import path from 'node:path';
 import test from 'node:test';
 import {
   type AnyEntity,
-  type Relation,
+  type MutualField,
   defineEntity,
-  defineLink,
-  relation,
+  defineMutual,
+  mutual,
 } from '@monorise/base';
 import * as z from 'zod';
 import {
@@ -20,11 +20,12 @@ import {
 const entity = (
   name: string,
   fields: Record<string, z.ZodType>,
-  relations: Record<string, Relation> = {},
-): AnyEntity => defineEntity(name, { displayName: name, fields, relations });
+  relations: Record<string, MutualField> = {},
+): AnyEntity =>
+  defineEntity(name, { displayName: name, fields, mutuals: relations });
 
 test('generates normalized entity and named mutual datasets', () => {
-  const enrollment = defineLink({
+  const enrollment = defineMutual({
     name: 'enrollment',
     between: ['learning-activity', 'course'],
     data: z.object({ enrolledAt: z.string().datetime() }),
@@ -38,10 +39,10 @@ test('generates normalized entity and named mutual datasets', () => {
         scores: z.array(z.number()),
         startedAt: z.iso.datetime().nullable().default(null),
       },
-      { enrollments: relation(enrollment) },
+      { enrollments: mutual(enrollment) },
     ),
     // Declared on both sides: one dataset.
-    entity('course', {}, { enrollments: relation(enrollment) }),
+    entity('course', {}, { enrollments: mutual(enrollment) }),
   ]);
 
   assert.deepEqual(manifest.datasets[0], {
@@ -79,15 +80,15 @@ test('generates normalized entity and named mutual datasets', () => {
   });
 });
 
-test("generates a link's fields from the entity it's stored as", () => {
+test("generates a mutual's fields from the entity it's stored as", () => {
   const manifest = createAnalyticsManifest([
     entity(
       'student',
       {},
       {
-        courseIds: relation(
-          defineLink({
-            name: 'enrollment-link',
+        courseIds: mutual(
+          defineMutual({
+            name: 'enrollment-mutual',
             between: ['student', 'course'],
             asEntity: 'enrollment',
           }),
@@ -98,7 +99,7 @@ test("generates a link's fields from the entity it's stored as", () => {
   ]);
 
   assert.deepEqual(
-    manifest.datasets.find(({ name }) => name === 'enrollment-link')?.columns,
+    manifest.datasets.find(({ name }) => name === 'enrollment-mutual')?.columns,
     [{ name: 'grade', sourceName: 'grade', type: 'double' }],
   );
 });
@@ -108,8 +109,8 @@ test('maps common scalar schemas and stores complex schemas as JSON', () => {
     OPEN = 'open',
   }
   enum NumericPriority {
-    LOW,
-    HIGH,
+    LOW = 0,
+    HIGH = 1,
   }
   const manifest = createAnalyticsManifest([
     entity('item', {
@@ -134,7 +135,7 @@ test('maps common scalar schemas and stores complex schemas as JSON', () => {
 
 test('skips unnamed mutual datasets without blocking entity analytics', () => {
   const manifest = createAnalyticsManifest([
-    entity('role', { title: z.string() }, { projects: relation('project') }),
+    entity('role', { title: z.string() }, { projects: mutual('project') }),
   ]);
 
   assert.deepEqual(
@@ -165,12 +166,12 @@ test('rejects invalid names and normalized columns', () => {
 });
 
 test('names same-type relation endpoints by source and target', () => {
-  const mentor = defineLink({
+  const mentor = defineMutual({
     name: 'mentor-link',
     between: ['student', 'student'],
   });
   const manifest = createAnalyticsManifest([
-    entity('student', {}, { mentors: relation(mentor) }),
+    entity('student', {}, { mentors: mutual(mentor) }),
   ]);
 
   assert.deepEqual(manifest.datasets[1]?.endpoints, [
@@ -187,8 +188,8 @@ test('rejects multiple named mutuals for one entity pair', () => {
           'student',
           {},
           {
-            enrollments: relation(
-              defineLink({
+            enrollments: mutual(
+              defineMutual({
                 name: 'enrollment',
                 between: ['student', 'course'],
               }),
@@ -199,8 +200,8 @@ test('rejects multiple named mutuals for one entity pair', () => {
           'course',
           {},
           {
-            applicants: relation(
-              defineLink({
+            applicants: mutual(
+              defineMutual({
                 name: 'application',
                 between: ['course', 'student'],
               }),
@@ -346,14 +347,14 @@ test('writeAnalyticsManifest carries removed columns forward between builds', ()
   }
 });
 
-test('a link can share the name of the entity it is stored as', () => {
+test('a mutual can share the name of the entity it is stored as', () => {
   const { datasets } = createAnalyticsManifest([
     entity(
       'student',
       {},
       {
-        courses: relation(
-          defineLink({
+        courses: mutual(
+          defineMutual({
             name: 'enrollment',
             between: ['student', 'course'],
             asEntity: 'enrollment',

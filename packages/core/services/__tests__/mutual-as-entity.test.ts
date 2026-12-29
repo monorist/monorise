@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { type Link, defineEntity, defineLink, relation } from '../../../base';
+import {
+  type MutualDefinition,
+  defineEntity,
+  defineMutual,
+  mutual,
+} from '../../../base';
 import type { Entity as EntityType } from '../../../base';
 import { StandardError, StandardErrorCode } from '../../errors/standard-error';
 import { EVENT } from '../../types/event';
@@ -13,7 +18,7 @@ enum TestEntity {
   BADGE = 'badge',
 }
 
-// The entities a link can also be stored as.
+// The entities a mutual can also be stored as.
 const enrollmentEntityConfig = defineEntity('enrollment', {
   displayName: 'Enrollment',
   fields: {
@@ -30,17 +35,17 @@ const badgeEntityConfig = defineEntity('badge', {
   },
 });
 
-// An entity with a relation of its own, required on create: never stored as
-// the link's or the entity's data.
+// An entity with a mutual field of its own, required on create: never stored as
+// the mutual's or the entity's data.
 const enrollmentWithRequiredBadgesConfig = defineEntity('enrollment', {
   displayName: 'Enrollment',
   fields: {
     role: z.string(),
     enrolledAt: z.string(),
   },
-  relations: {
-    badgeIds: relation(
-      defineLink({
+  mutuals: {
+    badgeIds: mutual(
+      defineMutual({
         name: 'enrollment-badge',
         between: ['enrollment', 'badge'],
         data: z.object({}),
@@ -51,27 +56,27 @@ const enrollmentWithRequiredBadgesConfig = defineEntity('enrollment', {
 });
 
 describe('MutualService.createMutual — asEntity integration', () => {
-  const mutualWithoutAsEntity = defineLink({
+  const mutualWithoutAsEntity = defineMutual({
     name: 'student-course',
     between: ['student', 'course'],
     data: z.object({ role: z.string(), enrolledAt: z.string() }),
   });
 
-  const mutualWithAsEntity = defineLink({
+  const mutualWithAsEntity = defineMutual({
     name: 'student-course',
     between: ['student', 'course'],
     asEntity: 'enrollment',
   });
 
-  const buildEntityConfig = (mutual: Link) =>
+  const buildEntityConfig = (definition: MutualDefinition) =>
     ({
       [TestEntity.STUDENT]: defineEntity('student', {
         displayName: 'Student',
         fields: {
           name: z.string().optional(),
         },
-        relations: {
-          courseIds: relation(mutual),
+        mutuals: {
+          courseIds: mutual(definition),
         },
       }),
       [TestEntity.COURSE]: defineEntity('course', {
@@ -145,11 +150,11 @@ describe('MutualService.createMutual — asEntity integration', () => {
     expect(createEntityEventCalls(deps.publishEvent)).toHaveLength(0);
   });
 
-  it('refuses a call-site asEntity for a pair without a defineLink', async () => {
+  it('refuses a call-site asEntity for a pair without a defineMutual', async () => {
     const EntityConfig = buildEntityConfig(mutualWithoutAsEntity);
     EntityConfig[TestEntity.STUDENT] = defineEntity('student', {
       fields: {},
-      relations: { courseIds: relation('course') },
+      mutuals: { courseIds: mutual('course') },
     });
     const deps = buildDeps();
     const service = new MutualService(
@@ -176,7 +181,7 @@ describe('MutualService.createMutual — asEntity integration', () => {
     expect(deps.ddbUtils.executeTransactWrite).not.toHaveBeenCalled();
   });
 
-  it('config-level asEntity (no call-site options) resolves from the link and creates the entity in the same transaction', async () => {
+  it('config-level asEntity (no call-site options) resolves from the mutual and creates the entity in the same transaction', async () => {
     const EntityConfig = buildEntityConfig(mutualWithAsEntity);
     const deps = buildDeps();
     const service = new MutualService(
@@ -209,7 +214,7 @@ describe('MutualService.createMutual — asEntity integration', () => {
     expect(createEntityEventCalls(deps.publishEvent)).toHaveLength(0);
   });
 
-  it('refuses a call-site asEntity other than the one the link is defined with', async () => {
+  it('refuses a call-site asEntity other than the one the mutual is defined with', async () => {
     const EntityConfig = buildEntityConfig(mutualWithAsEntity);
     const deps = buildDeps();
     const service = new MutualService(
@@ -235,7 +240,7 @@ describe('MutualService.createMutual — asEntity integration', () => {
   });
 
   it("storage stays narrowed while afterCreateEntityHook receives the target entity's own mutual-field keys", async () => {
-    const mutualWithRequiredFurtherField = defineLink({
+    const mutualWithRequiredFurtherField = defineMutual({
       name: 'student-course',
       between: ['student', 'course'],
       asEntity: 'enrollment',

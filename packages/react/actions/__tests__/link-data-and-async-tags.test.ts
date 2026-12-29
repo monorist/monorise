@@ -1,8 +1,8 @@
 import {
   type Entity,
   defineEntity,
-  defineLink,
-  relation,
+  defineMutual,
+  mutual,
 } from '@monorise/base';
 import { expect, it, vi } from 'vitest';
 import { z } from 'zod';
@@ -18,7 +18,7 @@ const BOARD = 'board' as unknown as Entity;
 const T0 = '2026-10-27T00:00:00.000Z';
 const T1 = '2026-10-27T01:00:00.000Z';
 
-const placement = defineLink({
+const placement = defineMutual({
   name: 'task-board',
   between: ['task', 'board'],
   data: z.object({
@@ -35,8 +35,8 @@ const setup = (
   initConfigActions(store).setConfig({
     task: defineEntity('task', {
       fields: { name: z.string().optional() },
-      relations: {
-        boardIds: relation(placement, { data: relationData } as never),
+      mutuals: {
+        boardIds: mutual(placement, { data: relationData } as never),
       },
       tags: { lane },
     }),
@@ -58,33 +58,36 @@ it.each([
     { role: 'viewer', note: 'n' },
   ],
   [
-    "the relation's own data over what was sent",
+    "the mutual field's own data over what was sent",
     { role: 'editor' },
     { id: 'b1', data: { role: 'viewer' } },
     { role: 'editor' },
   ],
-])('shows %s on the link of a new entity', async (_what, data, item, shown) => {
-  const { store, actions, entityService } = setup(data);
-  const key = getMutualStateKey(BOARD, 'b1', TASK);
-  store.setState({
-    mutual: { [key]: { dataMap: new Map(), isFirstFetched: true } },
-  } as never);
-  entityService.createEntity.mockResolvedValue({
-    data: {
-      entityType: TASK,
-      entityId: 't1',
-      data: {},
-      createdAt: T0,
-      updatedAt: T0,
-    },
-  });
+])(
+  'shows %s on the mutual of a new entity',
+  async (_what, data, item, shown) => {
+    const { store, actions, entityService } = setup(data);
+    const key = getMutualStateKey(BOARD, 'b1', TASK);
+    store.setState({
+      mutual: { [key]: { dataMap: new Map(), isFirstFetched: true } },
+    } as never);
+    entityService.createEntity.mockResolvedValue({
+      data: {
+        entityType: TASK,
+        entityId: 't1',
+        data: {},
+        createdAt: T0,
+        updatedAt: T0,
+      },
+    });
 
-  await actions.createEntity(TASK, { boardIds: [item] } as never);
+    await actions.createEntity(TASK, { boardIds: [item] } as never);
 
-  expect(store.getState().mutual[key].dataMap.get('t1')?.mutualData).toEqual(
-    shown,
-  );
-});
+    expect(store.getState().mutual[key].dataMap.get('t1')?.mutualData).toEqual(
+      shown,
+    );
+  },
+);
 
 it('shows an edit in the lists of an async tag that hold the entity', async () => {
   const lane = vi.fn(async () => [{ group: 'a' }]);

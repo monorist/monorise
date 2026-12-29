@@ -1,4 +1,4 @@
-import { defineEntity, relation } from 'monorise/base';
+import { defineEntity, mutual } from 'monorise/base';
 import * as z from 'zod';
 import teamMembership from '../mutuals/team-membership';
 
@@ -7,8 +7,8 @@ export default defineEntity('team', {
   fields: {
     name: z.string().min(1, 'Team name is required'),
   },
-  relations: {
-    userIds: relation(teamMembership),
+  mutuals: {
+    userIds: mutual(teamMembership),
   },
   search: ['name'],
 });

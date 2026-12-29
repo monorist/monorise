@@ -7,14 +7,14 @@ import type {
   EntityServerUpdate,
   EntityUpdate,
   Fields,
-  Link,
-  Relation,
+  MutualDefinition,
+  MutualField,
 } from './define';
 import { withRules } from './rules';
 
 type RelationKeys<E extends AnyEntity, T> = Pick<
   T,
-  Extract<keyof T, keyof E['relations']>
+  Extract<keyof T, keyof E['mutuals']>
 >;
 
 export type EntitySchemas<E extends AnyEntity = AnyEntity> = {
@@ -144,8 +144,8 @@ const patchField = (field: z.ZodType): z.ZodType => {
 
 const linkItem = (data: z.ZodObject | undefined) => {
   const id = z.string().min(1);
-  // Only the keys sent are checked here. The whole of the link's data is
-  // parsed once its defaults and the relation's own data are merged in.
+  // Only the keys sent are checked here. The whole of the mutual's data is
+  // parsed once its defaults and the mutual field's own data are merged in.
   const sent = data
     ? z.strictObject(
         Object.fromEntries(
@@ -160,12 +160,12 @@ const linkItem = (data: z.ZodObject | undefined) => {
 };
 
 const relationSchema = (
-  relation: Relation,
+  relation: MutualField,
   operation: 'create' | 'update',
 ): z.ZodType => {
-  const { link } = relation;
+  const { mutual: link } = relation;
   // With `asEntity`, that entity's config checks the data, which isn't known
-  // here. A link without either has no data to send.
+  // here. A mutual without either has no data to send.
   const item = linkItem(
     link?.data ?? (link?.asEntity ? undefined : z.object({})),
   );
@@ -200,7 +200,7 @@ export function deriveSchemas<E extends AnyEntity>(
   const fields = entity.fields as Fields;
   const relationShape = (operation: 'create' | 'update') =>
     Object.fromEntries(
-      Object.entries(entity.relations as Record<string, Relation>).map(
+      Object.entries(entity.mutuals as Record<string, MutualField>).map(
         ([key, relation]) => [key, relationSchema(relation, operation)],
       ),
     );
@@ -270,11 +270,11 @@ export function fillDefaults<T extends Record<string, unknown>>(
 }
 
 /**
- * @description The schemas of the data a link carries of its own: `create`
+ * @description The schemas of the data a mutual carries of its own: `create`
  * fills defaults in, and `update` takes any of its keys and fills in none.
- * Both refuse unknown keys. A link with `asEntity` takes that entity's instead.
+ * Both refuse unknown keys. A mutual with `asEntity` takes that entity's instead.
  */
-export function linkSchemas(link: Link): {
+export function mutualSchemas(link: MutualDefinition): {
   create: z.ZodObject;
   update: z.ZodObject;
 } {
@@ -293,18 +293,18 @@ export function linkSchemas(link: Link): {
 }
 
 /**
- * @description The schema of a link's own data, given every entity by name:
+ * @description The schema of a mutual's own data, given every entity by name:
  * with `asEntity`, that entity's fields.
  */
-export function linkDataSchema(
-  link: Link,
+export function mutualDataSchema(
+  link: MutualDefinition,
   entities: Record<string, AnyEntity>,
 ): z.ZodObject {
   if (!link.asEntity) return link.data ?? z.object({});
   const entity = entities[link.asEntity];
   if (!entity) {
     throw new Error(
-      `link '${link.name}': 'asEntity' names unknown entity '${link.asEntity}'`,
+      `mutual '${link.name}': 'asEntity' names unknown entity '${link.asEntity}'`,
     );
   }
   return z.object(entity.fields as Fields);

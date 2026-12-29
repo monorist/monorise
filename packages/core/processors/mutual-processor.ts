@@ -8,17 +8,19 @@ import { ZodError } from 'zod';
 import { Entity as EntityRecord } from '../data/Entity';
 import { Mutual } from '../data/Mutual';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
+import { forLog, jsonForLog } from '../helpers/debug';
+import {
+  entityConfigOf,
+  relationTo,
+  relationsOf,
+} from '../helpers/entity-config';
 import {
   type ProcessorEvent,
   deliveredRecords,
   parseSQSBusEvent,
   reportFailures,
 } from '../helpers/event';
-import {
-  entityConfigOf,
-  relationTo,
-  relationsOf,
-} from '../helpers/entity-config';
+import type { DependencyContainer } from '../services/DependencyContainer';
 import {
   immutableIssues,
   linkRules,
@@ -31,9 +33,7 @@ import {
   guardConflict,
   planGuardedChange,
 } from '../services/rule-guard';
-import type { DependencyContainer } from '../services/DependencyContainer';
 import { EVENT } from '../types/event';
-import { forLog, jsonForLog } from '../helpers/debug';
 
 export type EventDetailBody = {
   mutualIds: string[];
@@ -42,7 +42,7 @@ export type EventDetailBody = {
   entityType: Entity;
   field: string;
   publishedAt: string;
-  /** The link data the body sent, by the linked entity's ID. */
+  /** The mutual data the body sent, by the linked entity's ID. */
   sent?: Record<string, Record<string, unknown>>;
   /** Set when a client sent it, which can't change `immutable` fields. */
   access?: 'client';
@@ -161,7 +161,7 @@ export const handler =
           // Validate if mutual configuration exists
           const { EntityConfig } = container.config;
           // Or by its target, for an event queued before a deploy that renamed
-          // the relation: an entity has one relation to a type.
+          // the mutual field: an entity has one mutual field to a type.
           const config =
             relationsOf(entityConfigOf(EntityConfig, byEntityType))[field] ??
             relationTo(EntityConfig, byEntityType, entityType)?.[1];
@@ -227,7 +227,7 @@ export const handler =
           };
           // Fetch related entities in parallel. The links are read strongly
           // consistently: a kept link is written back with what the
-          // relation's `data` makes of its stored copy, and a lagging copy
+          // mutual field's `data` makes of its stored copy, and a lagging copy
           // would undo a direct update made to it just before.
           const [firstRead, mutuals] = await Promise.all([
             readEntity(byEntityType, byEntityId).catch(goneAsValue),
@@ -293,8 +293,8 @@ export const handler =
           const toUpdateEntityIds = [...existingEntityIds].filter((id) =>
             newMutualIds.has(id),
           );
-          // A link the field keeps is given to the relation's `data` as stored,
-          // so it can keep what the link carries.
+          // A mutual the field keeps is given to the mutual field's `data` as stored,
+          // so it can keep what the mutual carries.
           const storedMutuals = new Map(
             links.map((mutual) => [mutual.entityId, mutual]),
           );
@@ -304,7 +304,7 @@ export const handler =
           errorContext.deletedEntityIds = deletedEntityIds;
           errorContext.toUpdateEntityIds = toUpdateEntityIds;
 
-          // A new link's data, with the relations of the entity it's also
+          // A new mutual's data, with the mutual fields of the entity it's also
           // stored as.
           const newLinkData = async (id: string) => {
             const entity = await readEntity(entityType, id).catch(warnIfGone);
@@ -355,7 +355,7 @@ export const handler =
               }
 
               // `asEntity` materializes this mutual as a real Entity too — see
-              // `defineLink`'s `asEntity` (packages/base). Built manually here (rather than
+              // `defineMutual`'s `asEntity` (packages/base). Built manually here (rather than
               // delegating to `MutualService.createMutual`) so the mutual Put's idempotency
               // `ConditionExpression` — required because this processor may reprocess/retry
               // events out of order — is preserved unchanged; `MutualService.createMutual` runs
@@ -463,9 +463,9 @@ export const handler =
             },
           );
 
-          // Gives a kept link what the relation's `data` makes of it. When
-          // the link is also stored as an entity, that entity's rules are
-          // checked on the link as read, and the write holds only while it
+          // Gives a kept mutual what the mutual field's `data` makes of it. When
+          // the mutual is also stored as an entity, that entity's rules are
+          // checked on the mutual as read, and the write holds only while it
           // stays so: one changed meanwhile is read and checked again.
           const updateKeptLink = async (
             id: string,
@@ -476,11 +476,11 @@ export const handler =
               const current = kept?.mutualData as
                 | Record<string, unknown>
                 | undefined;
-              // `{}` changes nothing: a relation with no data of its own, for a
-              // link the body sent none for.
+              // `{}` changes nothing: a mutual field with no data of its own, for a
+              // mutual the body sent none for.
               const computed = linkData(id, current);
               for (const [key, value] of Object.entries(computed)) {
-                // Copied from a link stored before the field was removed.
+                // Copied from a mutual stored before the field was removed.
                 if (
                   !rules.declares(key) &&
                   isDeepStrictEqual(value, current?.[key])
@@ -490,7 +490,7 @@ export const handler =
               }
               const storedMutualData = rules.parsePatch(computed, 'server');
 
-              // The request checked this on the link as it was then.
+              // The request checked this on the mutual as it was then.
               const own = sentFor(id);
               if (access === 'client' && rules.asEntity && own) {
                 const issues = immutableIssues(
@@ -501,7 +501,7 @@ export const handler =
                 if (issues.length) throw new ZodError(issues);
               }
 
-              // A link that keeps its data isn't written, unless the other
+              // A mutual that keeps its data isn't written, unless the other
               // side edits it too: then it gets this event's mutualUpdatedAt,
               // which stops an older event of theirs that arrives late from
               // deleting it. updateMutual writes only the keys it's given.

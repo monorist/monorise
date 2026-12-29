@@ -5,12 +5,12 @@
  * `deleteEntity` and a `DELETE /entity/...` are the same operation.
  */
 
-import { changesOnTheWay } from './path-segment';
 import type {
   ApiKeyMutualDataFields,
   EntityCreateMap,
   EntitySchemaMap,
 } from '@monorise/base';
+import { changesOnTheWay } from './path-segment';
 
 /**
  * `adjust` adds an amount to numeric fields (`POST /entity/:type/:id/adjust`).
@@ -29,7 +29,7 @@ export type EntityAction =
 export type RelationshipAction = 'read' | 'create' | 'update' | 'delete';
 
 /**
- * An entity's fields and relations, as the generated config types them. Rules
+ * An entity's fields and mutual fields, as the generated config types them. Rules
  * see the payload before Core validates it, so every one may be missing.
  */
 export type EntityPayload<T extends string = string> = string extends T
@@ -203,15 +203,15 @@ export type ParseResult =
 
 /**
  * The parts of the generated config the parser reads: each entity's
- * relations, to which entity type, and which materialize an entity
+ * mutual fields, to which entity type, and which materialize an entity
  * (`asEntity`).
  */
 export type ProxyEntityConfig = Record<
   string,
   {
-    relations?: Record<
+    mutuals?: Record<
       string,
-      { target: string; link?: { asEntity?: string } }
+      { target: string; mutual?: { asEntity?: string } }
     >;
   }
 >;
@@ -260,7 +260,7 @@ const invalid = (message: string): ParseResult => ({
   message,
 });
 
-// The entity type a relationship materializes (`asEntity`). Its link
+// The entity type a relationship materializes (`asEntity`). Its mutual
 // can be declared on either side, as in Core.
 const asEntityType = (
   entityConfig: ProxyEntityConfig | undefined,
@@ -268,13 +268,13 @@ const asEntityType = (
   entityType: string,
 ) => {
   const declared = (from: string, to: string) => {
-    const relations =
+    const mutualFields =
       entityConfig && hasOwn(entityConfig, from)
-        ? entityConfig[from].relations
+        ? entityConfig[from].mutuals
         : undefined;
-    return Object.values(relations ?? {}).find(
-      ({ target, link }) => target === to && link,
-    )?.link?.asEntity;
+    return Object.values(mutualFields ?? {}).find(
+      ({ target, mutual }) => target === to && mutual,
+    )?.mutual?.asEntity;
   };
   return (
     declared(byEntityType, entityType) ?? declared(entityType, byEntityType)
@@ -328,8 +328,8 @@ const relationshipCreate = (
  * the new list replaces the old one, so it can also remove relationships the
  * request doesn't name: one `delete` without an `entityId` stands for those.
  *
- * An item is an ID, or `{ id, data }` with the link's data. On update that also
- * changes the data of a link that's already there, so it's an `update` of it
+ * An item is an ID, or `{ id, data }` with the mutual's data. On update that also
+ * changes the data of a mutual that's already there, so it's an `update` of it
  * too: the proxy can't tell which it will be. One `create`
  * without an `entityId` stands for anything in the value that is neither.
  */
@@ -345,13 +345,13 @@ const relationshipFieldOperations = (
     entityConfig && hasOwn(entityConfig, entityType)
       ? entityConfig[entityType]
       : undefined;
-  const relations = config?.relations;
-  if (!payload || !relations) return [];
+  const mutualFields = config?.mutuals;
+  if (!payload || !mutualFields) return [];
 
   const operations: ProxyOperation[] = [];
   for (const [field, value] of Object.entries(payload)) {
-    if (!hasOwn(relations, field)) continue;
-    const { target, link } = relations[field];
+    if (!hasOwn(mutualFields, field)) continue;
+    const { target, mutual } = mutualFields[field];
     const base = {
       kind: 'relationship' as const,
       byEntityType: entityType,
@@ -379,7 +379,7 @@ const relationshipFieldOperations = (
         ...relationshipCreate(
           entityConfig,
           { ...base, action: 'create', ...sent },
-          link?.asEntity,
+          mutual?.asEntity,
         ),
       );
     }

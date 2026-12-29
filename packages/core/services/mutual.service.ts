@@ -5,13 +5,15 @@ import type { DbUtils } from '../data/DbUtils';
 import { Entity, type EntityRepository } from '../data/Entity';
 import { Mutual, type MutualRepository } from '../data/Mutual';
 import { StandardError, StandardErrorCode } from '../errors/standard-error';
+import { debugLog } from '../helpers/debug';
+import type { EntityConfigs } from '../helpers/entity-config';
 import {
   ignoreEventNotSent,
   type publishEvent as publishEventType,
 } from '../helpers/event';
+import { withLinkDefaults } from '../helpers/stored-defaults';
 import { EVENT } from '../types/event';
 import type { EntityServiceLifeCycle } from './entity-service-lifecycle';
-import type { WriteAccess } from './write-body';
 import { assertSentLinks, linkRules } from './link-data';
 import { refreshNewLinks } from './refresh-new-links';
 import {
@@ -20,11 +22,9 @@ import {
   guardConflict,
   planGuardedChange,
 } from './rule-guard';
-import type { EntityConfigs } from '../helpers/entity-config';
-import { debugLog } from '../helpers/debug';
-import { withLinkDefaults } from '../helpers/stored-defaults';
+import type { WriteAccess } from './write-body';
 
-/** The condition value that marks a link's write as guarded. */
+/** The condition value that marks a mutual's write as guarded. */
 export const LINK_GUARD = ':ruleStamp';
 
 type CreateMutualParams<
@@ -39,7 +39,7 @@ type CreateMutualParams<
   mutualPayload?: Record<string, unknown>;
   access?: WriteAccess;
   options?: {
-    // When set (here, or by the link's `defineLink`), the mutual is also
+    // When set (here, or by the mutual's `defineMutual`), the mutual is also
     // materialized as a real Entity. That entity is always written SYNCHRONOUSLY, in the same
     // DynamoDB transaction as the mutual itself — there is no asynchronous mode. A failure to
     // write the entity therefore rolls the mutual write back too, rather than leaving an edge
@@ -351,8 +351,8 @@ export class MutualService {
       }
     }
 
-    // As entityService.createEntity after its write: the relations of the
-    // entity the link is also stored as.
+    // As entityService.createEntity after its write: the mutual fields of the
+    // entity the mutual is also stored as.
     //
     // The mutual is saved, so MUTUAL_CREATED is sent even when the hook fails
     // (say, a relationship event of the projection wasn't sent). An event that
@@ -399,9 +399,9 @@ export class MutualService {
   };
 
   /**
-   * Checks a change to a link's data. When the link is also stored as an
+   * Checks a change to a mutual's data. When the mutual is also stored as an
    * entity and the change touches that entity's rules, they're checked on the
-   * stored link, and the write must hold only while the link stays as read.
+   * stored mutual, and the write must hold only while the mutual stays as read.
    */
   private checkLinkPatch = async (
     pair: {
@@ -425,7 +425,7 @@ export class MutualService {
       // The rules are checked on the values as sent, not merged deeper.
       throw new StandardError(
         StandardErrorCode.INVALID_MUTUAL,
-        `'maxObjectUpdateLevel' can't be used on a link stored as '${asEntity.name}', which has rules: send the whole value`,
+        `'maxObjectUpdateLevel' can't be used on a mutual stored as '${asEntity.name}', which has rules: send the whole value`,
       );
     }
 
@@ -599,7 +599,7 @@ export class MutualService {
           { ...options, ...guard },
         );
       } catch (err) {
-        // The link changed since it was read, or is gone, which the next read
+        // The mutual changed since it was read, or is gone, which the next read
         // tells.
         if (
           !guard ||
@@ -612,9 +612,9 @@ export class MutualService {
         return write(attempt + 1);
       }
     };
-    // As prepareUpdateMutual: no live link answers MUTUAL_NOT_FOUND, as a
+    // As prepareUpdateMutual: no live mutual answers MUTUAL_NOT_FOUND, as a
     // delete does. Mapped here, not in the repository: the mutual processor
-    // retries a link its eventually consistent read hasn't seen yet.
+    // retries a mutual its eventually consistent read hasn't seen yet.
     const mutual = await write().catch((err) => {
       if (
         err instanceof StandardError &&

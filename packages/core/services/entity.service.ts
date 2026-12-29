@@ -1,4 +1,3 @@
-import type { ServerDraft, ServerPatch } from '../types/transaction';
 import type {
   AnyEntity,
   EntitySchemaMap,
@@ -18,14 +17,15 @@ import {
 } from '../helpers/event';
 import { hasTags } from '../helpers/has-tags';
 import { EVENT } from '../types/event';
+import type { ServerDraft, ServerPatch } from '../types/transaction';
 import { adjustmentLimits, bothConditions } from './adjustment-schema';
-import { assertSentLinks } from './link-data';
 import type { EntityServiceLifeCycle } from './entity-service-lifecycle';
+import { assertSentLinks } from './link-data';
+import { readLinkData } from './mutual.service';
 import {
   resolveAdjustmentCondition,
   resolveUpdateCondition,
 } from './resolve-condition';
-import { readLinkData } from './mutual.service';
 import {
   GUARD_ATTEMPTS,
   guardConflict,
@@ -53,8 +53,8 @@ export class EntityService {
     private publishEvent: typeof publishEventType,
     private entityServiceLifeCycle: EntityServiceLifeCycle,
     private eventUtils: EventUtils,
-    // Reads the links a body's link data depends on. Without it, that data is
-    // only checked when the links are written.
+    // Reads the mutuals a body's mutual data depends on. Without it, that data is
+    // only checked when the mutuals are written.
     private mutualRepository?: MutualRepository,
   ) {}
 
@@ -359,7 +359,7 @@ export class EntityService {
     };
     const create = async () => {
       const created = parseCreate(config, entityPayload, access);
-      // Every link is new, so each needs its whole data.
+      // Every mutual is new, so each needs its whole data.
       await assertSentLinks(
         this.EntityConfig,
         entityType,

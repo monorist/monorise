@@ -12,8 +12,8 @@ import { z } from 'zod';
 import {
   type Entity as EntityType,
   defineEntity,
-  defineLink,
-  relation,
+  defineMutual,
+  mutual,
 } from '../../../base';
 import { setupCommonRoutes } from '../../controllers/setupRoutes';
 import type { EntityConfigs } from '../../helpers/entity-config';
@@ -26,7 +26,7 @@ import {
 import { createApiKeyAuth, parseApiKeys } from '../../middlewares/api-key-auth';
 import { DependencyContainer } from '../../services/DependencyContainer';
 
-// What each way to write an entity or a link accepts, over HTTP and in a
+// What each way to write an entity or a mutual accepts, over HTTP and in a
 // transaction, and the relationship events it sends.
 vi.setConfig({ testTimeout: 20_000 });
 
@@ -36,7 +36,7 @@ const client = createDynamoDbClient();
 const publishEvent = vi.fn(async (_: any) => undefined);
 const type = (name: string) => name as unknown as EntityType;
 
-const seat = defineLink({
+const seat = defineMutual({
   name: 'event-guest',
   between: ['event', 'guest'],
   data: z.object({
@@ -61,9 +61,9 @@ const EntityConfig = {
     },
     serverOnly: ['score'],
     immutable: ['code'],
-    relations: {
-      hostIds: relation('host', { required: true }),
-      guestIds: relation(seat),
+    mutuals: {
+      hostIds: mutual('host', { required: true }),
+      guestIds: mutual(seat),
     },
     rules: {
       endsAfterStart: {
@@ -84,11 +84,11 @@ const EntityConfig = {
     displayName: 'Host',
     fields: { name: z.string().optional() },
   }),
-  // Its relation names the target alone: the link is declared on the event.
+  // Its mutual field names the target alone: the mutual is declared on the event.
   guest: defineEntity('guest', {
     displayName: 'Guest',
     fields: { name: z.string().optional() },
-    relations: { eventIds: relation('event') },
+    mutuals: { eventIds: mutual('event') },
   }),
 } as unknown as EntityConfigs;
 
@@ -212,7 +212,7 @@ const updates = {
 };
 
 describe.each(Object.entries(creates))('a create by %s', (_way, write) => {
-  it('fills in defaults, and sends an event for each relation named', async () => {
+  it('fills in defaults, and sends an event for each mutual field named', async () => {
     const { status } = await write('client', valid);
     expect(status).toBeLessThan(300);
 
@@ -234,16 +234,20 @@ describe.each(Object.entries(creates))('a create by %s', (_way, write) => {
 
   it.each([
     ['lacks a required field', { ...valid, title: undefined }, 'title'],
-    ['lacks a required relation', { ...valid, hostIds: undefined }, 'hostIds'],
+    [
+      'lacks a required mutual field',
+      { ...valid, hostIds: undefined },
+      'hostIds',
+    ],
     ['has a field that is not declared', { ...valid, colour: 'red' }, null],
     ['breaks a rule', { ...valid, endsAt: '2025-01-01' }, 'endsAt'],
     [
-      'sends link data the link refuses',
+      'sends mutual data the mutual refuses',
       { ...valid, guestIds: [{ id: 'g1', data: { table: 'x' } }] },
       'guestIds',
     ],
     [
-      'lacks link data the link requires',
+      'lacks mutual data the mutual requires',
       { ...valid, guestIds: ['g1'] },
       'guestIds',
     ],
@@ -269,7 +273,7 @@ describe.each(Object.entries(creates))('a create by %s', (_way, write) => {
 });
 
 describe.each(Object.entries(updates))('an update by %s', (_way, write) => {
-  it('writes only what it names, and sends no event for a relation left out', async () => {
+  it('writes only what it names, and sends no event for a mutual field left out', async () => {
     const id = await create({ status: 'live' });
     const { status } = await write('client', id, { title: 'Ball' });
     expect(status).toBe(200);
@@ -278,7 +282,7 @@ describe.each(Object.entries(updates))('an update by %s', (_way, write) => {
     expect(relationEvents()).toEqual([]);
   });
 
-  it('sends an event for a relation it names, its links’ data apart', async () => {
+  it('sends an event for a mutual field it names, its mutuals’ data apart', async () => {
     const id = await create();
     const { status } = await write('client', id, {
       hostIds: ['h1'],
@@ -296,7 +300,7 @@ describe.each(Object.entries(updates))('an update by %s', (_way, write) => {
     expect(await read(id)).not.toHaveProperty('guestIds');
   });
 
-  it('refuses a new link without the data it needs, and writes nothing', async () => {
+  it('refuses a new mutual without the data it needs, and writes nothing', async () => {
     const id = await create();
     const before = await read(id);
     const { status } = await write('client', id, { guestIds: ['g1'] });
@@ -305,7 +309,7 @@ describe.each(Object.entries(updates))('an update by %s', (_way, write) => {
     expect(relationEvents()).toEqual([]);
   });
 
-  it('sends an event for an empty list, which removes the links', async () => {
+  it('sends an event for an empty list, which removes the mutuals', async () => {
     const id = await create();
     expect((await write('client', id, { guestIds: [] })).status).toBe(200);
     expect(relationEvents()).toMatchObject([
@@ -315,13 +319,13 @@ describe.each(Object.entries(updates))('an update by %s', (_way, write) => {
 
   it.each([
     ['has a field of the wrong type', { title: 1 }],
-    ['has a relation of the wrong type', { hostIds: 'h1' }],
+    ['has a mutual field of the wrong type', { hostIds: 'h1' }],
     ['has a nested object that is not whole', { venue: { name: 'Hall' } }],
     ['has a field that is not declared', { colour: 'red' }],
     ['breaks a rule with a stored field', { endsAt: '2025-01-01' }],
     ['breaks a rule with the other field', { startsAt: '2027-01-01' }],
     [
-      'sends link data the link refuses',
+      'sends mutual data the mutual refuses',
       { guestIds: [{ id: 'g1', data: { table: 'x' } }] },
     ],
   ])('is refused when it %s, and writes nothing', async (_what, body) => {
@@ -421,7 +425,7 @@ describe('an entity stored before a field was added', () => {
   });
 });
 
-describe('a link written directly', () => {
+describe('a mutual written directly', () => {
   const link = (from: 'event' | 'guest') => {
     const to = from === 'event' ? 'guest' : 'event';
     return async (method: string, body: object) => {
@@ -439,7 +443,7 @@ describe('a link written directly', () => {
     };
   };
 
-  // Either type can come first, though only the event declares the link.
+  // Either type can come first, though only the event declares the mutual.
   it.each(['event', 'guest'] as const)(
     'has its data checked from the %s',
     async (from) => {
@@ -461,14 +465,14 @@ describe('a link written directly', () => {
     },
   );
 
-  it('checks data sent through a relation that names its target alone', async () => {
+  it('checks data sent through a mutual field that names its target alone', async () => {
     const { status } = await send('server', 'POST', '/entity/guest', {
       eventIds: [{ id: 'e1', data: { table: 'x' } }],
     });
     expect(status).toBe(400);
   });
 
-  it('takes any data for a pair with no link declared', async () => {
+  it('takes any data for a pair with no mutual declared', async () => {
     const id = await create();
     await send('server', 'PUT', '/entity/host/h', { name: 'H' });
     const { status } = await send(

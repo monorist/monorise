@@ -1,4 +1,4 @@
-import type { AnyEntity, Relation } from '@monorise/base';
+import type { AnyEntity, MutualField } from '@monorise/base';
 import { linkFields } from './link-fields';
 
 type ApiKeyTypeEntity = { name: string; enumKey: string; config: AnyEntity };
@@ -6,7 +6,7 @@ type ApiKeyTypeEntity = { name: string; enumKey: string; config: AnyEntity };
 type Direction = { from: string; to: string; owner: string; field: string };
 
 /**
- * Both directions of every pair with a link, and a relation that names it:
+ * Both directions of every pair with a mutual, and a mutual field that names it:
  * one on either side covers both.
  */
 const linkDirections = (entities: ApiKeyTypeEntity[]): Direction[] => {
@@ -17,8 +17,8 @@ const linkDirections = (entities: ApiKeyTypeEntity[]): Direction[] => {
     if (!directions.has(key)) directions.set(key, direction);
   };
   for (const { name, config } of entities) {
-    for (const [field, { target, link }] of Object.entries(
-      config.relations as Record<string, Relation>,
+    for (const [field, { target, mutual: link }] of Object.entries(
+      config.mutuals as Record<string, MutualField>,
     )) {
       if (!link || !known.has(target)) continue;
       add({ from: name, to: target, owner: name, field });
@@ -31,13 +31,13 @@ const linkDirections = (entities: ApiKeyTypeEntity[]): Direction[] => {
 /** An interface's body with one entry per direction, grouped by its start. */
 const directionEntries = (
   entities: ApiKeyTypeEntity[],
-  typeOf: (relation: Relation, direction: Direction) => string,
+  typeOf: (relation: MutualField, direction: Direction) => string,
 ): string => {
   const byName = new Map(entities.map((entity) => [entity.name, entity]));
   const groups = new Map<string, string[]>();
   for (const direction of linkDirections(entities)) {
     const { from, to, owner, field } = direction;
-    const relation = byName.get(owner)?.config.relations[field] as Relation;
+    const relation = byName.get(owner)?.config.mutuals[field] as MutualField;
     const lines = groups.get(from) ?? [];
     lines.push(
       `      [Entity.${byName.get(to)?.enumKey}]: ${typeOf(relation, direction)};`,
@@ -53,7 +53,7 @@ const directionEntries = (
 };
 
 /**
- * Declares the data of each direction's link on EntityLinkMap, so reads of a
+ * Declares the data of each direction's mutual on EntityMutualMap, so reads of a
  * relationship are typed. `variableOf` names an entity's config in the
  * generated file.
  */
@@ -62,11 +62,11 @@ export function linkDataDeclarations(
   variableOf: (entity: string) => string,
 ): string {
   return `
-  export interface EntityLinkMap {
-    ${directionEntries(entities, ({ link }, { owner, field }) =>
+  export interface EntityMutualMap {
+    ${directionEntries(entities, ({ mutual: link }, { owner, field }) =>
       link?.asEntity
         ? `EntityData<typeof ${variableOf(link.asEntity)}>`
-        : `RelationData<(typeof ${variableOf(owner)})['relations'][${JSON.stringify(field)}]>`,
+        : `MutualFieldData<(typeof ${variableOf(owner)})['mutuals'][${JSON.stringify(field)}]>`,
     )}
   }`;
 }
@@ -93,7 +93,7 @@ export function apiKeyTypeDeclarations(entities: ApiKeyTypeEntity[]): string {
       `[Entity.${enumKey}]: ${literalUnion(Object.keys(config.tags))};`,
   );
 
-  const mutualEntries = directionEntries(entities, ({ link }) =>
+  const mutualEntries = directionEntries(entities, ({ mutual: link }) =>
     literalUnion(link ? Object.keys(linkFields(link, configs)) : []),
   );
 

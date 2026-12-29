@@ -5,17 +5,17 @@ import { type ProxyEntityConfig, parseOperations } from '../operations';
 
 const entityConfig: ProxyEntityConfig = {
   learner: {
-    relations: {
+    mutuals: {
       courseIds: { target: 'course' },
       cohortIds: { target: 'cohort' },
       // Creating learner→group also creates a membership entity.
-      groupIds: { target: 'group', link: { asEntity: 'membership' } },
+      groupIds: { target: 'group', mutual: { asEntity: 'membership' } },
       // The same type again, with its own asEntity.
-      ledGroupIds: { target: 'group', link: { asEntity: 'leadership' } },
+      ledGroupIds: { target: 'group', mutual: { asEntity: 'leadership' } },
       mentor: { target: 'mentor' },
     },
   },
-  membership: { relations: { badgeIds: { target: 'badge' } } },
+  membership: { mutuals: { badgeIds: { target: 'badge' } } },
 };
 
 const parse = (method: string, url: string, body?: unknown) => {
@@ -428,7 +428,7 @@ describe('parseOperations: relationship fields', () => {
       { ...create, entityId: 'c1' },
       { ...create, entityId: 'c2', payload: { role: 'lead' } },
     ]);
-    // A relation that takes one ID.
+    // A mutual field that takes one ID.
     for (const mentor of ['m1', { id: 'm1' }]) {
       expect(
         operations('POST', '/entity/learner', { mentor }).slice(1),
@@ -446,7 +446,7 @@ describe('parseOperations: relationship fields', () => {
     ]);
   });
 
-  it('names the update of a kept link that data sent with an ID makes', () => {
+  it('names the update of a kept mutual that data sent with an ID makes', () => {
     for (const method of ['PATCH', 'PUT'] as const) {
       expect(
         operations(method, '/entity/learner/l1', {

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import type { AnyEntity, Link, Relation } from '@monorise/base';
+import type { AnyEntity, MutualDefinition, MutualField } from '@monorise/base';
 import { linkFields } from './link-fields';
 
 // The parts of a zod schema read here.
@@ -62,7 +62,7 @@ export type AnalyticsManifest = {
 export type AnalyticsConfig = AnyEntity;
 
 /**
- * What tells a dataset from the others: an entity and the link that makes it,
+ * What tells a dataset from the others: an entity and the mutual that makes it,
  * through `asEntity`, can share a name.
  */
 const keyOf = ({
@@ -307,7 +307,7 @@ export function createAnalyticsManifest(
   const datasets: AnalyticsDataset[] = [];
   const unnamedMutuals = new Set<string>();
   const identifiers = new Map<string, string>();
-  const links = new Set<Link>();
+  const links = new Set<MutualDefinition>();
   const entities = Object.fromEntries(
     configs.map((config) => [config.name, config]),
   );
@@ -375,8 +375,8 @@ export function createAnalyticsManifest(
 
   for (const config of configs) {
     addDataset('entity', config.name, config.fields);
-    for (const { target, link } of Object.values(
-      config.relations as Record<string, Relation>,
+    for (const { target, mutual: link } of Object.values(
+      config.mutuals as Record<string, MutualField>,
     )) {
       if (!link) {
         unnamedMutuals.add(`${config.name}.${target}`);

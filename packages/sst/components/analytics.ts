@@ -451,7 +451,7 @@ export class Analytics {
     const rawTables: aws.glue.CatalogTable[] = [];
     for (const dataset of datasets) {
       const rawTable = `${dataset.historyTable}_raw`;
-      // A link can share the name of the entity it's stored as, so its table
+      // A mutual can share the name of the entity it's stored as, so its table
       // has a resource name of its own, whether or not one does now: a name
       // that changed later would replace the table. Before, it was named as an
       // entity's is, which the alias finds, unless an entity has that name.

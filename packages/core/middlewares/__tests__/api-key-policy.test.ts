@@ -6,8 +6,8 @@ import {
   compileApiKeyPolicy,
   defineApiKeyPolicies,
   defineEntity,
-  defineLink,
-  relation,
+  defineMutual,
+  mutual,
   validateApiKeyPolicies,
 } from '../../../base';
 import { apiKeyAuth, fingerprintApiKey } from '../api-key-auth';
@@ -21,13 +21,13 @@ const enrollment = defineEntity('enrollment', {
   },
 });
 
-const learnerCourse = defineLink({
+const learnerCourse = defineMutual({
   name: 'learner-course',
   between: ['learner', 'course'],
   data: z.object({ role: z.string(), appliedAt: z.string() }),
 });
 
-const learnerEnrollment = defineLink({
+const learnerEnrollment = defineMutual({
   name: 'learner-cohort',
   between: ['learner', 'cohort'],
   asEntity: 'enrollment',
@@ -40,9 +40,9 @@ const entityConfig = {
       displayName: z.string(),
       email: z.string().optional(),
     },
-    relations: {
-      courseIds: relation(learnerCourse),
-      cohortIds: relation(learnerEnrollment),
+    mutuals: {
+      courseIds: mutual(learnerCourse),
+      cohortIds: mutual(learnerEnrollment),
     },
     tags: {
       region: () => [],
@@ -67,8 +67,8 @@ const entityConfig = {
     fields: {
       name: z.string().optional(),
     },
-    relations: {
-      organisationIds: relation('organisation', { required: true }),
+    mutuals: {
+      organisationIds: mutual('organisation', { required: true }),
     },
   }),
   cohort: defineEntity('cohort', {
@@ -399,9 +399,9 @@ describe('validateApiKeyPolicies', () => {
       "must be '*' or an array of field names",
     ],
     [
-      'a relation in an entity list',
+      'a mutual field in an entity list',
       { p: { entities: { learner: { update: ['courseIds'] } } } },
-      "'courseIds' is a relation",
+      "'courseIds' is a mutual field",
     ],
     [
       'a system field outside create or write',
@@ -498,7 +498,7 @@ describe('validateApiKeyPolicies', () => {
     ).toEqual([]);
   });
 
-  it('requires create on the direction of a required relation', () => {
+  it('requires create on the direction of a required mutual field', () => {
     const errors = validate({
       p: {
         entities: { project: { create: '*' }, organisation: 'read' },
@@ -506,7 +506,7 @@ describe('validateApiKeyPolicies', () => {
     });
 
     expect(errors).toEqual([
-      "policy 'p'.entities.project: create needs create on project→organisation, because relation 'organisationIds' is required",
+      "policy 'p'.entities.project: create needs create on project→organisation, because mutual field 'organisationIds' is required",
     ]);
     expect(
       validate({
@@ -751,8 +751,8 @@ describe('apiKeyAuth', () => {
   });
 });
 
-describe('validateApiKeyPolicies, on links stored as entities', () => {
-  const link = defineLink({
+describe('validateApiKeyPolicies, on mutuals stored as entities', () => {
+  const link = defineMutual({
     name: 'learner-cohort',
     between: ['learner', 'cohort'],
     asEntity: 'enrollment',
@@ -760,7 +760,7 @@ describe('validateApiKeyPolicies, on links stored as entities', () => {
   const configs = {
     learner: defineEntity('learner', {
       fields: {},
-      relations: { cohortIds: relation(link) },
+      mutuals: { cohortIds: mutual(link) },
     }),
     cohort: defineEntity('cohort', { fields: {} }),
     enrollment: defineEntity('enrollment', {

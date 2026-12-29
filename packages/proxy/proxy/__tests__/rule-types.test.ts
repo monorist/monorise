@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 // augmentation of @monorise/base, then rules. Each `@ts-expect-error` line
 // must fail to compile, and everything else must compile, or the test fails.
 const rulesFile = `
-import { defineEntity, relation, Entity } from '@monorise/base';
+import { defineEntity, mutual, Entity } from '@monorise/base';
 import * as z from 'zod';
 import {
   type EntityOperation,
@@ -100,7 +100,7 @@ const config = {
     [Entity.LEARNER]: defineEntity('learner', {
       displayName: 'Learner',
       fields: { name: z.string().optional() },
-      relations: { courseIds: relation('course') },
+      mutuals: { courseIds: mutual('course') },
     }),
   },
   AllowedEntityTypes: [Entity.LEARNER],

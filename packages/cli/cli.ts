@@ -186,8 +186,8 @@ async function runInitCommand(rootPath?: string) {
     readTemplate('api-keys.ts'),
   );
 
-  // Step 8: Create shared link (referenced by both User and Team)
-  console.log('🔗 Creating the team-membership link...');
+  // Step 8: Create shared mutual (referenced by both User and Team)
+  console.log('🔗 Creating the team-membership mutual...');
   fs.writeFileSync(
     path.join(projectRoot, 'monorise', 'mutuals', 'team-membership.ts'),
     readTemplate('team-membership.mutual.ts'),

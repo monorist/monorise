@@ -1,17 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  type Relation,
+  type MutualField,
   defineEntity,
-  defineLink,
-  relation,
+  defineMutual,
+  mutual,
 } from '@monorise/base';
 import * as z from 'zod';
 import { apiKeyTypeDeclarations } from './api-key-types';
 
 const config = (
   name: string,
-  relations: Record<string, Relation> = {},
+  relations: Record<string, MutualField> = {},
   tags: Record<string, () => []> = {},
 ): Parameters<typeof apiKeyTypeDeclarations>[0][number] => ({
   name,
@@ -19,7 +19,7 @@ const config = (
   config: defineEntity(name, {
     displayName: name,
     fields: {},
-    relations,
+    mutuals: relations,
     tags,
   }),
 });
@@ -37,16 +37,16 @@ test('apiKeyTypeDeclarations declares tag names, and never for an entity without
 });
 
 test('apiKeyTypeDeclarations declares mutualData fields for both directions of a configured pair', () => {
-  const enrollment = defineLink({
+  const enrollment = defineMutual({
     name: 'enrollment',
     between: ['learner', 'course'],
     data: z.object({ role: z.string(), appliedAt: z.string() }),
   });
   const declarations = apiKeyTypeDeclarations([
     config('learner', {
-      courseIds: relation(enrollment),
-      // A plain relation has no data.
-      organisationIds: relation('organisation'),
+      courseIds: mutual(enrollment),
+      // A plain mutual field has no data.
+      organisationIds: mutual('organisation'),
     }),
     config('course'),
     config('organisation'),
@@ -62,8 +62,8 @@ test('apiKeyTypeDeclarations declares mutualData fields for both directions of a
 test('apiKeyTypeDeclarations skips a relationship to an entity that has no config', () => {
   const declarations = apiKeyTypeDeclarations([
     config('learner', {
-      ghostIds: relation(
-        defineLink({
+      ghostIds: mutual(
+        defineMutual({
           name: 'haunting',
           between: ['learner', 'ghost'],
           data: z.object({ x: z.string() }),

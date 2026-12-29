@@ -1,8 +1,8 @@
 import {
   type AnyEntity,
   type Entity as EntityType,
-  type Relation,
-  linkSchemas,
+  type MutualField,
+  mutualSchemas,
 } from '@monorise/base';
 import * as z from 'zod';
 import {
@@ -23,30 +23,30 @@ import {
 type Data = Record<string, unknown>;
 
 export type LinkRules = {
-  /** The type each link is also stored as an entity of, if any. */
+  /** The type each mutual is also stored as an entity of, if any. */
   asEntity?: AnyEntity;
   /**
-   * Parses a new link's data, defaults filled in. `relations` are those of
+   * Parses a new mutual's data, defaults filled in. `mutuals` are those of
    * the entity it's also stored as.
    */
   parseNew: (
     data: unknown,
     access: WriteAccess,
   ) => { data: Data; relations: Data };
-  /** Whether a link's data can have this key. */
+  /** Whether a mutual's data can have this key. */
   declares: (key: string) => boolean;
-  /** Parses a change to a link's data: only the keys it names. */
+  /** Parses a change to a mutual's data: only the keys it names. */
   parsePatch: (data: unknown, access: WriteAccess) => Data;
 };
 
 const anyData = z.record(z.string(), z.unknown());
 
 /**
- * How the data of the links between two types is checked. `asEntity` is the
- * type the caller asks to store the link as, which must be the one in the
- * pair's `defineLink`: later changes to the link are checked by that alone.
+ * How the data of the mutuals between two types is checked. `asEntity` is the
+ * type the caller asks to store the mutual as, which must be the one in the
+ * pair's `defineMutual`: later changes to the mutual are checked by that alone.
  *
- * Two types with no `defineLink` between them take any data, unchecked.
+ * Two types with no `defineMutual` between them take any data, unchecked.
  */
 export const linkRules = (
   configs: EntityConfigs,
@@ -60,7 +60,7 @@ export const linkRules = (
       {
         code: 'custom',
         path: ['asEntity'],
-        message: `The link between '${a}' and '${b}' isn't stored as '${asEntity}'. Set 'asEntity' in a defineLink between them`,
+        message: `The mutual between '${a}' and '${b}' isn't stored as '${asEntity}'. Set 'asEntity' in a defineMutual between them`,
         input: asEntity,
       },
     ]);
@@ -79,7 +79,7 @@ export const linkRules = (
             {
               code: 'custom',
               path: [relation],
-              message: `'${relation}' can't be changed through the link`,
+              message: `'${relation}' can't be changed through the mutual`,
               input: data,
             },
           ]);
@@ -95,7 +95,7 @@ export const linkRules = (
       parsePatch: (data) => anyData.parse(data),
     };
   }
-  const { create, update } = linkSchemas(link);
+  const { create, update } = mutualSchemas(link);
   return {
     declares: (key) => Object.hasOwn(create.shape, key),
     parseNew: (data) => ({
@@ -107,11 +107,11 @@ export const linkRules = (
 };
 
 /**
- * The data a relation gives a link, before it's parsed. What the relation's
+ * The data a mutual field gives a mutual, before it's parsed. What the mutual field's
  * config sets wins over what the body sent.
  */
 export const relationLinkData = (
-  relation: Relation,
+  relation: MutualField,
   link: {
     id: string;
     ids: string[];
@@ -126,7 +126,7 @@ export const relationLinkData = (
     : { ...link.sent, ...(data as Data | undefined) };
 };
 
-/** The `immutable` fields a client sent for a kept link with another value. */
+/** The `immutable` fields a client sent for a kept mutual with another value. */
 export const immutableIssues = (
   asEntity: AnyEntity,
   sent: Data,
@@ -143,12 +143,12 @@ export const immutableIssues = (
 };
 
 /**
- * Checks the link data a body sends with its relations, so that bad data is
- * refused with the request. The links themselves are written after it, by the
+ * Checks the mutual data a body sends with its mutual fields, so that bad data is
+ * refused with the request. The mutuals themselves are written after it, by the
  * relationship processor, where a refusal would reach no one.
  *
  * `readLink` gives the stored data of the entity's link to another, if there
- * is one. An update calls it for a link whose data is only valid for a kept
+ * is one. An update calls it for a mutual whose data is only valid for a kept
  * one, and for one that's also stored as an entity, whose config has a say.
  */
 export const assertSentLinks = async (
@@ -160,13 +160,17 @@ export const assertSentLinks = async (
   readLink?: (target: string, id: string) => Promise<Data | undefined>,
 ): Promise<void> => {
   const issues: z.core.$ZodIssue[] = [];
-  const checkLink = async (field: string, relation: Relation, id: string) => {
+  const checkLink = async (
+    field: string,
+    relation: MutualField,
+    id: string,
+  ) => {
     const rules = linkRules(configs, entityType, relation.target);
     const { ids, sent } = linksIn(relations[field]);
     const own = sent[id];
     if (own) rules.parsePatch(own, access);
 
-    // What a function makes of the link is only known when it's written.
+    // What a function makes of the mutual is only known when it's written.
     const data =
       typeof relation.data === 'function'
         ? undefined

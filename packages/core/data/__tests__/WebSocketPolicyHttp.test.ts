@@ -10,11 +10,7 @@ import {
   vi,
 } from 'vitest';
 import { z } from 'zod';
-import {
-  type Entity as EntityType,
-  defineEntity,
-  relation,
-} from '../../../base';
+import { type Entity as EntityType, defineEntity, mutual } from '../../../base';
 import { setupCommonRoutes } from '../../controllers/setupRoutes';
 import type { EntityConfigs } from '../../helpers/entity-config';
 import {
@@ -64,9 +60,7 @@ const entity = (name: string, linkedTo: string[] = []) =>
   defineEntity(name, {
     displayName: name,
     fields: { name: z.string().optional(), secret: z.string().optional() },
-    relations: Object.fromEntries(
-      linkedTo.map((to) => [`${to}Ids`, relation(to)]),
-    ),
+    mutuals: Object.fromEntries(linkedTo.map((to) => [`${to}Ids`, mutual(to)])),
   });
 
 const createContainer = (policies: object) => {

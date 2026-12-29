@@ -116,7 +116,7 @@ monorise/configs/
 
 ## Prefer direct mutuals over tree processors
 
-If you know the relationship at creation time, add a direct relation instead of using a tree processor. Direct mutuals are cheaper (no write amplification) and simpler to reason about. See [Trees](/concepts/trees) for details.
+If you know the relationship at creation time, add a direct mutual field instead of using a tree processor. Direct mutuals are cheaper (no write amplification) and simpler to reason about. See [Trees](/concepts/trees) for details.
 
 ## Use tags for access patterns, not data storage
 

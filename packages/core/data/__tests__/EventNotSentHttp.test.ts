@@ -9,11 +9,7 @@ import {
   vi,
 } from 'vitest';
 import { z } from 'zod';
-import {
-  type Entity as EntityType,
-  defineEntity,
-  relation,
-} from '../../../base';
+import { type Entity as EntityType, defineEntity, mutual } from '../../../base';
 import { setupCommonRoutes } from '../../controllers/setupRoutes';
 import { StandardError, StandardErrorCode } from '../../errors/standard-error';
 import type { EntityConfigs } from '../../helpers/entity-config';
@@ -46,8 +42,8 @@ const EntityConfig = {
       name: z.string().optional(),
       points: z.number().optional(),
     },
-    relations: {
-      courseIds: relation('course'),
+    mutuals: {
+      courseIds: mutual('course'),
     },
   }),
   [COURSE]: defineEntity('course', {

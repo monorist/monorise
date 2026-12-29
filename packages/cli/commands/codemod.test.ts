@@ -48,6 +48,12 @@ test('codemod leaves files git could not restore alone unless forced', async () 
     git('add', '.');
     const forced = await runCodemodCommand([], root, { force: true });
     assert.deepEqual(forced.changed, ['user.ts']);
+
+    // As a pattern, this name would match the committed `user.ts`.
+    git('-c', 'commit.gpgsign=false', 'commit', '-am', 'y');
+    fs.writeFileSync(path.join(root, '.gitignore'), '\\[u\\]ser.ts');
+    fs.writeFileSync(path.join(root, '[u]ser.ts'), config);
+    await assert.rejects(runCodemodCommand([], root), /\[u\]ser\.ts/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

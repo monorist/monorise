@@ -3,7 +3,7 @@ import {
   DraftEntity,
   Entity,
   EntityCreateMap,
-  EntityLinkMap,
+  EntityMutualMap,
   EntityPatch,
   EntitySchemaMap,
   EntityUpdateMap,
@@ -76,7 +76,7 @@ import type {
 export {
   Entity,
   EntityCreateMap,
-  EntityLinkMap,
+  EntityMutualMap,
   EntityPatch,
   EntitySchemaMap,
   EntityUpdateMap,

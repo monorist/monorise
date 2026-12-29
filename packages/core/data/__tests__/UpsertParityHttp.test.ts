@@ -10,7 +10,7 @@ import {
   vi,
 } from 'vitest';
 import { z } from 'zod';
-import { defineEntity, relation } from '../../../base';
+import { defineEntity, mutual } from '../../../base';
 import type { Entity as EntityType } from '../../../base';
 import { setupCommonRoutes } from '../../controllers/setupRoutes';
 import type { EntityConfigs } from '../../helpers/entity-config';
@@ -72,8 +72,8 @@ const EntityConfig = {
       title: z.string(),
       priority: z.number().optional(),
     },
-    relations: {
-      projectIds: relation('project', { required: true }),
+    mutuals: {
+      projectIds: mutual('project', { required: true }),
     },
     rules: {
       priorityCap: {
@@ -227,7 +227,6 @@ describe('upsert over HTTP, as create and update', () => {
         details: { fieldErrors: { priority: ['priority is above 5'] } },
       });
     });
-
   });
 
   describe('the fields of a type', () => {
@@ -289,7 +288,7 @@ describe('upsert over HTTP, as create and update', () => {
       });
     });
 
-    it("requires the ones a create does on insert", async () => {
+    it('requires the ones a create does on insert', async () => {
       const path = `/entity/${FORM}/f-required`;
       const missing = await send('PUT', path, { title: 'Intake' });
       expect(missing.status).toBe(400);

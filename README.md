@@ -160,7 +160,7 @@ my-app/
 │   ├── user.ts                      # Starter entity — has a Team mutual
 │   └── team.ts                      # Starter entity — has a User mutual
 ├── monorise/mutuals/
-│   └── team-membership.ts           # defineLink, shared by both sides
+│   └── team-membership.ts           # defineMutual, shared by both sides
 ├── monorise/api-keys.ts             # API key policies: narrow the default key here
 ├── sst.config.ts                    # SST + Monorise configured
 └── .monorise/                       # Generated types (config.ts + index.ts)
@@ -273,7 +273,7 @@ flowchart LR
 ```mermaid
 flowchart TB
   subgraph Build["Build-time"]
-    Config["Entity configs (zod + relations/tags/trees)"]
+    Config["Entity configs (zod + mutual fields/tags/trees)"]
     Cli["monorise CLI (dev/build)"]
     Handle[".monorise/handle.ts"]
     Config --> Cli --> Handle

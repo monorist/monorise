@@ -56,7 +56,7 @@ export type TransactionCreateMutual<
   byEntityId: string;
   entityType: T;
   entityId: string;
-  // The mutual's own data, validated against the pair's link's data —
+  // The mutual's own data, validated against the pair's mutual's data —
   // the same body a standalone POST /mutual/... takes.
   payload?: Record<string, unknown>;
 };
@@ -71,7 +71,7 @@ export type TransactionUpdateMutual<
   entityType: T;
   entityId: string;
   // A patch of the mutual's own data, validated against the pair's
-  // link's data — the same body a standalone PATCH /mutual/... takes.
+  // mutual's data — the same body a standalone PATCH /mutual/... takes.
   payload: Record<string, unknown>;
 };
 

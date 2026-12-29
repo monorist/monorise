@@ -1,10 +1,10 @@
-import { defineLink } from 'monorise/base';
+import { defineMutual } from 'monorise/base';
 import * as z from 'zod';
 
-// A link between `user` and `team`, holding the member's role on that team.
+// A mutual between `user` and `team`, holding the member's role on that team.
 // Defined once here, then used by both entities (see monorise/configs/user.ts
 // and monorise/configs/team.ts), so both sides share its data.
-export default defineLink({
+export default defineMutual({
   name: 'team-membership',
   between: ['user', 'team'],
   data: z.object({

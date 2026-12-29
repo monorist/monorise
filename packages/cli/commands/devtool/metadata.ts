@@ -1,4 +1,4 @@
-import type { AnyEntity, Relation } from '@monorise/base';
+import type { AnyEntity, MutualField } from '@monorise/base';
 import { linkFields } from '../utils/link-fields';
 
 type ZodLike = {
@@ -346,10 +346,10 @@ function templateFor(shape: Record<string, ZodLike>) {
   );
 }
 
-// A relation as a create body has it: IDs, or an ID when it takes one.
+// A mutual field as a create body has it: IDs, or an ID when it takes one.
 const relationField = (
   name: string,
-  { one, required }: Relation,
+  { one, required }: MutualField,
 ): DevtoolField => ({
   name,
   type: one ? 'string' : 'string[]',
@@ -360,13 +360,13 @@ const relationField = (
   timestamp: false,
 });
 
-/** `entities`: every config, by name, for the links stored as one of them. */
+/** `entities`: every config, by name, for the mutuals stored as one of them. */
 export function entityMetadata(
   config: AnyEntity,
   entities: Record<string, AnyEntity> = {},
 ): DevtoolEntity {
   const shape = config.fields as Record<string, ZodLike>;
-  const relations = config.relations as Record<string, Relation>;
+  const relations = config.mutuals as Record<string, MutualField>;
   const uniqueFields = config.unique.map(String);
   const relationFields = Object.entries(relations).map(([name, relation]) =>
     relationField(name, relation),
@@ -387,7 +387,7 @@ export function entityMetadata(
     String(field),
   );
   const mutuals = Object.entries(relations).map(([field, relation]) => {
-    const { target, link } = relation;
+    const { target, mutual: link } = relation;
     const dataShape = (link ? linkFields(link, entities) : {}) as Record<
       string,
       ZodLike

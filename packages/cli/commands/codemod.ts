@@ -28,12 +28,17 @@ const sourceFiles = (target: string): string[] => {
 /** Of `files`, those git couldn't restore: changed, ignored or not in it. */
 const unrecoverable = (files: string[]): string[] =>
   files.filter((file) => {
+    // Literal, or a name such as `[ab].ts` would match other files.
     const git = (...args: string[]) =>
-      execFileSync('git', [...args, '--', path.basename(file)], {
-        cwd: path.dirname(file),
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'ignore'],
-      }).trim();
+      execFileSync(
+        'git',
+        ['--literal-pathspecs', ...args, '--', path.basename(file)],
+        {
+          cwd: path.dirname(file),
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'ignore'],
+        },
+      ).trim();
     try {
       return !git('ls-files') || !!git('status', '--porcelain');
     } catch {

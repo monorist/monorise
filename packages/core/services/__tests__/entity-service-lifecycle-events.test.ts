@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { defineEntity, relation } from '../../../base';
+import { defineEntity, mutual } from '../../../base';
 import type { Entity as EntityType } from '../../../base';
 import { StandardError, StandardErrorCode } from '../../errors/standard-error';
 import { EntityServiceLifeCycle } from '../entity-service-lifecycle';
@@ -24,8 +24,8 @@ const EntityConfig = {
     fields: {
       title: z.string().optional(),
     },
-    relations: {
-      topicIds: relation('topic'),
+    mutuals: {
+      topicIds: mutual('topic'),
     },
   }),
 };

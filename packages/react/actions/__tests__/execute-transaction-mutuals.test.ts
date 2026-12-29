@@ -31,12 +31,12 @@ const entityConfig = {
   user: {
     name: 'user',
     displayName: 'User',
-    relations: { teamIds: { target: TEAM } },
+    mutuals: { teamIds: { target: TEAM } },
   },
   team: {
     name: 'team',
     displayName: 'Team',
-    relations: { userIds: { target: USER } },
+    mutuals: { userIds: { target: USER } },
   },
 } as never;
 
@@ -617,8 +617,8 @@ describe('executeTransaction mutual request keys', () => {
   });
 });
 
-describe('createEntity with data sent for a link', () => {
-  it('shows the data on the new link until the server copy arrives', async () => {
+describe('createEntity with data sent for a mutual', () => {
+  it('shows the data on the new mutual until the server copy arrives', async () => {
     const harness = makeHarness();
     seed(harness, { 'user/u1/team': list(), 'user/u2/team': list() });
     harness.entityService.createEntity.mockResolvedValue({

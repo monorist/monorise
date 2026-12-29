@@ -1,8 +1,8 @@
 import type {
   AnyEntity,
   Entity as EntityType,
-  Link,
-  Relation,
+  MutualDefinition,
+  MutualField,
 } from '@monorise/base';
 
 /** The project's entities, by name. */
@@ -20,31 +20,32 @@ export const entityConfigOf = (
 
 export const relationsOf = (
   entity: AnyEntity | undefined,
-): Record<string, Relation> =>
-  (entity?.relations ?? {}) as Record<string, Relation>;
+): Record<string, MutualField> =>
+  (entity?.mutuals ?? {}) as Record<string, MutualField>;
 
-/** The key and relation through which `from` links to `to`, if it has one. */
+/** The key and mutual field through which `from` links to `to`, if it has one. */
 export const relationTo = (
   configs: EntityConfigs,
   from: EntityType | string,
   to: EntityType | string,
-): [string, Relation] | undefined =>
+): [string, MutualField] | undefined =>
   Object.entries(relationsOf(entityConfigOf(configs, from))).find(
     ([, { target }]) => target === to,
   );
 
 /**
- * The link between two types, when it carries data or is stored as an entity.
- * Either side's relation can name it, and a pair has one at most.
+ * The mutual between two types, when it carries data or is stored as an entity.
+ * Either side's mutual field can name it, and a pair has one at most.
  */
 export const linkBetween = (
   configs: EntityConfigs,
   a: EntityType | string,
   b: EntityType | string,
-): Link | undefined =>
-  relationTo(configs, a, b)?.[1].link ?? relationTo(configs, b, a)?.[1].link;
+): MutualDefinition | undefined =>
+  relationTo(configs, a, b)?.[1].mutual ??
+  relationTo(configs, b, a)?.[1].mutual;
 
-/** A body's fields, apart from its relations. */
+/** A body's fields, apart from its mutual fields. */
 export const splitBody = (
   entity: AnyEntity,
   body: Record<string, unknown>,
@@ -60,13 +61,13 @@ export const splitBody = (
 };
 
 /**
- * A relation's value in a body, as the IDs it names and the link data sent
- * with them. `null` is a `one` relation with no link.
+ * A mutual field's value in a body, as the IDs it names and the mutual data sent
+ * with them. `null` is a `one` mutual field with no mutual.
  */
 export const linksIn = (
   value: unknown,
 ): { ids: string[]; sent: Record<string, Record<string, unknown>> } => {
-  // Also given bodies not parsed yet: anything that isn't a link is left out.
+  // Also given bodies not parsed yet: anything that isn't a mutual is left out.
   const items = (Array.isArray(value) ? value : [value]).filter(
     (item): item is string | { id: string; data?: Record<string, unknown> } =>
       typeof item === 'string' || typeof item?.id === 'string',

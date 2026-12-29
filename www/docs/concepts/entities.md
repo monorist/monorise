@@ -15,7 +15,7 @@ If you're modeling a bookstore, you might define entities such as:
 Define each entity with `defineEntity`: its name, then its fields as [Zod](https://zod.dev) 4 validators.
 
 ```ts
-import { defineEntity, relation } from 'monorise/base';
+import { defineEntity, mutual } from 'monorise/base';
 import * as z from 'zod';
 
 export default defineEntity('project', {
@@ -32,8 +32,8 @@ export default defineEntity('project', {
   serverOnly: ['taskCount'],
   unique: ['code'],
   search: ['name', 'code'],
-  relations: {
-    teamId: relation('team', { one: true, required: true }),
+  mutuals: {
+    teamId: mutual('team', { one: true, required: true }),
   },
   rules: {
     endAfterStart: {
@@ -60,7 +60,7 @@ The first argument is the entity's name: lower-kebab-case and unique, such as `'
 | `serverOnly` | No | Fields only your server writes (see [Who can write a field](#who-can-write-a-field)) |
 | `unique` | No | Fields no two entities of the type share a value of (see [Unique fields](#unique-fields)) |
 | `search` | No | Fields `?query=` finds entities by (see [Search](#search)) |
-| `relations` | No | Fields that link to other entities (see [Mutuals](/concepts/mutuals)) |
+| `mutuals` | No | Fields that link to other entities (see [Mutuals](/concepts/mutuals)) |
 | `rules` | No | Checks across fields that hold for every write (see [Rules](#rules)) |
 | `tags` | No | Tag access patterns (see [Tags](/concepts/tags)) |
 | `ttl` | No | When the entity expires (see [TTL](#ttl-time-to-live)) |

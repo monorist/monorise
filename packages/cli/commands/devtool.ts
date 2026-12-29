@@ -76,7 +76,7 @@ async function loadProject(rootPath?: string): Promise<{
 
   for (const file of configFiles) {
     const module = await importModule(path.join(configDir, file));
-    if (module.default?.kind === 'link') continue;
+    if (module.default?.kind === 'mutual') continue;
     if (!module.default?.name) {
       throw new Error(
         `${path.relative(root, path.join(configDir, file))} must default export an entity config.`,

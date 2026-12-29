@@ -38,12 +38,12 @@ const entityConfig = {
   user: {
     name: 'user',
     displayName: 'User',
-    relations: { teamIds: { target: TEAM } },
+    mutuals: { teamIds: { target: TEAM } },
   },
   team: {
     name: 'team',
     displayName: 'Team',
-    relations: { userIds: { target: USER } },
+    mutuals: { userIds: { target: USER } },
   },
 } as never;
 

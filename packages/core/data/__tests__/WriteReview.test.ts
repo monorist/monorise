@@ -4,8 +4,8 @@ import { z } from 'zod';
 import {
   type Entity as EntityType,
   defineEntity,
-  defineLink,
-  relation,
+  defineMutual,
+  mutual,
 } from '../../../base';
 import { setupCommonRoutes } from '../../controllers/setupRoutes';
 import {
@@ -22,22 +22,22 @@ const TABLE = getTableName();
 const db = createDynamoDbClient();
 const publishEvent = vi.fn().mockResolvedValue(undefined);
 
-const enrol = defineLink({
+const enrol = defineMutual({
   name: 'student-course',
   between: ['student', 'course'],
   asEntity: 'enrollment',
 });
-const membership = defineLink({
+const membership = defineMutual({
   name: 'student-club',
   between: ['student', 'club'],
   data: z.object({ role: z.enum(['a', 'b']), note: z.string().optional() }),
 });
-const award = defineLink({
+const award = defineMutual({
   name: 'enrollment-badge',
   between: ['enrollment', 'badge'],
   asEntity: 'award',
 });
-const guildLink = defineLink({
+const guildLink = defineMutual({
   name: 'student-guild',
   between: ['student', 'guild'],
   data: z.object({
@@ -78,10 +78,10 @@ const entities = {
   }),
   student: defineEntity('student', {
     fields: { name: z.string().optional() },
-    relations: {
-      courseIds: relation(enrol),
-      clubIds: relation(membership),
-      guildIds: relation(guildLink, {
+    mutuals: {
+      courseIds: mutual(enrol),
+      clubIds: mutual(membership),
+      guildIds: mutual(guildLink, {
         // As a config that passes on what's stored does.
         data: ({ current, sent }) => ({ ...current, ...sent }) as never,
       }),
@@ -105,7 +105,7 @@ const entities = {
         .optional(),
     },
     immutable: ['code'],
-    relations: { badgeIds: relation(award) },
+    mutuals: { badgeIds: mutual(award) },
     rules: {
       inOrder: {
         fields: ['win'],
@@ -189,8 +189,8 @@ beforeAll(async () => {
 }, 60000);
 afterAll(() => deleteTestTable(TABLE, db), 60000);
 
-describe('link data sent with a relation', () => {
-  it("can't change an immutable field of a link stored as an entity", async () => {
+describe('mutual data sent with a mutual field', () => {
+  it("can't change an immutable field of a mutual stored as an entity", async () => {
     await container.mutualService.createMutual({
       ...linkOf('s1', 'course', 'c1'),
       mutualPayload: { code: 'first' },
@@ -212,7 +212,7 @@ describe('link data sent with a relation', () => {
     expect(await linkData('s1', 'course', 'c1')).toEqual({ code: 'second' });
   });
 
-  it('is refused by the processor too, for a link made since the request', async () => {
+  it('is refused by the processor too, for a mutual made since the request', async () => {
     await updateStudent('s2', {
       courseIds: [{ id: 'c1', data: { code: 'mine' } }],
     });
@@ -224,7 +224,7 @@ describe('link data sent with a relation', () => {
       ...linkOf('s2', 'course', 'c1'),
       mutualPayload: { code: 'theirs' },
     });
-    // The link is older than the event, as its own write would leave it.
+    // The mutual is older than the event, as its own write would leave it.
     payload.publishedAt = new Date(Date.now() + 1000).toISOString();
 
     expect((await process()).batchItemFailures).toHaveLength(1);
@@ -243,7 +243,7 @@ describe('link data sent with a relation', () => {
     ).rejects.toThrow('win is out of order');
   });
 
-  it('needs what a new link needs, unless the link is kept', async () => {
+  it('needs what a new mutual needs, unless the mutual is kept', async () => {
     await expect(updateStudent('s4', { clubIds: ['k1'] })).rejects.toThrow(
       'role',
     );
@@ -255,7 +255,7 @@ describe('link data sent with a relation', () => {
     ).resolves.toBeDefined();
   });
 
-  it('changes a kept link that holds a field its config no longer has', async () => {
+  it('changes a kept mutual that holds a field its config no longer has', async () => {
     await send('PUT', '/entity/guild/g1', { title: 'g' });
     await updateStudent('s4', {
       guildIds: [{ id: 'g1', data: { role: 'a' } }],
@@ -280,7 +280,7 @@ describe('link data sent with a relation', () => {
     expect(await linkData('s4', 'guild', 'g1')).toMatchObject({ role: 'b' });
   });
 
-  it('is checked at every level of links stored as entities', async () => {
+  it('is checked at every level of mutuals stored as entities', async () => {
     await expect(
       container.mutualService.createMutual({
         ...linkOf('s5', 'course', 'c1'),
@@ -329,7 +329,7 @@ describe('a guarded number', () => {
   });
 });
 
-describe('a kept link', () => {
+describe('a kept mutual', () => {
   const guildEvent = (payload: Record<string, unknown>) =>
     mutualHandler(container)({
       Records: [
@@ -348,7 +348,7 @@ describe('a kept link', () => {
       ],
     } as never);
 
-  it("isn't given defaults it was stored without, nor lost to a renamed relation", async () => {
+  it("isn't given defaults it was stored without, nor lost to a renamed mutual field", async () => {
     await send('PUT', '/entity/guild/g9', { title: 'g' });
     await container.mutualService.createMutual({
       ...linkOf('s3', 'guild', 'g9'),
@@ -361,7 +361,7 @@ describe('a kept link', () => {
       UpdateExpression: 'REMOVE mutualData.tier',
     });
 
-    // As sent before the upgrade: the relation's old name, and `customContext`.
+    // As sent before the upgrade: the mutual field's old name, and `customContext`.
     const failures = await guildEvent({
       field: 'guilds',
       mutualIds: ['g9'],
@@ -370,7 +370,7 @@ describe('a kept link', () => {
     expect(failures).toEqual({ batchItemFailures: [] });
     const { Item } = await db.getItem({ TableName: TABLE, Key: key });
     expect(Item?.mutualData.M).toEqual({ role: { S: 'a' } });
-    // One it drops is removed, so the relation was found.
+    // One it drops is removed, so the mutual field was found.
     await send('PUT', '/entity/guild/g8', { title: 'g' });
     await container.mutualService.createMutual({
       ...linkOf('s3', 'guild', 'g8'),
@@ -395,8 +395,8 @@ describe('a kept link', () => {
   });
 });
 
-describe('a link', () => {
-  it("can't be stored as an entity without a link config", async () => {
+describe('a mutual', () => {
+  it("can't be stored as an entity without a mutual config", async () => {
     const { status, body } = await send(
       'POST',
       '/mutual/club/k1/course/c1?asEntity=enrollment',

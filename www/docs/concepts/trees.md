@@ -17,9 +17,9 @@ Do **not** use tree processors when:
 - You can tolerate two sequential API calls
 - The intermediate relationships change frequently (high write amplification)
 - The relationship is already direct (a single `useMutuals` call is sufficient)
-- You can add a **direct relation** instead (see below)
+- You can add a **direct mutual field** instead (see below)
 
-## Alternative: direct relations
+## Alternative: direct mutual fields
 
 Before reaching for a tree processor, consider whether you can simply add a direct mutual relationship. This is often the simpler and more efficient solution.
 
@@ -31,14 +31,14 @@ Before reaching for a tree processor, consider whether you can simply add a dire
 
 **With a tree processor**, Monorise would compute `Tenant → Member` automatically — but this adds write overhead every time a subscribed relationship changes.
 
-**Better approach:** Add `tenantIds` as a relation directly on `Member`:
+**Better approach:** Add `tenantIds` as a mutual field directly on `Member`:
 
 ```ts
 export default defineEntity('member', {
   fields: { name: z.string() },
-  relations: {
-    organisationIds: relation('organisation'),
-    tenantIds: relation('tenant'), // direct link to tenant
+  mutuals: {
+    organisationIds: mutual('organisation'),
+    tenantIds: mutual('tenant'), // direct link to tenant
   },
 });
 ```
@@ -61,7 +61,7 @@ const { mutuals: members } = useMutuals(Entity.TENANT, Entity.MEMBER, tenantId);
 ```
 
 ::: tip
-If you know the relationship at creation time, a direct relation is always cheaper and simpler than a tree processor. Reserve tree processors for relationships that are truly derived and cannot be known upfront.
+If you know the relationship at creation time, a direct mutual field is always cheaper and simpler than a tree processor. Reserve tree processors for relationships that are truly derived and cannot be known upfront.
 :::
 
 ## When tree processors are necessary
@@ -84,16 +84,16 @@ With a tree processor, Monorise computes the `Teacher → Student` relationship:
 ```ts
 export default defineEntity('teacher', {
   fields: { name: z.string() },
-  relations: {
-    classIds: relation('class'),
+  mutuals: {
+    classIds: mutual('class'),
     // Filled by the tree below.
-    studentIds: relation('student'),
+    studentIds: mutual('student'),
   },
   // Run the trees again when a Teacher → Class relationship changes.
   subscribes: ['class'],
   trees: [
     {
-      relation: 'studentIds',
+      mutualField: 'studentIds',
       targetEntityType: 'student',
       // Start with the entity itself, then each step.
       entityPaths: [
@@ -106,7 +106,7 @@ export default defineEntity('teacher', {
 });
 ```
 
-`relation` names the relation the tree fills. It must link to `targetEntityType`, or the build fails.
+`mutualField` names the mutual field the tree fills. It must link to `targetEntityType`, or the build fails.
 
 ### How it works
 
@@ -124,7 +124,7 @@ Each entity path in a tree processor can have a custom `processor` function:
 ```ts
 trees: [
   {
-    relation: 'studentIds',
+    mutualField: 'studentIds',
     targetEntityType: 'student',
     entityPaths: [
       { entityType: 'teacher' },
@@ -142,7 +142,7 @@ trees: [
 ],
 ```
 
-What a processor returns as `context` reaches the relation's [`data` function](/concepts/mutuals#computing-link-data) as `context`.
+What a processor returns as `context` reaches the mutual field's [`data` function](/concepts/mutuals#computing-mutual-data) as `context`.
 
 By default, a tree processor reuses an entity type already traversed during the same invocation. Set `skipCache: true` on a path only when that type must be traversed again. It does not make asynchronous processing real-time.
 

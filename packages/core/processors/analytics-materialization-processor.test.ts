@@ -60,7 +60,7 @@ describe('analytics materialization SQL', () => {
     expect(statements[1]).toContain("'$.entityType'");
   });
 
-  test('keeps the tables of a link and an entity with one name apart', () => {
+  test('keeps the tables of a mutual and an entity with one name apart', () => {
     const locations = (['entity', 'mutual'] as const).map((kind) =>
       datasetSql(
         {

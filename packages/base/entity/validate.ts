@@ -1,5 +1,10 @@
 import * as z from 'zod';
-import type { AnyEntity, Fields, Link, Relation } from './define';
+import type {
+  AnyEntity,
+  Fields,
+  MutualDefinition,
+  MutualField,
+} from './define';
 
 type Node = Record<string, unknown>;
 const isNode = (value: unknown): value is Node =>
@@ -100,9 +105,12 @@ export function validateEntities(
   const errors: string[] = [];
   const isEntity = (name: unknown) =>
     Object.prototype.hasOwnProperty.call(entities, name as string);
-  const linksByName = new Map<string, Link>();
-  // The link of each pair, or null when it's a relation by name.
-  const linkOfPair = new Map<string, { link: Link | null; where: string }>();
+  const linksByName = new Map<string, MutualDefinition>();
+  // The mutual of each pair, or null when it's a mutual field by name.
+  const linkOfPair = new Map<
+    string,
+    { link: MutualDefinition | null; where: string }
+  >();
 
   const checkFields = (where: string, fields: Fields) => {
     for (const [name, schema] of Object.entries(fields)) {
@@ -119,10 +127,10 @@ export function validateEntities(
     checkFields(where, entity.fields);
 
     for (const [field, relation] of Object.entries(
-      entity.relations as Record<string, Relation>,
+      entity.mutuals as Record<string, MutualField>,
     )) {
-      const { target, link } = relation;
-      const relationWhere = `${where}, relation '${field}'`;
+      const { target, mutual: link } = relation;
+      const relationWhere = `${where}, mutual field '${field}'`;
       if (!isEntity(target)) {
         errors.push(`${relationWhere}: unknown entity '${target}'`);
       }
@@ -131,16 +139,16 @@ export function validateEntities(
         if (!known) {
           linksByName.set(link.name, link);
           checkFields(
-            `link '${link.name}'`,
+            `mutual '${link.name}'`,
             (link.data?.shape ?? {}) as Fields,
           );
           if (link.asEntity && !isEntity(link.asEntity)) {
             errors.push(
-              `link '${link.name}': 'asEntity' names unknown entity '${link.asEntity}'`,
+              `mutual '${link.name}': 'asEntity' names unknown entity '${link.asEntity}'`,
             );
           }
         } else if (known !== link) {
-          errors.push(`two links are named '${link.name}'`);
+          errors.push(`two mutuals are named '${link.name}'`);
         }
       }
 
@@ -150,7 +158,7 @@ export function validateEntities(
         linkOfPair.set(pair, { link: link ?? null, where: relationWhere });
       } else if (other.link !== (link ?? null)) {
         errors.push(
-          `${relationWhere} and ${other.where} link the same two entities in different ways. Use the same link in both.`,
+          `${relationWhere} and ${other.where} link the same two entities in different ways. Use the same mutual in both.`,
         );
       }
     }
@@ -161,16 +169,16 @@ export function validateEntities(
       }
     }
     for (const tree of entity.trees) {
-      const relation = entity.relations[tree.relation] as Relation;
+      const relation = entity.mutuals[tree.mutualField] as MutualField;
       if (relation.target !== tree.targetEntityType) {
         errors.push(
-          `${where}: the tree into '${tree.relation}' targets '${tree.targetEntityType}', but the relation links to '${relation.target}'`,
+          `${where}: the tree into '${tree.mutualField}' targets '${tree.targetEntityType}', but the mutual field links to '${relation.target}'`,
         );
       }
       for (const { entityType } of tree.entityPaths) {
         if (!isEntity(entityType)) {
           errors.push(
-            `${where}: the tree into '${tree.relation}' names unknown entity '${entityType}'`,
+            `${where}: the tree into '${tree.mutualField}' names unknown entity '${entityType}'`,
           );
         }
       }

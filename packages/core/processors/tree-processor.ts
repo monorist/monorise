@@ -2,6 +2,7 @@ import type { Entity, Tree } from '@monorise/base';
 import type { SQSBatchItemFailure } from 'aws-lambda';
 import type { MutualRepository } from '../data/Mutual';
 import { PROJECTION_EXPRESSION } from '../data/ProjectionExpression';
+import { forLog, jsonForLog } from '../helpers/debug';
 import {
   type ProcessorEvent,
   deliveredRecords,
@@ -12,7 +13,6 @@ import type { publishEvent as publishEventType } from '../helpers/event';
 import type { EventDetailBody as MutualProcessorEventDetailBody } from '../processors/mutual-processor';
 import type { DependencyContainer } from '../services/DependencyContainer';
 import { EVENT } from '../types/event';
-import { forLog, jsonForLog } from '../helpers/debug';
 
 export type EventDetailBody = {
   byEntityType: Entity;
@@ -68,7 +68,11 @@ async function processTrees({
     },
   ];
 
-  for (const { relation, targetEntityType, entityPaths } of trees) {
+  for (const {
+    mutualField: relation,
+    targetEntityType,
+    entityPaths,
+  } of trees) {
     let toBePublishedContext: Record<string, any> = {};
 
     for (const [index, entityPath] of entityPaths.entries()) {

@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { defineEntity, defineLink, relation } from '@monorise/base';
+import { defineEntity, defineMutual, mutual } from '@monorise/base';
 import * as z from 'zod';
 import { entityMetadata } from './metadata';
 
 test('entityMetadata describes searchable fields and builds a required create template', () => {
-  const membership = defineLink({
+  const membership = defineMutual({
     name: 'team-membership',
     between: ['user', 'team'],
     data: z.object({
@@ -21,7 +21,7 @@ test('entityMetadata describes searchable fields and builds a required create te
         email: z.string().email(),
         nickname: z.string().optional(),
       },
-      relations: { teamIds: relation(membership, { required: true }) },
+      mutuals: { teamIds: mutual(membership, { required: true }) },
       tags: { active: () => [{}] },
       search: { fields: ['displayName', 'email'] },
       unique: ['email'],
@@ -183,26 +183,26 @@ test('entityMetadata reads through a wrapper', () => {
   assert.deepEqual(describe(z.lazy(() => role)), describe(role));
 });
 
-test("entityMetadata describes a link stored as an entity by that entity's fields", () => {
-  const link = defineLink({
-    name: 'enrollment-link',
+test("entityMetadata describes a mutual stored as an entity by that entity's fields", () => {
+  const link = defineMutual({
+    name: 'enrollment-mutual',
     between: ['student', 'course'],
     asEntity: 'enrollment',
   });
   const student = defineEntity('student', {
     displayName: 'Student',
     fields: {},
-    relations: { courseIds: relation(link) },
+    mutuals: { courseIds: mutual(link) },
   });
   const enrollment = defineEntity('enrollment', {
     displayName: 'Enrollment',
     fields: { grade: z.number() },
   });
 
-  const [mutual] = entityMetadata(student, { student, enrollment }).mutuals;
-  assert.equal(mutual.asEntity, 'enrollment');
+  const [described] = entityMetadata(student, { student, enrollment }).mutuals;
+  assert.equal(described.asEntity, 'enrollment');
   assert.deepEqual(
-    mutual.dataFields.map(({ name }) => name),
+    described.dataFields.map(({ name }) => name),
     ['grade'],
   );
 });

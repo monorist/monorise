@@ -1,17 +1,17 @@
 # Upgrading entity configs
 
-v2 replaces `createEntityConfig` and `createMutualConfig` with [`defineEntity`](/concepts/entities) and [`defineLink`](/concepts/mutuals#links-with-data), and moves from Zod 3 to Zod 4. A command converts your configs, and **your stored data doesn't change**.
+v2 replaces `createEntityConfig` and `createMutualConfig` with [`defineEntity`](/concepts/entities) and [`defineMutual`](/concepts/mutuals#mutuals-with-data), and moves from Zod 3 to Zod 4. A command converts your configs, and **your stored data doesn't change**.
 
 | | v1 | v2 |
 |---|---|---|
 | Fields | `baseSchema` and `createSchema` | One `fields` list. Required there means required on create |
 | Checks across fields | `effect`, on create and upsert only | [`rules`](/concepts/entities#rules), on every write |
-| Relationships | `mutualSchema`, `createMutualSchema` and `mutualFields` | [`relations`](/concepts/mutuals#defining-mutuals) |
+| Relationships | `mutualSchema`, `createMutualSchema` and `mutualFields` | [`mutuals`](/concepts/mutuals#defining-mutuals) |
 | Who can write a field | API key policies alone | Also [`immutable` and `serverOnly`](/concepts/entities#who-can-write-a-field) |
 | Misspelt fields | Dropped without a word | Refused with a 400 |
 
 ::: warning If you use `?asEntity=` or `options.asEntity`
-Check that each pair you pass it for has a `defineLink` with that `asEntity`. Add the missing ones as part of the upgrade. A change to a link's data is only checked against the entity its `defineLink` names, and that goes for links you made before. Without one, changes to those links aren't checked, and are still copied to their entities.
+Check that each pair you pass it for has a `defineMutual` with that `asEntity`. Add the missing ones as part of the upgrade. A change to a mutual's data is only checked against the entity its `defineMutual` names, and that goes for mutuals you made before. Without one, changes to those mutuals aren't checked, and are still copied to their entities.
 :::
 
 ## 1. Convert the configs
@@ -24,14 +24,14 @@ npx monorise codemod monorise
 
 Give it the folder that holds your entity and mutual configs. It converts what it can, and lists the rest. Each place left is marked `TODO(monorise v2)`. The usual ones are:
 
-- **A `mutualDataProcessor`** becomes the relation's [`data` function](/concepts/mutuals#computing-link-data). Its arguments changed: `(ids, current)` with `current.mutualData` is now `({ ids, current })`, where `current` is the link's data itself.
+- **A `mutualDataProcessor`** becomes the mutual field's [`data` function](/concepts/mutuals#computing-mutual-data). Its arguments changed: `(ids, current)` with `current.mutualData` is now `({ ids, current })`, where `current` is the mutual's data itself.
 - **An `effect`** becomes one or more [rules](/concepts/entities#rules).
-- **A list with `.max(1)`** can become a `one` relation, which takes an ID instead of a list. Clients then send it differently.
+- **A list with `.max(1)`** can become a `one` mutual field, which takes an ID instead of a list. Clients then send it differently.
 - **A field that `baseSchema` and `createSchema` validated differently.** The first held for updates and the second for creates. One validator now holds for both, and the command keeps the one from `createSchema`. If stored values wouldn't pass it, loosen it.
 - **A `.default()` inside `.partial()`.** Zod 3 never applied it and Zod 4 does. Remove the default to keep the old behaviour.
 - **An `authMethod`.** See [Emails that must stay unique](#emails-that-must-stay-unique).
 
-A link without a `name` gets one from its two entities, such as `order-product`. If you use [analytics](/concepts/analytics), that starts a dataset for it.
+A mutual without a `name` gets one from its two entities, such as `order-product`. If you use [analytics](/concepts/analytics), that starts a dataset for it.
 
 It rewrites files in place, so it stops unless each of them is committed to git. `--force` converts them anyway.
 
@@ -54,10 +54,10 @@ The build names any config that isn't valid.
 | `userConfig.finalSchema`, `.baseSchema` | `Schemas[Entity.USER].stored`, which has no rules |
 | `EntityConfig as Record<Entity, MonoriseEntityConfig>` | `EntityConfig as Record<Entity, AnyEntity>` |
 | `config.tags.find((tag) => tag.name === 'status').processor` | `config.tags.status` |
-| `EntitySchemaMap[Entity.USER]` for a body to create | `EntityCreateMap[Entity.USER]`. The first is what a read returns, which has no relations |
+| `EntitySchemaMap[Entity.USER]` for a body to create | `EntityCreateMap[Entity.USER]`. The first is what a read returns, which has no mutual fields |
 | `config.updateConditions as { publish: … }` | `config.updateConditions as unknown as { publish: … }`. Its type no longer lists the names |
-| `resolveEffectiveMutualSchema(mutualSchema, createMutualSchema)` | `deriveSchemas(config).create` or `.update`, which include the relations |
-| The types `MutualConfigInput` and `ApiKeyPolicyEntityConfig` | `Link` and `AnyEntity` |
+| `resolveEffectiveMutualSchema(mutualSchema, createMutualSchema)` | `deriveSchemas(config).create` or `.update`, which include the mutual fields |
+| The types `MutualConfigInput` and `ApiKeyPolicyEntityConfig` | `MutualDefinition` and `AnyEntity` |
 | `enrollments: [{ courseId, role }]` with `toMutualIds` | `courseIds: [{ id, data: { role } }]` |
 
 Zod 4 has changes of its own. The ones you're most likely to meet:
@@ -76,20 +76,20 @@ See [Zod's migration guide](https://zod.dev/v4/changelog) for the rest.
 
 **Writes**
 
-- An unknown field in a create, an update, an upsert or link data answers `400`.
+- An unknown field in a create, an update, an upsert or mutual data answers `400`.
 - An update refuses a value a field's `.catch()` would replace, instead of writing the fallback over what's stored. A create still takes the fallback.
-- An update can't empty a `required` `one` relation, or send fewer links than `min`.
+- An update can't empty a `required` `one` mutual field, or send fewer mutuals than `min`.
 - An upsert over an existing entity needs only what an update does. One that creates the entity needs what a create does.
 - A rule holds for calls from your own code as well as for API requests.
 - An adjustment of a field that isn't stored starts from its `.default()`, not always from 0.
-- Link data sent with a relation is checked with the request. So is a new link without the data its link requires. Data that a relation's `data` function returns is checked when the link is written, in the background.
-- `?asEntity=`, or `options.asEntity` in your own code, can only repeat the `asEntity` in the pair's `defineLink`.
-- `maxObjectUpdateLevel` can't be used on a link stored as an entity that has rules.
-- The proxy shows your rules a relationship `update` for link data sent with a relation in an update.
+- Mutual data sent with a mutual field is checked with the request. So is a new mutual that lacks data it requires. Data that a mutual field's `data` function returns is checked when the mutual is written, in the background.
+- `?asEntity=`, or `options.asEntity` in your own code, can only repeat the `asEntity` in the pair's `defineMutual`.
+- `maxObjectUpdateLevel` can't be used on a mutual stored as an entity that has rules.
+- The proxy shows your rules a relationship `update` for mutual data sent with a mutual field in an update.
 
 **Events**
 
-- Deploy when few relationship updates are waiting in the queue. One sent before the upgrade still makes and removes its links, but data that a `mutualDataProcessor` took from `toMutualIds` items isn't carried over as `sent`. It arrives as `context`.
+- Deploy when few relationship updates are waiting in the queue. One sent before the upgrade still makes and removes its mutuals, but data that a `mutualDataProcessor` took from `toMutualIds` items isn't carried over as `sent`. It arrives as `context`.
 
 **Reads**
 
@@ -103,20 +103,20 @@ See [Zod's migration guide](https://zod.dev/v4/changelog) for the rest.
 | `adjustmentConstraints` | A field's `.min()` and `.max()`, or `adjustmentConditions` |
 | `searchableFields` | [`search`](/concepts/entities#search). It matches from the start of a word, not anywhere in the text |
 | `authMethod` | Your auth library |
-| Two fields linking to the same entity type | One relation, with the difference in the [link's data](/concepts/mutuals#links-with-data) |
+| Two fields linking to the same entity type | One mutual field, with the difference in the [mutual's data](/concepts/mutuals#mutuals-with-data) |
 
 Turning `searchableFields` into `search` builds an index on the first deploy. Until it's built, queries on that type scan its entities, with the same results.
 
 ### Tests that read configs
 
-`deriveSchemas` and `linkSchemas` from `monorise/base` give the schemas Core checks bodies with:
+`deriveSchemas` and `mutualSchemas` from `monorise/base` give the schemas Core checks bodies with:
 
 ```ts
-import { deriveSchemas, linkSchemas } from 'monorise/base';
+import { deriveSchemas, mutualSchemas } from 'monorise/base';
 
 const { create, update, serverCreate, serverUpdate } = deriveSchemas(order);
 expect(create.safeParse({ title: '' }).success).toBe(false);
-expect(linkSchemas(orderItem).create.parse({ quantity: 1 })).toEqual({ quantity: 1 });
+expect(mutualSchemas(orderItem).create.parse({ quantity: 1 })).toEqual({ quantity: 1 });
 
 order.unique;                       // was uniqueFields
 order.tags.status({ data, … });     // was the tag's processor

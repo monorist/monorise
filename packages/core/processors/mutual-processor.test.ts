@@ -4,10 +4,10 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import {
   type AnyEntity,
-  type Link,
+  type MutualDefinition,
   defineEntity,
-  defineLink,
-  relation,
+  defineMutual,
+  mutual,
 } from '../../base';
 import type { Entity as EntityType } from '../../base';
 import { DbUtils } from '../data/DbUtils';
@@ -37,21 +37,21 @@ const enrollmentEntityConfig = defineEntity('enrollment', {
   },
 });
 
-const mutualWithoutAsEntity = defineLink({
+const mutualWithoutAsEntity = defineMutual({
   name: 'student-course',
   between: ['student', 'course'],
   data: z.object({ role: z.string() }),
 });
 
-const mutualWithAsEntity = defineLink({
+const mutualWithAsEntity = defineMutual({
   name: 'student-course',
   between: ['student', 'course'],
   asEntity: 'enrollment',
 });
 
-// An enrollment has a relation of its own, to badges. A new link's data can
-// name them, but they're never stored as the link's or the enrollment's data.
-const enrollmentBadgeMutual = defineLink({
+// An enrollment has a mutual field of its own, to badges. A new mutual's data can
+// name them, but they're never stored as the mutual's or the enrollment's data.
+const enrollmentBadgeMutual = defineMutual({
   name: 'enrollment-badge',
   between: ['enrollment', 'badge'],
   data: z.object({}),
@@ -62,29 +62,29 @@ const enrollmentWithBadgesConfig = defineEntity('enrollment', {
   fields: {
     role: z.string(),
   },
-  relations: {
-    badgeIds: relation(enrollmentBadgeMutual),
+  mutuals: {
+    badgeIds: mutual(enrollmentBadgeMutual),
   },
 });
 
-const mutualWithAsEntityAndFurtherMutualFields = defineLink({
+const mutualWithAsEntityAndFurtherMutualFields = defineMutual({
   name: 'student-course',
   between: ['student', 'course'],
   asEntity: 'enrollment',
 });
 
-// The same with the relation required: every new link has to name its badges.
+// The same with the mutual field required: every new mutual has to name its badges.
 const enrollmentWithRequiredBadgesConfig = defineEntity('enrollment', {
   displayName: 'Enrollment',
   fields: {
     role: z.string(),
   },
-  relations: {
-    badgeIds: relation(enrollmentBadgeMutual, { required: true }),
+  mutuals: {
+    badgeIds: mutual(enrollmentBadgeMutual, { required: true }),
   },
 });
 
-const mutualWithAsEntityAndRequiredMutualField = defineLink({
+const mutualWithAsEntityAndRequiredMutualField = defineMutual({
   name: 'student-course',
   between: ['student', 'course'],
   asEntity: 'enrollment',
@@ -99,13 +99,13 @@ type LinkData = {
 };
 
 function buildContainer(
-  link: Link,
+  link: MutualDefinition,
   opts: {
     data?: (link: LinkData) => Record<string, unknown>;
-    // The relation has no `data` at all.
+    // The mutual field has no `data` at all.
     noData?: boolean;
-    // The course has a relation for the same link, so either side can change
-    // the links.
+    // The course has a mutual field for the same mutual, so either side can change
+    // the mutuals.
     bothSides?: boolean;
     getEntity?: ReturnType<typeof vi.fn>;
     listEntitiesByEntity?: ReturnType<typeof vi.fn>;
@@ -118,10 +118,10 @@ function buildContainer(
       fields: {
         name: z.string().optional(),
       },
-      relations: {
-        // Without `data`, a new link has none, which would fail every link
+      mutuals: {
+        // Without `data`, a new mutual has none, which would fail every mutual
         // here that requires `role`.
-        courseIds: relation(
+        courseIds: mutual(
           link,
           opts.noData
             ? {}
@@ -132,9 +132,9 @@ function buildContainer(
     [TestEntity.COURSE]: defineEntity('course', {
       displayName: 'Course',
       fields: { title: z.string().optional() },
-      relations: opts.bothSides
+      mutuals: opts.bothSides
         ? {
-            studentIds: relation(
+            studentIds: mutual(
               link,
               opts.noData ? {} : { data: () => ({ role: 'student' }) },
             ),
@@ -258,7 +258,7 @@ const createEntityEventCalls = (publishEvent: ReturnType<typeof vi.fn>) =>
     ([arg]) => arg.event?.DetailType === EVENT.CORE.CREATE_ENTITY.DetailType,
   );
 
-describe('mutual-processor handler — asEntity (links of a relation)', () => {
+describe('mutual-processor handler — asEntity (mutuals of a mutual field)', () => {
   it('creates the synthetic entity in the SAME transaction as the mutual and fires afterCreateEntityHook — never an async CREATE_ENTITY event', async () => {
     const {
       container,
@@ -287,7 +287,7 @@ describe('mutual-processor handler — asEntity (links of a relation)', () => {
     const [entityArg, payloadArg] =
       entityServiceLifeCycle.afterCreateEntityHook.mock.calls[0];
     expect(entityArg.entityType).toBe(TestEntity.ENROLLMENT);
-    // Its relations: it has none.
+    // Its mutuals: it has none.
     expect(payloadArg).toEqual({});
 
     expect(createEntityEventCalls(publishEvent)).toHaveLength(0);
@@ -312,7 +312,7 @@ describe('mutual-processor handler — asEntity (links of a relation)', () => {
     expect(createEntityEventCalls(publishEvent)).toHaveLength(0);
   });
 
-  it("storage narrowing: the target entity's own relations (badgeIds) never get persisted as mutualData or entity data, but afterCreateEntityHook still receives them", async () => {
+  it("storage narrowing: the target entity's own mutual fields (badgeIds) never get persisted as mutualData or entity data, but afterCreateEntityHook still receives them", async () => {
     const {
       container,
       mutualRepository,
@@ -343,7 +343,7 @@ describe('mutual-processor handler — asEntity (links of a relation)', () => {
     expect(hookPayload).toEqual({ badgeIds: ['badge-1'] });
   });
 
-  it('storage narrowing holds even when the target entity requires the relation', async () => {
+  it('storage narrowing holds even when the target entity requires the mutual field', async () => {
     const {
       container,
       mutualRepository,
@@ -413,7 +413,7 @@ describe('mutual-processor handler — asEntity (links of a relation)', () => {
     const [entityArg, payloadArg] =
       entityServiceLifeCycle.afterCreateEntityHook.mock.calls[0];
     expect(entityArg).toBe(projection);
-    // Its relations: it has none.
+    // Its mutuals: it has none.
     expect(payloadArg).toEqual({});
     // Its mutualUpdatedAt is already this event's: nothing to update.
     expect(mutualRepository.updateMutual).not.toHaveBeenCalled();
@@ -759,7 +759,7 @@ describe('mutual-processor handler — a cancelled transaction', () => {
 // mutualData must survive: a processor gets each one as stored, and a field
 // without a processor only stamps them with the event's mutualUpdatedAt.
 describe('mutual-processor handler — links the update keeps', () => {
-  const roles = defineLink({
+  const roles = defineMutual({
     name: 'student-course',
     between: ['student', 'course'],
     data: z.object({
@@ -795,10 +795,10 @@ describe('mutual-processor handler — links the update keeps', () => {
       ]),
     );
 
-  // A kept link's result is a change to it: it's parsed before updateMutual
+  // A kept mutual's result is a change to it: it's parsed before updateMutual
   // merges it, and what it leaves out, defaults included, stays as stored.
-  it('writes only what the result for a kept link names, without the defaults', async () => {
-    const withDefault = defineLink({
+  it('writes only what the result for a kept mutual names, without the defaults', async () => {
+    const withDefault = defineMutual({
       name: 'student-course',
       between: ['student', 'course'],
       data: z.object({
@@ -822,7 +822,7 @@ describe('mutual-processor handler — links the update keeps', () => {
     });
   });
 
-  it('writes nothing, and fails the event, when the link refuses a result', async () => {
+  it('writes nothing, and fails the event, when the mutual refuses a result', async () => {
     const { container, mutualRepository } = buildContainer(roles, {
       data: () => ({ role: 'principal' }),
       listEntitiesByEntity: listed(),
@@ -837,7 +837,7 @@ describe('mutual-processor handler — links the update keeps', () => {
   });
 
   describe('stored as an entity with rules', () => {
-    const asEnrollment = defineLink({
+    const asEnrollment = defineMutual({
       name: 'student-course',
       between: ['student', 'course'],
       asEntity: 'enrollment',
@@ -873,7 +873,7 @@ describe('mutual-processor handler — links the update keeps', () => {
       expect(mutualRepository.updateMutual).not.toHaveBeenCalled();
     });
 
-    it('writes only while the link stays as it was checked', async () => {
+    it('writes only while the mutual stays as it was checked', async () => {
       const { container, mutualRepository } = build();
       const result = await handler(container)(buildEvent({ mutualIds: ['a'] }));
 
@@ -887,7 +887,7 @@ describe('mutual-processor handler — links the update keeps', () => {
       });
     });
 
-    it('checks a link changed meanwhile again', async () => {
+    it('checks a mutual changed meanwhile again', async () => {
       const { container, mutualRepository } = build();
       mutualRepository.updateMutual.mockRejectedValueOnce(lost);
       const getMutual = vi.fn().mockResolvedValue({
@@ -902,7 +902,7 @@ describe('mutual-processor handler — links the update keeps', () => {
       expect(result.batchItemFailures).toHaveLength(1);
     });
 
-    it('leaves a link written by something newer alone', async () => {
+    it('leaves a mutual written by something newer alone', async () => {
       const { container, mutualRepository } = build();
       mutualRepository.updateMutual.mockRejectedValueOnce(lost);
       Object.assign(mutualRepository, {
@@ -963,7 +963,7 @@ describe('mutual-processor handler — links the update keeps', () => {
   it.each([
     [
       'a mutual',
-      defineLink({
+      defineMutual({
         name: 'student-course',
         between: ['student', 'course'],
         data: z.object({ role: z.string() }),
@@ -1005,7 +1005,7 @@ describe('mutual-processor handler — links the update keeps', () => {
 
   it('still creates a new link next to the kept ones when the field has no processor', async () => {
     const { container, mutualRepository } = buildContainer(
-      defineLink({
+      defineMutual({
         name: 'student-course',
         between: ['student', 'course'],
         data: z.object({ role: z.string() }).partial(),

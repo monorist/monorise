@@ -11,8 +11,8 @@ import { z } from 'zod';
 import {
   type Entity as EntityType,
   defineEntity,
-  defineLink,
-  relation,
+  defineMutual,
+  mutual,
 } from '../../../base';
 import { StandardError, StandardErrorCode } from '../../errors/standard-error';
 import type { EntityConfigs } from '../../helpers/entity-config';
@@ -55,9 +55,9 @@ const container = new DependencyContainer({
       fields: {
         title: z.string().optional(),
       },
-      relations: {
-        itemIds: relation(
-          defineLink({
+      mutuals: {
+        itemIds: mutual(
+          defineMutual({
             name: 'box-item',
             between: ['box', 'item'],
             data: z.object({}),
@@ -71,9 +71,9 @@ const container = new DependencyContainer({
       fields: {
         title: z.string().optional(),
       },
-      relations: {
-        itemIds: relation(
-          defineLink({
+      mutuals: {
+        itemIds: mutual(
+          defineMutual({
             name: 'shelf-item',
             between: ['shelf', 'item'],
             asEntity: 'slot',

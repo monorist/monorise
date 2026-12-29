@@ -2,7 +2,7 @@ import ts from 'typescript';
 
 /**
  * Rewrites a project's entity configs from `createEntityConfig` and
- * `createMutualConfig` to `defineEntity` and `defineLink`.
+ * `createMutualConfig` to `defineEntity` and `defineMutual`.
  *
  * What it can't tell the meaning of, it leaves out and marks with a
  * `TODO(monorise v2)` comment that holds the old code: a guess that compiles
@@ -25,6 +25,27 @@ type Field = {
   notes: { node: ts.Node; what: string }[];
 };
 type FieldMap = Map<string, Field>;
+/** Whether the file declares or imports something of this name. */
+const declaresName = (file: ts.SourceFile, name: string) => {
+  let isFound = false;
+  const visit = (node: ts.Node) => {
+    isFound ||=
+      (ts.isVariableDeclaration(node) ||
+        ts.isParameter(node) ||
+        ts.isBindingElement(node) ||
+        ts.isFunctionDeclaration(node) ||
+        ts.isImportClause(node) ||
+        ts.isImportSpecifier(node) ||
+        ts.isNamespaceImport(node)) &&
+      !!node.name &&
+      ts.isIdentifier(node.name) &&
+      node.name.text === name;
+    if (!isFound) ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return isFound;
+};
+
 /** Whether a validator takes a missing value. */
 type Presence = 'required' | 'optional' | 'default' | 'unknown';
 
@@ -104,6 +125,8 @@ export function codemodV2(
   const edits: { start: number; end: number; text: string }[] = [];
   const todos: string[] = [];
   const used = new Set<string>();
+  // The file's own `mutual`, which the helper of that name would clash with.
+  const isMutualTaken = declaresName(file, 'mutual');
   /** Names in code left in a comment, which whoever finishes it needs. */
   const needed = new Set<string>();
 
@@ -506,7 +529,7 @@ export function codemodV2(
   };
 
   /**
-   * A relation's `data` for a function that takes nothing: its result, when
+   * A mutual field's `data` for a function that takes nothing: its result, when
    * it's always the same, or else the function.
    */
   const dataOf = (node: ts.Expression): string | undefined => {
@@ -529,7 +552,8 @@ export function codemodV2(
     const props = propsOf(resolve(config));
     const type = props?.get('entityType');
     const target = type && entityName(type);
-    if (!props || !target) return `${todo(config, `relation '${field}'`)}\n`;
+    if (!props || !target)
+      return `${todo(config, `mutual field '${field}'`)}\n`;
 
     const notes: string[] = [];
     const options: string[] = [];
@@ -538,7 +562,7 @@ export function codemodV2(
       notes.push(
         mark(
           config,
-          `couldn't read the validator of relation '${field}': add 'required: true' or 'min' if it had them`,
+          `couldn't read the validator of mutual field '${field}': add 'required: true' or 'min' if it had them`,
         ),
       );
     } else if (schema) {
@@ -555,7 +579,7 @@ export function codemodV2(
           notes.push(
             mark(
               config,
-              `'min' of relation '${field}' was for a create only, and now holds for an update too`,
+              `'min' of mutual field '${field}' was for a create only, and now holds for an update too`,
             ),
           );
         }
@@ -564,7 +588,7 @@ export function codemodV2(
         notes.push(
           mark(
             config,
-            `relation '${field}' has no 'max'; { one: true } takes at most one, as an ID instead of a list`,
+            `mutual field '${field}' has no 'max'; { one: true } takes at most one, as an ID instead of a list`,
           ),
         );
       }
@@ -572,7 +596,7 @@ export function codemodV2(
         notes.push(
           mark(
             config,
-            `check relation '${field}' against its old validator, ${oneLine(schema.code)}`,
+            `check mutual field '${field}' against its old validator, ${oneLine(schema.code)}`,
           ),
         );
       }
@@ -583,7 +607,7 @@ export function codemodV2(
       notes.push(
         todo(
           toIds,
-          `relation '${field}' takes IDs or { id, data } items; send those in place of what toMutualIds read`,
+          `mutual field '${field}' takes IDs or { id, data } items; send those in place of what toMutualIds read`,
         ),
       );
     }
@@ -594,7 +618,7 @@ export function codemodV2(
         notes.push(
           todo(
             processor,
-            `write relation '${field}' a data function. It was given (ids, current, …) with the data in current.mutualData. It now gets one object, { id, ids, current, sent, context }, and 'current' is the data itself`,
+            `write mutual field '${field}' a data function. It was given (ids, current, …) with the data in current.mutualData. It now gets one object, { id, ids, current, sent, context }, and 'current' is the data itself`,
           ),
         );
       } else if (data.replace(/\s/g, '') !== '{}') {
@@ -607,8 +631,8 @@ export function codemodV2(
     if (link) {
       to = rewriteWithin(link);
     }
-    used.add('relation');
-    return `${notes.map((note) => `${note}\n`).join('')}${key(field)}: relation(${to}${
+    used.add(isMutualTaken ? 'mutual as mutualField' : 'mutual');
+    return `${notes.map((note) => `${note}\n`).join('')}${key(field)}: ${isMutualTaken ? 'mutualField' : 'mutual'}(${to}${
       options.length ? `, { ${options.join(', ')} }` : ''
     }),`;
   };
@@ -617,23 +641,13 @@ export function codemodV2(
   const treesOf = (node: ts.Expression): string | undefined => {
     const list = resolve(node);
     if (!ts.isArrayLiteralExpression(list)) return undefined;
-    let code = text(list);
-    const start = list.getStart(file);
-    for (const item of [...list.elements].reverse()) {
+    for (const item of list.elements) {
       const tree = resolve(item);
       if (tree !== strip(item) || !ts.isObjectLiteralExpression(tree)) {
         return undefined;
       }
-      for (const { name } of tree.properties) {
-        if (!name || text(name) !== 'mutualField') continue;
-        const isShorthand = ts.isShorthandPropertyAssignment(name.parent);
-        code =
-          code.slice(0, name.getStart(file) - start) +
-          (isShorthand ? 'relation: mutualField' : 'relation') +
-          code.slice(name.end - start);
-      }
     }
-    return code;
+    return text(list);
   };
 
   const entityConfig = (call: ts.CallExpression): string | undefined => {
@@ -773,14 +787,14 @@ export function codemodV2(
       const schemaNode = parts?.get('mutualSchema');
       const createNodeM = parts?.get('createMutualSchema');
       if (!parts || (fields && !fieldProps)) {
-        out.push(todo(mutual, "write 'relations' for this"));
+        out.push(todo(mutual, "write 'mutuals' for this"));
       } else {
         fieldComments.clear();
         const schema = schemaNode && fieldsOf(schemaNode);
         const createSchema = createNodeM && fieldsOf(createNodeM);
         if (fieldProps?.size) {
           out.push(
-            `${above(mutual)}relations: {\n${lines(
+            `${above(mutual)}mutuals: {\n${lines(
               [...fieldProps].map(
                 ([field, config]) =>
                   above(config) +
@@ -805,7 +819,7 @@ export function codemodV2(
           out.push(
             mark(
               mutual,
-              `'${field}' was in the mutual schema but isn't a relation. Add it to 'fields' or to a link's data if you need it: ${oneLine(code)}`,
+              `'${field}' was in the mutual schema but isn't a mutual field. Add it to 'fields' or to a mutual's data if you need it: ${oneLine(code)}`,
             ),
           );
         }
@@ -830,10 +844,7 @@ export function codemodV2(
           out.push(
             code
               ? `${above(trees)}trees: ${code},`
-              : todo(
-                  trees,
-                  "'trees' is a list with 'relation' for 'mutualField'",
-                ),
+              : todo(trees, "write 'trees' as a list of objects"),
           );
         }
       }
@@ -933,17 +944,17 @@ export function codemodV2(
         ? `${above(nameNode)}name: ${text(nameNode)},`
         : pair.length === 2 && !pair.includes(undefined)
           ? `name: '${pair.join('-')}',`
-          : `// ${TODO}: name this link\nname: '',`,
+          : `// ${TODO}: name this mutual\nname: '',`,
     );
     if (entities && above(entities)) out.push(above(entities).trimEnd());
     out.push(
       pair.length === 2 && !pair.includes(undefined)
         ? `between: [${pair.map((n) => `'${n}'`).join(', ')}],`
-        : `// ${TODO}: the two entities this links\nbetween: ['', ''],`,
+        : `// ${TODO}: the two entities this mutual connects\nbetween: ['', ''],`,
     );
     if (pair.length !== 2 || pair.includes(undefined)) {
       todos.push(
-        `${file.getLineAndCharacterOfPosition(call.getStart(file)).line + 1}: name the two entities this links`,
+        `${file.getLineAndCharacterOfPosition(call.getStart(file)).line + 1}: name the two entities this mutual connects`,
       );
     }
     if (asEntity) {
@@ -962,8 +973,8 @@ export function codemodV2(
       const data = props.get('mutualDataSchema');
       if (data) out.push(`${above(data)}data: ${text(data)},`);
     }
-    used.add('defineLink');
-    return `defineLink({\n${lines(out)}})`;
+    used.add('defineMutual');
+    return `defineMutual({\n${lines(out)}})`;
   };
 
   const calls: [ts.CallExpression, string][] = [];
@@ -1023,9 +1034,7 @@ export function codemodV2(
           new RegExp(`\\b${name.text}\\b`).test(rest),
       )
       .map((element) => text(element));
-    const added = ['defineEntity', 'defineLink', 'relation'].filter((name) =>
-      used.has(name),
-    );
+    const added = [...used].sort();
     const bindings = statement.importClause.namedBindings;
     const isTypeOnly = statement.importClause.isTypeOnly;
     if (isTypeOnly) continue;
@@ -1045,7 +1054,7 @@ export function codemodV2(
   return { code: tidy(code, file, fileName, needed), todos, changed: true };
 }
 
-const NEW_CONFIG = /\b(?:defineEntity|defineLink)\(/;
+const NEW_CONFIG = /\b(?:defineEntity|defineMutual)\(/;
 
 /** How often each name occurs in the file, in any position. */
 const nameCounts = (file: ts.SourceFile): Map<string, number> => {
@@ -1099,7 +1108,7 @@ function tidy(
         const { declarations } = statement.declarationList;
         if (
           !statement.modifiers?.length &&
-          // Read by name from other places, such as a link's `asEntity`.
+          // Read by name from other places, such as a mutual's `asEntity`.
           !NEW_CONFIG.test(statement.getText(file)) &&
           declarations.every(
             ({ name }) => ts.isIdentifier(name) && isLeftOver(name),

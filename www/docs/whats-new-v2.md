@@ -58,7 +58,7 @@ For the time each kind of read and write takes, see [How long requests take](/ar
 - **[Rules](/concepts/entities#rules) across fields.** "The end date is after the start date" now holds for updates too, even when the request sends only one of the dates, or two requests arrive at once.
 - **[`serverOnly` and `immutable`](/concepts/entities#who-can-write-a-field) fields.** Say in the config which fields clients can't set or change.
 - **Misspelt fields are refused** instead of dropped without a word.
-- **[Links](/concepts/mutuals#links-with-data) defined once.** Send a link's data with its ID: `{ id: 'u1', data: { role: 'editor' } }`.
+- **[Mutuals](/concepts/mutuals#mutuals-with-data) defined once.** Send a mutual's data with its ID: `{ id: 'u1', data: { role: 'editor' } }`.
 - **Older records get defaults on read**, so adding a field needs no backfill.
 
 See [Upgrading entity configs](/upgrade-entity-configs), which a command does most of.

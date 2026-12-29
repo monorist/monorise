@@ -16,7 +16,7 @@ export class EntityServiceLifeCycle {
     private eventUtils: EventUtils,
   ) {}
 
-  /** `relations`: the relation fields of the parsed create body. */
+  /** `mutuals`: the mutual fields of the parsed create body. */
   async afterCreateEntityHook<T extends EntityType>(
     entity: Entity<T>,
     relations: Record<string, unknown> = {},

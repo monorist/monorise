@@ -7,8 +7,8 @@ import { z } from 'zod';
 import {
   type Entity as EntityType,
   defineEntity,
-  defineLink,
-  relation,
+  defineMutual,
+  mutual,
 } from '../../../base';
 import { apiKeyTypeDeclarations } from '../../../cli/commands/utils/api-key-types';
 
@@ -29,9 +29,9 @@ const declarations = apiKeyTypeDeclarations([
       fields: {
         name: z.string().optional(),
       },
-      relations: {
-        courseIds: relation(
-          defineLink({
+      mutuals: {
+        courseIds: mutual(
+          defineMutual({
             name: 'learner-course',
             between: ['learner', 'course'],
             data: z.object({

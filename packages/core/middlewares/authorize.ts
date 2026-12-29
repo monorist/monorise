@@ -167,7 +167,7 @@ export const createRouteGuards = (entityConfig: EntityConfigs) => {
   /**
    * Checks one direction, byEntityType→entityType, as the URL orders it.
    * `asEntity` is the type a create also creates, when the request names it.
-   * Left out, it's the config's, from whichever side declares the link.
+   * Left out, it's the config's, from whichever side declares the mutual.
    */
   const checkDirection = (
     key: ApiKeyPrincipal,
@@ -285,7 +285,7 @@ export const createRouteGuards = (entityConfig: EntityConfigs) => {
         if (denial) return denial;
       }
 
-      // Data sent with a link needs the grants a write of that link would. An
+      // Data sent with a mutual needs the grants a write of that mutual would. An
       // update can also change the links it keeps.
       const sent = [
         ...new Set(Object.values(linksIn(value).sent).flatMap(Object.keys)),
