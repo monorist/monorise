@@ -1,6 +1,6 @@
 # Monorise and other databases
 
-Monorise isn't a database. It's a backend built on DynamoDB: the table, the API, access control, relationships, live updates and typed React hooks. With Amazon RDS, Aurora or another database, you choose and build most of those yourself.
+Monorise isn't a database. It's a backend built on DynamoDB: the table, the API, access control, live updates and typed React hooks, plus [mutuals](/concepts/mutuals), which connect one entity to another. With Amazon RDS, Aurora or another database, you choose and build most of those yourself.
 
 This page shows what that changes, and [where a relational database is the better choice](#when-to-choose-rds-instead).
 
@@ -10,12 +10,14 @@ This page shows what that changes, and [where a relational database is the bette
 |---|---|---|
 | **Ways in** | HTTPS requests signed with AWS credentials | A database port and login, usually inside a private network |
 | **API for your app** | Included, typed from your schema | You write it, or add a tool that generates one |
-| **Access control** | Keys limited by entity type, field and relationship | Database grants, plus the checks in your own API |
+| **Access control** | Keys limited by entity type, field and mutual | Database grants, plus the checks in your own API |
 | **Connections** | None to manage | Limited, so serverless apps often add a pooler |
 | **Changing the schema** | Edit a config and deploy | Write and run a migration |
 | **Related records** | Stored together, read without a join | Joined when read |
 | **Copies of related data** | Updated a moment after a write | Not needed: a join always reads current data |
-| **Any query you think of** | No: plan for it, or use [Athena](/concepts/analytics) | Yes, with SQL |
+| **A new way to list records** | Add a [tag](/concepts/tags), a mutual or [search](/concepts/entities#search) to the config | Write a query, and often add an index |
+| **Live totals** | Kept up to date as you write, then read as one record | Calculated when read, or kept up to date by your code |
+| **One-off questions about your data** | SQL in [Athena](/concepts/analytics), on tables refreshed daily | SQL on live data |
 
 ## Secure by design
 
@@ -60,12 +62,12 @@ Someone who steals powerful AWS credentials can still delete data, and may delet
 
 ## Less to build
 
-Suppose you add orders to an app, linked to customers, with a live list in React:
+Suppose you add orders to an app, connected to customers, with a live list in React:
 
 | Step | RDS with an ORM | Monorise |
 |---|---|---|
 | Describe the data | Model, plus a migration | One entity config |
-| Link orders to customers | Foreign key or join table, plus queries | A field in the config |
+| Connect orders to customers | Foreign key or join table, plus queries | A mutual field in the config |
 | Create, read, update, delete and list | Routes, or a tool that generates them | Included |
 | Check input | A schema, kept in step with the model | The same config |
 | Unique order numbers | Unique index, plus error handling | `uniqueFields` |
@@ -97,6 +99,43 @@ An indexed query in PostgreSQL is fast too. But a missing index or a large join 
 
 Search is the exception: use [indexed search](/concepts/entities#indexed-search-search) for large types, since the simpler `searchableFields` reads every record.
 
+### New queries without redesigning the table
+
+DynamoDB is known for making you plan every query before you create the table. Monorise takes that job over: you never design a key or an index. When a new screen needs a new list, you add it to the entity's config:
+
+```ts
+tags: [
+  {
+    name: 'status',
+    processor: (order) => [
+      { group: order.data.status, sortValue: order.data.placedAt },
+    ],
+  },
+],
+```
+
+After a deploy, you can list pending orders by date, with an API route and a typed React hook. There's no table migration. Records that already exist join the list the next time they're updated, so [update them once](/faq#how-do-i-migrate-existing-data-when-schemas-change) if you need them all straight away.
+
+### Live totals in a single read
+
+A SQL total is worked out each time it's read, so it slows down as the table grows unless you store the result. With Monorise, you store it from the start: keep the total on an entity, and change it in the same transaction as the data.
+
+```ts
+import { coreService, transactional } from 'monorise/react';
+
+await coreService.transaction([
+  transactional.createEntity(Entity.ORDER, { storeId, amount }),
+  transactional.adjustEntity(Entity.STORE, storeId, {
+    orderCount: 1,
+    revenue: amount,
+  }),
+]);
+```
+
+Both changes are saved or neither is, so the total always matches the orders written this way. A dashboard then reads one record, which took a [median of 5 ms](/architecture#how-long-requests-take) in the API function in our test run, however many orders there are.
+
+You choose the totals when you design the entities. If one total changes many times a second, split it up, for example by store or by day, so that writes don't compete for the same record.
+
 ### Live updates that respect permissions
 
 A saved change reaches the people viewing it without polling. Each connection gets only what its [ticket](/websocket#connecting) allows, down to [hiding single fields](/websocket#hiding-fields-from-a-connection).
@@ -109,12 +148,12 @@ Turn on [analytics](/concepts/analytics), and every later change is kept with it
 
 A relational database is the better choice when:
 
-- **You don't know your queries yet.** SQL can filter, sort and join by anything. Monorise reads by ID, unique field, tag, relationship or search, and a new way to list records needs a config change.
-- **You need live totals and reports.** Athena is good for analysis, but its tables aren't up to the second.
-- **Related data must never lag.** Monorise updates tags and copies just after a write, usually within seconds. You can [read an entity or relationship's latest write](/architecture#entity-endpoints), but not a tag list's.
+- **People need to ask anything of live data.** With SQL, an analyst can filter, join and total current records in ways nobody planned, without a deploy. Monorise handles the lists and totals you've configured, and Athena answers the rest from tables refreshed daily.
+- **Lists must never lag.** Monorise updates tags and copies just after a write, usually within seconds. You can [read the latest write](/architecture#entity-endpoints) of an entity or a mutual, but not of a tag list.
 - **You need strict foreign keys.** The database won't stop you from deleting a record that others refer to.
-- **You write large batches or records.** A DynamoDB transaction takes up to 100 actions, and a record up to 400 KB.
-- **You update widely linked records all the time.** Each copy is another write that you pay for.
+- **Very large changes must succeed or fail as one.** A transaction takes up to 100 changes, and fewer when they touch unique fields. Large batches that don't need that are fine: send them as separate writes.
+- **Single records are large.** A record can hold up to 400 KB. Put files and long documents in S3.
+- **You keep updating records with thousands of mutuals.** Each copy is another write that you pay for.
 - **You need to leave AWS easily.** PostgreSQL and MySQL run almost anywhere.
 
 You can also use both. Keep reporting or existing data in RDS, and reach it from [custom routes](/custom-routes).
@@ -123,7 +162,7 @@ You can also use both. Keep reporting or existing data in RDS, and reach it from
 
 | | Related records | Access from a browser | Live updates | When idle |
 |---|---|---|---|---|
-| **Monorise** | Relationships stored in both directions | Through your proxy, with policies and rules | Included, off by default | No database server to pay for |
+| **Monorise** | Mutuals, stored in both directions | Through your proxy, with policies and rules | Included, off by default | No database server to pay for |
 | **RDS, Aurora** | SQL joins | Through an API you write | You build it | Instances are billed while running. Aurora Serverless v2 can pause |
 | **Supabase** | SQL joins | Direct, protected by [row level security](https://supabase.com/docs/guides/database/postgres/row-level-security) rules you write | Included | Paid projects keep running. [Free ones pause](https://supabase.com/docs/guides/platform/free-project-pausing) after a week of low activity |
 | **MongoDB Atlas** | Nested documents, or [`$lookup`](https://www.mongodb.com/docs/manual/reference/operator/aggregation/lookup/) | Through an API you write | Change streams, which you connect to clients | Dedicated clusters are billed while running. [Free ones pause](https://www.mongodb.com/docs/atlas/reference/free-shared-limitations/) after 30 days unused |
