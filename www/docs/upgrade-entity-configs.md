@@ -26,7 +26,13 @@ Give it the folder that holds your entity and mutual configs. It converts what i
 
 - **A `mutualDataProcessor`** becomes the mutual field's [`data` function](/concepts/mutuals#computing-mutual-data). Its arguments changed: `(ids, current)` with `current.mutualData` is now `({ ids, current })`, where `current` is the mutual's data itself.
 - **An `effect`** becomes one or more [rules](/concepts/entities#rules).
-- **A list with `.max(1)`** can become a `one` mutual field, which takes an ID instead of a list. Clients then send it differently.
+- **A list's length.** `.min()`, `.max()`, `.length()` and `.nonempty()` become the mutual field's `min` and `max`. A list with `max: 1` can also become a `one` mutual field, which takes an ID instead of a list. Clients then send it differently.
+- **Any other check on a mutual field.** A mutual field has only `one`, `required`, `min` and `max`. These aren't carried over, so do them in your proxy or your own route:
+  - A check on the IDs, such as `z.string().uuid()` or an enum. Any ID that isn't empty is taken.
+  - A `.refine()`, `.superRefine()` or `.transform()` on the list. A [rule](/concepts/entities#rules) can't replace it, as rules see only `fields`.
+  - A `.default()` with IDs in it, and `null` for a list.
+  - A custom error message.
+- **A mutual field that `mutualSchema` and `createMutualSchema` validated differently.** One set of options now holds for creates and updates. The command keeps the stricter limits.
 - **A field that `baseSchema` and `createSchema` validated differently.** The first held for updates and the second for creates. One validator now holds for both, and the command keeps the one from `createSchema`. If stored values wouldn't pass it, loosen it.
 - **A `.default()` inside `.partial()`.** Zod 3 never applied it and Zod 4 does. Remove the default to keep the old behaviour.
 - **An `authMethod`.** See [Emails that must stay unique](#emails-that-must-stay-unique).
@@ -80,7 +86,7 @@ See [Zod's migration guide](https://zod.dev/v4/changelog) for the rest.
 
 - An unknown field in a create, an update, an upsert or mutual data answers `400`.
 - An update refuses a value a field's `.catch()` would replace, instead of writing the fallback over what's stored. A create still takes the fallback.
-- An update can't empty a `required` `one` mutual field, or send fewer mutuals than `min`.
+- An update can't empty a `required` `one` mutual field, or send fewer mutuals than `min` or more than `max`.
 - An upsert over an existing entity needs only what an update does. One that creates the entity needs what a create does.
 - A rule holds for calls from your own code as well as for API requests.
 - An adjustment of a field that isn't stored starts from its `.default()`, not always from 0.

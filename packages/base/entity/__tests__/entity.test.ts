@@ -521,3 +521,31 @@ it('an update refuses a value that a create would replace with its .catch()', ()
   expect(update.safeParse({ size: 'big' } as never).success).toBe(false);
   expect(update.parse({})).toEqual({});
 });
+
+describe("a mutual field's limits", () => {
+  const { create, update } = deriveSchemas(
+    defineEntity('team', {
+      fields: {},
+      mutuals: { ids: mutual('user', { min: 1, max: 2 }) },
+    }),
+  );
+  it.each([
+    [[], false],
+    [['a'], true],
+    [['a', { id: 'b' }], true],
+    [['a', 'b', 'c'], false],
+  ])('hold for a create and an update: %j', (ids, isValid) => {
+    expect(create.safeParse({ ids }).success).toBe(isValid);
+    expect(update.safeParse({ ids }).success).toBe(isValid);
+  });
+
+  it.each([
+    [{ one: true, min: 1 }, /'one' and 'min' can't both be set/],
+    [{ one: true, max: 1 }, /'one' and 'max' can't both be set/],
+    [{ min: 2, max: 1 }, /'min' \(2\) is more than 'max' \(1\)/],
+    [{ max: -1 }, /'max' must be a whole number/],
+    [{ min: 0.5 }, /'min' must be a whole number/],
+  ])('refuses %j', (options, message) => {
+    expect(() => mutual('user', options)).toThrow(message);
+  });
+});

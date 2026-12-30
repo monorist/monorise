@@ -46,6 +46,14 @@ const declaresName = (file: ts.SourceFile, name: string) => {
   return isFound;
 };
 
+type Limits = { min: number; max?: number };
+type ListLimits = Limits & {
+  /** What else it did, which a mutual field can't. */
+  lost: string[];
+  /** Whether that's everything it did. */
+  isWhole: boolean;
+};
+
 /** Whether a validator takes a missing value. */
 type Presence = 'required' | 'optional' | 'default' | 'unknown';
 
@@ -364,43 +372,130 @@ export function codemodV2(
     return value.getText().replace(/\s/g, '');
   };
 
-  /** What an array validator says of its length. */
-  const listOf = (
-    node: ts.Expression,
-  ): { min: number; max?: number } | undefined => {
+  /** Whether a validator takes any ID, as a mutual field does. */
+  const isAnyId = (node: ts.Expression): boolean => {
+    const value = validatorOf(node);
+    const call = callee(value);
+    if (!call) return false;
+    const { method, on } = call;
+    if (isZod(on)) return method === 'string';
+    const [arg] = (value as ts.CallExpression).arguments;
+    const size = arg && resolve(arg);
+    const isKept =
+      ['describe', 'nonempty', 'brand'].includes(method) ||
+      (method === 'min' &&
+        !!size &&
+        ts.isNumericLiteral(size) &&
+        Number(size.text) <= 1);
+    return isKept && isAnyId(on);
+  };
+
+  const ownMessage = (message: ts.Node) =>
+    `had its own error message, ${oneLine(message.getText())}, which it can't have`;
+
+  /** The error messages an ID's validator has of its own. */
+  const messagesOf = (node: ts.Expression): string[] => {
+    const value = validatorOf(node);
+    const call = callee(value);
+    if (!call) return [];
+    const { method, on } = call;
+    const args = (value as ts.CallExpression).arguments;
+    const message = isZod(on) || method === 'nonempty' ? args[0] : args[1];
+    return [
+      ...(isZod(on) ? [] : messagesOf(on)),
+      ...(message && !['describe', 'brand'].includes(method)
+        ? [ownMessage(message)]
+        : []),
+    ];
+  };
+
+  /** What an array validator says of its length, and what a mutual field can't. */
+  const listOf = (node: ts.Expression): ListLimits | undefined => {
     const value = validatorOf(node);
     const call = callee(value);
     if (!call) return undefined;
     const { method, on } = call;
-    if (method === 'array') return { min: 0 };
     const [arg] = (value as ts.CallExpression).arguments;
+    if (method === 'array') {
+      const item = isZod(on) ? arg : on;
+      const message = (value as ts.CallExpression).arguments[isZod(on) ? 1 : 0];
+      const lost =
+        item && isAnyId(item)
+          ? messagesOf(item)
+          : [
+              `checked its items as ${item ? oneLine(item.getText()) : 'unknown'}. It now takes any ID: check them in your proxy or your own route`,
+            ];
+      if (message) lost.push(ownMessage(message));
+      return { min: 0, lost, isWhole: true };
+    }
+    const noNull =
+      'took null, which it now refuses: leave it out to change nothing, or send [] for none';
     if (isZod(on)) {
-      return ['optional', 'nullable', 'nullish'].includes(method) && arg
-        ? listOf(arg)
-        : undefined;
+      const inner =
+        ['optional', 'nullable', 'nullish'].includes(method) && arg
+          ? listOf(arg)
+          : undefined;
+      return inner && method !== 'optional'
+        ? { ...inner, lost: [...inner.lost, noNull] }
+        : inner;
     }
     const inner = listOf(on);
     if (!inner) return undefined;
+    // `.nonempty(message)`, `.max(1, message)`
+    const message = (value as ts.CallExpression).arguments[
+      method === 'nonempty' ? 0 : 1
+    ];
+    if (message && ['nonempty', 'min', 'max', 'length'].includes(method)) {
+      inner.lost.push(ownMessage(message));
+    }
     if (method === 'nonempty') return { ...inner, min: 1 };
     if (['min', 'max', 'length'].includes(method)) {
       const size = arg && resolve(arg);
-      if (!size || !ts.isNumericLiteral(size)) return undefined;
-      const n = Number(size.text);
+      const n =
+        size && ts.isNumericLiteral(size) ? Number(size.text) : undefined;
+      // Not a number that can be read, or one mutual() refuses.
+      if (n === undefined || !Number.isInteger(n)) {
+        return {
+          ...inner,
+          min: method === 'max' ? inner.min : 0,
+          max: method === 'min' ? inner.max : undefined,
+          isWhole: false,
+        };
+      }
       return {
+        ...inner,
         min: method === 'max' ? inner.min : n,
         max: method === 'min' ? inner.max : n,
       };
     }
+    if (['nullable', 'nullish'].includes(method)) {
+      return { ...inner, lost: [...inner.lost, noNull] };
+    }
+    if (method === 'default') {
+      const ids = arg && resolve(arg);
+      return ids && ts.isArrayLiteralExpression(ids) && !ids.elements.length
+        ? inner
+        : {
+            ...inner,
+            lost: [
+              ...inner.lost,
+              `had the default ${arg ? oneLine(arg.getText()) : ''}, which it can't have: send the IDs, or add them in your own route`,
+            ],
+          };
+    }
+    if (['optional', 'describe', 'readonly', 'brand'].includes(method)) {
+      return inner;
+    }
+    // These add to the list's own limits, which still held.
     return [
-      'optional',
-      'nullable',
-      'nullish',
-      'default',
-      'describe',
-      'readonly',
-      'brand',
+      'refine',
+      'superRefine',
+      'check',
+      'transform',
+      'pipe',
+      'catch',
     ].includes(method)
-      ? inner
+      ? { ...inner, isWhole: false }
       : undefined;
   };
 
@@ -543,6 +638,13 @@ export function codemodV2(
 
   const lines = (parts: string[]) => parts.map((part) => `${part}\n`).join('');
 
+  const limitsOf = (limits?: Limits) => [
+    ...(limits?.min ? [`min: ${limits.min}`] : []),
+    ...(limits?.max !== undefined ? [`max: ${limits.max}`] : []),
+  ];
+  const describe = (limits?: Limits) =>
+    limitsOf(limits).join(', ') || 'no limits';
+
   const relationOf = (
     field: string,
     config: ts.Expression,
@@ -562,44 +664,81 @@ export function codemodV2(
       notes.push(
         mark(
           config,
-          `couldn't read the validator of mutual field '${field}': add 'required: true' or 'min' if it had them`,
+          `couldn't read the validator of mutual field '${field}': add 'required: true', 'min' or 'max' if it had them`,
         ),
       );
     } else if (schema) {
       notes.push(...marked(schema.notes));
       const node = parse(schema.code);
       const presence = presenceOf(node);
-      const list = listOf(node);
       if (presence === 'required') options.push('required: true');
-      if (list?.min) {
-        options.push(`min: ${list.min}`);
-        const onUpdate =
-          schemas.update && listOf(parse(schemas.update.code))?.min;
-        if (schemas.create && onUpdate !== list.min) {
-          notes.push(
-            mark(
-              config,
-              `'min' of mutual field '${field}' was for a create only, and now holds for an update too`,
-            ),
-          );
-        }
-      }
-      if (list?.max !== undefined) {
+
+      const list = listOf(node);
+      const both = schemas.create && schemas.update;
+      const updateNode = both && parse(both.code);
+      const onUpdate = updateNode && listOf(updateNode);
+      // Each limit a create or an update had, the stricter where both had it.
+      const maxes = [list?.max, onUpdate?.max].filter((n) => n !== undefined);
+      const strictest = {
+        min: Math.max(list?.min ?? 0, onUpdate?.min ?? 0),
+        max: maxes.length ? Math.min(...maxes) : undefined,
+      };
+      const canHold = ({ min, max }: Limits) => max === undefined || min <= max;
+      const kept = [strictest, list].find((l) => l && canHold(l));
+      options.push(...limitsOf(kept));
+
+      if (list && !canHold(list)) {
         notes.push(
           mark(
             config,
-            `mutual field '${field}' has no 'max'; { one: true } takes at most one, as an ID instead of a list`,
+            `mutual field '${field}' had ${describe(list)}, which no list meets: set the limits it needs`,
           ),
         );
       }
-      if (presence === 'unknown' || (!list && !props.get('toMutualIds'))) {
+      if (schemas.create && !schemas.update) {
         notes.push(
           mark(
             config,
-            `check mutual field '${field}' against its old validator, ${oneLine(schema.code)}`,
+            `an update ignored '${field}', which only createMutualSchema had. It now takes it, with the same limits: refuse it in your proxy if clients shouldn't change it`,
+          ),
+        );
+      } else if (updateNode && describe(onUpdate) !== describe(list)) {
+        notes.push(
+          mark(
+            config,
+            `mutual field '${field}' had ${describe(list)} on a create and ${describe(onUpdate)} on an update. It now has ${describe(kept)} on both`,
           ),
         );
       }
+      for (const lost of new Set([
+        ...(list?.lost ?? []),
+        ...(onUpdate?.lost ?? []),
+      ])) {
+        notes.push(mark(config, `mutual field '${field}' ${lost}`));
+      }
+      const check = (code: string) =>
+        notes.push(
+          mark(
+            config,
+            `check mutual field '${field}' against its old validator, ${oneLine(code)}. mutual() has 'one', 'required', 'min' and 'max'; check anything else in your proxy or your own route`,
+          ),
+        );
+      if (presence === 'unknown' || !list?.isWhole) check(schema.code);
+      if (
+        both &&
+        updateNode &&
+        !onUpdate?.isWhole &&
+        coreOf(updateNode) !== coreOf(node)
+      ) {
+        check(both.code);
+      }
+    } else {
+      notes.push(
+        mark(
+          config,
+          `mutual field '${field}' had no validator, so creates and updates ignored it. They now take it: refuse it in your proxy if clients shouldn't send it`,
+        ),
+      );
     }
 
     const toIds = props.get('toMutualIds');

@@ -153,6 +153,7 @@ export interface MutualField<
   one: One;
   required: Req;
   min?: number;
+  max?: number;
   mutual?: MutualDefinition<readonly [string, string], D>;
   // A method's parameters are checked bivariantly, so a mutual field with typed
   // mutual data still counts as a MutualField.
@@ -173,6 +174,8 @@ type RelationOptions<
   required?: Req;
   /** The fewest mutuals the field takes, on create and update. */
   min?: number;
+  /** The most mutuals the field takes, on create and update. */
+  max?: number;
   /** Data this field gives its mutuals: constant, or computed for each one. */
   data?: LinkInput<D> | MutualDataFn<D>;
 };
@@ -216,8 +219,18 @@ export function mutual(
       'mutual: the mutual is undefined, likely from a circular import between config files',
     );
   }
-  if (options.one && options.min !== undefined) {
-    throw new Error("mutual: 'one' and 'min' can't both be set");
+  const { min, max } = options;
+  for (const [name, limit] of Object.entries({ min, max })) {
+    if (limit === undefined) continue;
+    if (options.one) {
+      throw new Error(`mutual: 'one' and '${name}' can't both be set`);
+    }
+    if (!Number.isInteger(limit) || limit < 0) {
+      throw new Error(`mutual: '${name}' must be a whole number, 0 or more`);
+    }
+  }
+  if (min !== undefined && max !== undefined && min > max) {
+    throw new Error(`mutual: 'min' (${min}) is more than 'max' (${max})`);
   }
   return {
     kind: 'mutualField',
@@ -225,7 +238,8 @@ export function mutual(
     target: link ? '' : (targetOrLink as string),
     one: !!options.one,
     required: !!options.required,
-    ...(options.min !== undefined && { min: options.min }),
+    ...(min !== undefined && { min }),
+    ...(max !== undefined && { max }),
     ...(link && { mutual: link }),
     ...(options.data !== undefined && { data: options.data }),
   } as MutualField;
