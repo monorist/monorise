@@ -7,7 +7,7 @@ Both are excellent databases, but they serve different scaling models:
 | Aspect | DynamoDB | PostgreSQL |
 |--------|----------|------------|
 | **Scaling** | Automatic, unlimited horizontal scaling | Vertical scaling; horizontal requires sharding/read replicas |
-| **Pricing** | Pay-per-request (can scale to zero) | Always-on instance cost even at zero traffic |
+| **Pricing** | Pay-per-request (can scale to zero) | Usually billed for a running instance, even at zero traffic. Some services can pause it |
 | **Latency** | Single-digit millisecond at any scale | Degrades under high concurrency or large datasets |
 | **Maintenance** | Fully managed, zero ops | Requires patching, vacuuming, connection pooling, backups |
 | **Schema** | Schemaless (monorise adds type safety on top) | Rigid schema with migrations |
@@ -15,6 +15,8 @@ Both are excellent databases, but they serve different scaling models:
 **Monorise exists because DynamoDB's trade-off is complexity, not capability.** Single-table design on DynamoDB is notoriously hard to get right — you need to plan access patterns upfront, manage denormalization, and write complex key expressions. Monorise eliminates that complexity while keeping DynamoDB's scaling and cost advantages.
 
 If your app will always run on a single server with predictable traffic, PostgreSQL is a great choice. If you want zero-ops infrastructure that scales from zero to millions of requests without provisioning or connection pool headaches, DynamoDB + Monorise is the better fit.
+
+See [Monorise and other databases](/compare-databases) for security, developer experience, and when a relational database is the better choice.
 
 ## Why single-table design?
 

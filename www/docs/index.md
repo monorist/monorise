@@ -103,7 +103,7 @@ That's it — API, DynamoDB, EventBridge, processors, analytics, and a type-safe
   </div>
   <div class="feature">
     <h3><span class="feature-icon">&#x1F512;</span> Secure by Policy</h3>
-    <p>Scoped API keys limit what each app can reach, and proxy rules limit what each user can touch. Requests without a rule are refused.</p>
+    <p>Scoped API keys limit what each app can reach, and proxy rules limit what each user can touch. Requests without a rule are refused. <a href="/compare-databases">Compare with RDS</a>.</p>
   </div>
   <div class="feature">
     <h3><span class="feature-icon">&#x1F5C4;&#xFE0F;</span> Single-Table DynamoDB</h3>

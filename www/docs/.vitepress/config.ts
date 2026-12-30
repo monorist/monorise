@@ -33,6 +33,7 @@ export default defineConfig({
         text: 'Getting Started',
         items: [
           { text: 'Introduction', link: '/getting-started' },
+          { text: 'Compared with RDS and Others', link: '/compare-databases' },
           { text: "What's New in v2", link: '/whats-new-v2' },
           { text: 'Upgrading Entity Configs', link: '/upgrade-entity-configs' },
           { text: 'Building with Agents', link: '/building-with-agents' },
