@@ -48,6 +48,8 @@ const declaresName = (file: ts.SourceFile, name: string) => {
 
 type Limits = { min: number; max?: number };
 type ListLimits = Limits & {
+  /** What `.length()` said, which holds whatever `.min()` or `.max()` adds. */
+  exact?: number;
   /** What else it did, which a mutual field can't. */
   lost: string[];
   /** Whether that's everything it did. */
@@ -448,7 +450,9 @@ export function codemodV2(
     if (message && ['nonempty', 'min', 'max', 'length'].includes(method)) {
       inner.lost.push(ownMessage(message));
     }
-    if (method === 'nonempty') return { ...inner, min: 1 };
+    const { exact } = inner;
+    if (method === 'nonempty')
+      return { ...inner, min: Math.max(1, exact ?? 0) };
     if (['min', 'max', 'length'].includes(method)) {
       const size = arg && resolve(arg);
       const n =
@@ -457,16 +461,23 @@ export function codemodV2(
       if (n === undefined || !Number.isInteger(n)) {
         return {
           ...inner,
-          min: method === 'max' ? inner.min : 0,
-          max: method === 'min' ? inner.max : undefined,
+          min: method === 'max' ? inner.min : (exact ?? 0),
+          max: method === 'min' ? inner.max : exact,
           isWhole: false,
         };
       }
-      return {
-        ...inner,
-        min: method === 'max' ? inner.min : n,
-        max: method === 'min' ? inner.max : n,
-      };
+      if (method === 'length') {
+        return {
+          ...inner,
+          min: Math.max(n, inner.min),
+          max: Math.min(n, inner.max ?? n),
+          exact: n,
+        };
+      }
+      // In Zod 3, a later `.min()` or `.max()` replaces an earlier one.
+      return method === 'min'
+        ? { ...inner, min: Math.max(n, exact ?? 0) }
+        : { ...inner, max: Math.min(n, exact ?? n) };
     }
     if (['nullable', 'nullish'].includes(method)) {
       return { ...inner, lost: [...inner.lost, noNull] };
