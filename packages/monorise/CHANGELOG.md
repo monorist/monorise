@@ -1,5 +1,19 @@
 # monorise
 
+## 2.0.0-dev.26
+
+### Minor Changes
+
+- 03e17f1: `mutual()` takes a `max`: the most mutuals the field takes, checked on create, update, upsert and in transactions, as `min` is. It can't be set with `one`. A `min` above `max`, or a `min` or `max` that is negative or not a whole number, now throws when the config loads. Such a `min` was accepted before.
+
+  The v2 codemod turns `.max()`, `.length()` and `.nonempty()` on a mutual field's list into `min` and `max`. It also marks the checks a mutual field can't have, such as a pattern for its IDs, and limits that differed between a create and an update, where it keeps the stricter one. It used to drop some of these without saying so.
+
+### Patch Changes
+
+- 083971d: - **Replication retries conflicting updates at once.** When a transaction was writing a copy that the replication processor had to update, the whole stream record failed and waited for Lambda to retry it. The update is now tried again, up to twice, before the record fails.
+  - **Its error says what failed.** `REPLICATION_ERROR` is logged with the DynamoDB error behind it.
+  - **The codemod's import alias.** In a file with its own `mutual`, the helper is imported as `mutualOf`, not `mutualField`, which is also the name of a tree's setting.
+
 ## 2.0.0-dev.25
 
 ### Major Changes
