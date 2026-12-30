@@ -47,7 +47,11 @@ const declaresName = (file: ts.SourceFile, name: string) => {
 };
 
 type Limits = { min: number; max?: number };
-type ListLimits = Limits & {
+type ListChecks = {
+  /** What `.min()`, `.max()` and `.length()` said. Zod 3 holds a list to all three. */
+  atLeast?: number;
+  atMost?: number;
+  exact?: number;
   /** What else it did, which a mutual field can't. */
   lost: string[];
   /** Whether that's everything it did. */
@@ -409,8 +413,8 @@ export function codemodV2(
     ];
   };
 
-  /** What an array validator says of its length, and what a mutual field can't. */
-  const listOf = (node: ts.Expression): ListLimits | undefined => {
+  /** What an array validator checks. */
+  const checksOf = (node: ts.Expression): ListChecks | undefined => {
     const value = validatorOf(node);
     const call = callee(value);
     if (!call) return undefined;
@@ -426,20 +430,20 @@ export function codemodV2(
               `checked its items as ${item ? oneLine(item.getText()) : 'unknown'}. It now takes any ID: check them in your proxy or your own route`,
             ];
       if (message) lost.push(ownMessage(message));
-      return { min: 0, lost, isWhole: true };
+      return { lost, isWhole: true };
     }
     const noNull =
       'took null, which it now refuses: leave it out to change nothing, or send [] for none';
     if (isZod(on)) {
       const inner =
         ['optional', 'nullable', 'nullish'].includes(method) && arg
-          ? listOf(arg)
+          ? checksOf(arg)
           : undefined;
       return inner && method !== 'optional'
         ? { ...inner, lost: [...inner.lost, noNull] }
         : inner;
     }
-    const inner = listOf(on);
+    const inner = checksOf(on);
     if (!inner) return undefined;
     // `.nonempty(message)`, `.max(1, message)`
     const message = (value as ts.CallExpression).arguments[
@@ -448,24 +452,21 @@ export function codemodV2(
     if (message && ['nonempty', 'min', 'max', 'length'].includes(method)) {
       inner.lost.push(ownMessage(message));
     }
-    if (method === 'nonempty') return { ...inner, min: 1 };
+    if (method === 'nonempty') return { ...inner, atLeast: 1 };
     if (['min', 'max', 'length'].includes(method)) {
       const size = arg && resolve(arg);
       const n =
         size && ts.isNumericLiteral(size) ? Number(size.text) : undefined;
       // Not a number that can be read, or one mutual() refuses.
-      if (n === undefined || !Number.isInteger(n)) {
-        return {
-          ...inner,
-          min: method === 'max' ? inner.min : 0,
-          max: method === 'min' ? inner.max : undefined,
-          isWhole: false,
-        };
-      }
+      const isRead = n !== undefined && Number.isInteger(n);
+      const limit = isRead ? n : undefined;
+      // One of its own kind replaces an earlier one.
       return {
         ...inner,
-        min: method === 'max' ? inner.min : n,
-        max: method === 'min' ? inner.max : n,
+        ...(method === 'min' && { atLeast: limit }),
+        ...(method === 'max' && { atMost: limit }),
+        ...(method === 'length' && { exact: limit }),
+        isWhole: inner.isWhole && isRead,
       };
     }
     if (['nullable', 'nullish'].includes(method)) {
@@ -497,6 +498,20 @@ export function codemodV2(
     ].includes(method)
       ? { ...inner, isWhole: false }
       : undefined;
+  };
+
+  /** What an array validator says of its length, and what a mutual field can't. */
+  const listOf = (node: ts.Expression) => {
+    const checks = checksOf(node);
+    if (!checks) return undefined;
+    const { atLeast, atMost, exact, lost, isWhole } = checks;
+    const maxes = [atMost, exact].filter((n) => n !== undefined);
+    return {
+      min: Math.max(atLeast ?? 0, exact ?? 0),
+      max: maxes.length ? Math.min(...maxes) : undefined,
+      lost,
+      isWhole,
+    };
   };
 
   const noteFields = (props: Props) => {
