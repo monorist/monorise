@@ -1,4 +1,7 @@
-import { TransactionConflictException } from '@aws-sdk/client-dynamodb';
+import {
+  ConditionalCheckFailedException,
+  TransactionConflictException,
+} from '@aws-sdk/client-dynamodb';
 import { resolveSearchConfig } from '@monorise/base';
 import { describe, expect, it, vi } from 'vitest';
 import { EntityRepository } from '../data/Entity';
@@ -266,29 +269,77 @@ describe('replication processor — batches', () => {
     expect(keysOf(updateItem)).toContain('copy-of-user#u3');
   });
 
-  // A copy that a transaction is writing at that moment rejects the update.
+  // A row that a transaction is writing at that moment rejects the write.
   // Unlike a failed condition, it's still stale, so it has to be retried.
-  it('reports a copy held by a transaction, and updates it on the retry', async () => {
+  describe('when a transaction is writing a row', () => {
+    const conflict = () =>
+      new TransactionConflictException({
+        message: 'Transaction is ongoing for the item',
+        $metadata: {},
+      });
     const query = vi.fn().mockResolvedValue({
       Items: [{ PK: { S: 'post#p1' }, SK: { S: 'user#u1' } }],
     });
-    const updateItem = vi
-      .fn()
-      .mockRejectedValueOnce(
-        new TransactionConflictException({
-          message: 'Transaction is ongoing for the item',
-          $metadata: {},
+
+    it('updates the copy in the same run', async () => {
+      const updateItem = vi
+        .fn()
+        .mockRejectedValueOnce(conflict())
+        .mockResolvedValue({});
+      const result = await run({ query, updateItem }, [modified('u1', '1')]);
+
+      expect(result.batchItemFailures).toEqual([]);
+      expect(keysOf(updateItem)).toEqual(['post#p1', 'post#p1']);
+    });
+
+    it('leaves a copy that took something newer meanwhile', async () => {
+      const updateItem = vi
+        .fn()
+        .mockRejectedValueOnce(conflict())
+        .mockImplementation(async (input: { Key: any }) => {
+          if (input.Key.PK.S !== 'post#p1') return {};
+          throw new ConditionalCheckFailedException({
+            message: 'The conditional request failed',
+            $metadata: {},
+          });
+        });
+      const result = await run({ query, updateItem }, [modified('u1', '1')]);
+
+      expect(result.batchItemFailures).toEqual([]);
+      expect(keysOf(updateItem)).toEqual(['post#p1', 'post#p1']);
+    });
+
+    // The transaction can be creating the entity again, which only the
+    // record's own retry checks for.
+    it("doesn't try a delete again in the same run", async () => {
+      const deleteItem = vi.fn(async (input: { Key: any }) => {
+        if (input.Key.PK.S === 'post#p1') throw conflict();
+        return {};
+      });
+      const result = await run({ query, deleteItem }, [removed]);
+
+      expect(result.batchItemFailures).toEqual([{ itemIdentifier: '1' }]);
+      expect(keysOf(deleteItem)).toEqual(['post#p1']);
+    });
+
+    it('reports the record, and logs why, when it goes on', async () => {
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const updateItem = vi.fn().mockRejectedValue(conflict());
+      const result = await run({ query, updateItem }, [modified('u1', '1')]);
+
+      expect(result.batchItemFailures).toEqual([{ itemIdentifier: '1' }]);
+      const tries = keysOf(updateItem).filter((pk) => pk === 'post#p1');
+      expect(tries).toHaveLength(3);
+      expect(logged).toHaveBeenCalledWith(
+        '====REPLICATION_ERROR',
+        expect.objectContaining({
+          lastError: expect.objectContaining({
+            name: 'TransactionConflictException',
+          }),
         }),
-      )
-      .mockResolvedValue({});
-    const records = [modified('u1', '1')];
-
-    const first = await run({ query, updateItem }, records);
-    expect(first.batchItemFailures).toEqual([{ itemIdentifier: '1' }]);
-
-    const retry = await run({ query, updateItem }, records);
-    expect(retry.batchItemFailures).toEqual([]);
-    expect(keysOf(updateItem)).toEqual(['post#p1', 'post#p1']);
+      );
+      logged.mockRestore();
+    });
   });
 
   // Each record holds its item's full state, so of several changes to one

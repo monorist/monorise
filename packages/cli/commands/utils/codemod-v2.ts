@@ -631,8 +631,8 @@ export function codemodV2(
     if (link) {
       to = rewriteWithin(link);
     }
-    used.add(isMutualTaken ? 'mutual as mutualField' : 'mutual');
-    return `${notes.map((note) => `${note}\n`).join('')}${key(field)}: ${isMutualTaken ? 'mutualField' : 'mutual'}(${to}${
+    used.add(isMutualTaken ? 'mutual as mutualOf' : 'mutual');
+    return `${notes.map((note) => `${note}\n`).join('')}${key(field)}: ${isMutualTaken ? 'mutualOf' : 'mutual'}(${to}${
       options.length ? `, { ${options.join(', ')} }` : ''
     }),`;
   };
