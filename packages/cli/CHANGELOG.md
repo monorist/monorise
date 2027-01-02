@@ -1,5 +1,11 @@
 # @monorise/cli
 
+## 5.0.0-dev.14
+
+### Patch Changes
+
+- b7bbae4: The v2 codemod keeps a mutual field's `.length()` when a `.min()` or `.max()` comes with it: `.length(3).max(5)` becomes `{ min: 3, max: 3 }`, not `{ min: 3, max: 5 }`.
+
 ## 5.0.0-dev.13
 
 ### Patch Changes

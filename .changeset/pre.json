@@ -24,6 +24,7 @@
     "cli-dev-reloads-configs",
     "cli-single-config-generator",
     "clickable-devtool-fields",
+    "codemod-exact-length",
     "commit-ordered-updated-at",
     "condition-args",
     "conflicts-answer-409",
